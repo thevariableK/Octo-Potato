@@ -1,0 +1,234 @@
+package forward
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tailscale/tailcat"
+	"tailscale.com/tstest/integration"
+)
+
+var loopback = netip.MustParseAddr("127.0.0.1")
+
+// udpEcho replies to each datagram with "<sender port>:<payload>", so tests
+// can tell which source address the far end saw.
+func udpEcho(t *testing.T) *net.UDPConn {
+	t.Helper()
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	go func() {
+		buf := make([]byte, 65535)
+		for {
+			n, src, err := c.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				return
+			}
+			c.WriteToUDPAddrPort([]byte(fmt.Sprintf("%d:%s", src.Port(), buf[:n])), src)
+		}
+	}()
+	return c
+}
+
+func tcpEcho(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { io.Copy(c, c); c.Close() }()
+		}
+	}()
+	return ln
+}
+
+func listenUDP(t *testing.T) *net.UDPConn {
+	t.Helper()
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+// roundTrip sends msg from a fresh socket to dst and returns the reply.
+func roundTrip(t *testing.T, sock *net.UDPConn, dst net.Addr, msg string) string {
+	t.Helper()
+	buf := make([]byte, 2048)
+	for range 20 { // first packets may race tunnel setup
+		if _, err := sock.WriteTo([]byte(msg), dst); err != nil {
+			t.Fatal(err)
+		}
+		sock.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		n, _, err := sock.ReadFrom(buf)
+		if err == nil {
+			return string(buf[:n])
+		}
+	}
+	t.Fatalf("no reply to %q", msg)
+	return ""
+}
+
+func checkDistinctFlows(t *testing.T, fwd net.Addr, a, b *net.UDPConn) {
+	t.Helper()
+	ra := roundTrip(t, a, fwd, "a")
+	rb := roundTrip(t, b, fwd, "b")
+	pa, ma, _ := strings.Cut(ra, ":")
+	pb, mb, _ := strings.Cut(rb, ":")
+	if ma != "a" || mb != "b" {
+		t.Fatalf("replies crossed: a got %q, b got %q", ra, rb)
+	}
+	if pa == pb {
+		t.Fatalf("both local senders reached the far end from the same port %s", pa)
+	}
+	// The same sender must keep its far-end identity.
+	if again := roundTrip(t, a, fwd, "a"); again != ra {
+		t.Fatalf("sender a remapped: %q then %q", ra, again)
+	}
+}
+
+func TestUDPForwarderDemux(t *testing.T) {
+	echo := udpEcho(t)
+	local := listenUDP(t)
+	u := &UDPForwarder{
+		Conn: local,
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			return net.DialUDP("udp", nil, echo.LocalAddr().(*net.UDPAddr))
+		},
+		Logf: t.Logf,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go u.Serve(ctx)
+
+	checkDistinctFlows(t, local.LocalAddr(), listenUDP(t), listenUDP(t))
+	if n := u.Flows(); n != 2 {
+		t.Errorf("Flows() = %d, want 2", n)
+	}
+}
+
+func TestUDPForwarderIdle(t *testing.T) {
+	echo := udpEcho(t)
+	local := listenUDP(t)
+	var mu sync.Mutex
+	dials := 0
+	u := &UDPForwarder{
+		Conn: local,
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			mu.Lock()
+			dials++
+			mu.Unlock()
+			return net.DialUDP("udp", nil, echo.LocalAddr().(*net.UDPAddr))
+		},
+		IdleTimeout: 200 * time.Millisecond,
+		Logf:        t.Logf,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go u.Serve(ctx)
+
+	sock := listenUDP(t)
+	roundTrip(t, sock, local.LocalAddr(), "x")
+	deadline := time.Now().Add(3 * time.Second)
+	for u.Flows() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("idle flow not reaped")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	roundTrip(t, sock, local.LocalAddr(), "y")
+	mu.Lock()
+	defer mu.Unlock()
+	if dials != 2 {
+		t.Errorf("dials = %d, want 2 (one per flow lifetime)", dials)
+	}
+}
+
+// TestEndToEnd runs host and join halves through a real tailcat tunnel over
+// a local DERP relay.
+func TestEndToEnd(t *testing.T) {
+	dm := integration.RunDERPAndSTUN(t, t.Logf, "127.0.0.1")
+	reg := dm.Regions[1]
+	if reg == nil {
+		t.Fatal("no region 1 in derp map")
+	}
+
+	udpTarget := udpEcho(t)
+	tcpTarget := tcpEcho(t)
+	udpPort := uint16(udpTarget.LocalAddr().(*net.UDPAddr).Port)
+	tcpPort := uint16(tcpTarget.Addr().(*net.TCPAddr).Port)
+
+	h := &HostTarget{Addr: loopback, TCPPorts: []uint16{tcpPort}, UDPPorts: []uint16{udpPort}, Logf: t.Logf}
+	s := &tailcat.Server{Region: reg, OnTCP: h.OnTCP, OnUDP: h.OnUDP, Logf: func(string, ...any) {}}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	c := &tailcat.Client{Server: s.TailcatAddr(), Logf: func(string, ...any) {}}
+	t.Cleanup(func() { c.Close() })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// TCP.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go ServeTCP(ctx, ln, func(ctx context.Context) (net.Conn, error) { return c.DialTCPPort(ctx, tcpPort) }, t.Logf)
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(20 * time.Second))
+	if _, err := io.WriteString(conn, "GET /fika"); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len("GET /fika"))
+	if _, err := io.ReadFull(conn, got); err != nil {
+		t.Fatalf("tcp read: %v", err)
+	}
+	if string(got) != "GET /fika" {
+		t.Fatalf("tcp echo = %q", got)
+	}
+
+	// Unshared port is refused by the host.
+	if f := h.OnTCP(tcpPort + 1); f != nil {
+		t.Error("OnTCP accepted an unshared port")
+	}
+
+	// UDP, including per-sender flow separation through the tunnel.
+	local := listenUDP(t)
+	u := &UDPForwarder{
+		Conn: local,
+		Dial: func(ctx context.Context) (net.Conn, error) { return c.DialUDPPort(ctx, udpPort) },
+		Logf: t.Logf,
+	}
+	go u.Serve(ctx)
+	checkDistinctFlows(t, local.LocalAddr(), listenUDP(t), listenUDP(t))
+
+	// A max-size datagram survives intact.
+	big := strings.Repeat("z", tailcat.MaxUDPPayload-16)
+	if r := roundTrip(t, listenUDP(t), local.LocalAddr(), big); !strings.HasSuffix(r, big) {
+		t.Fatalf("large datagram mangled (%d bytes back)", len(r))
+	}
+}
