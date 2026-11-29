@@ -40,13 +40,28 @@ func Parse(s string) (tailcat.Addr, error) {
 	if i := strings.Index(s, prefix); i >= 0 {
 		s = s[i+len(prefix):]
 	}
-	tok := tcToken.FindString(s)
-	if tok == "" {
+	toks := tcToken.FindAllString(s, -1)
+	if len(toks) == 0 {
 		return "", ErrNoInvite
 	}
-	addr := tailcat.Addr(tok)
-	if _, err := tailcat.ParseAddr(addr); err != nil {
-		return "", err
+	var firstErr error
+	for _, tok := range toks {
+		// '-' and '_' are base64url, so punctuation like "--" after a
+		// pasted address gets swallowed into the match. Retry with them
+		// peeled off one at a time (the address itself may end in one).
+		for cand := tok; ; cand = cand[:len(cand)-1] {
+			addr := tailcat.Addr(cand)
+			_, err := tailcat.ParseAddr(addr)
+			if err == nil {
+				return addr, nil
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			if last := cand[len(cand)-1]; last != '-' && last != '_' {
+				break
+			}
+		}
 	}
-	return addr, nil
+	return "", firstErr
 }

@@ -7,6 +7,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/tailscale/tailcat"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 
 	"github.com/thevariableK/literate-octo-potato/internal/forward"
@@ -33,6 +35,12 @@ import (
 const (
 	defaultTCP = "6969"
 	defaultUDP = "25565"
+
+	// udpIdle is how long a quiet UDP flow survives, on both ends. Fika is
+	// silent in menus, and an expired flow comes back from a new source port
+	// on the host, which the game sees as a different peer. Host and join
+	// must agree, or the shorter side breaks the session.
+	udpIdle = 15 * time.Minute
 )
 
 func main() {
@@ -85,10 +93,51 @@ func parsePorts(s string) ([]uint16, error) {
 	return out, nil
 }
 
-// hostKeys is persisted so the invite stays the same across restarts.
+func joinPorts(p []uint16) string {
+	if len(p) == 0 {
+		return "none"
+	}
+	s := make([]string, len(p))
+	for i, x := range p {
+		s[i] = strconv.Itoa(int(x))
+	}
+	return strings.Join(s, ",")
+}
+
+// hostKeys is persisted so the invite stays the same across restarts. The
+// address embeds the full DERP region, so that is pinned too; otherwise a
+// restart could pick a different "nearest" region and change the invite.
 type hostKeys struct {
-	Node key.NodePrivate      `json:"node"`
-	PSK  tailcat.PresharedKey `json:"psk"`
+	Node   key.NodePrivate      `json:"node"`
+	PSK    tailcat.PresharedKey `json:"psk"`
+	Region *tailcfg.DERPRegion  `json:"region,omitempty"`
+}
+
+func writeFileAtomic(path string, b []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".host-key-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+func saveKeys(path string, k hostKeys) error {
+	b, err := json.MarshalIndent(k, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, b)
 }
 
 func defaultKeyFile() string {
@@ -105,7 +154,10 @@ func loadOrCreateKeys(path string, fresh bool) (hostKeys, error) {
 		if err == nil {
 			var k hostKeys
 			if err := json.Unmarshal(b, &k); err != nil {
-				return k, fmt.Errorf("reading %s: %w (use -new to replace it)", path, err)
+				return k, fmt.Errorf("reading %s: %w (use -new to replace it, which revokes old invites)", path, err)
+			}
+			if k.Node.IsZero() || k.PSK.IsZero() {
+				return k, fmt.Errorf("%s is missing its node or psk key (use -new to replace it, which revokes old invites)", path)
 			}
 			return k, nil
 		}
@@ -114,14 +166,7 @@ func loadOrCreateKeys(path string, fresh bool) (hostKeys, error) {
 		}
 	}
 	k := hostKeys{Node: key.NewNode(), PSK: tailcat.NewPresharedKey()}
-	b, err := json.MarshalIndent(k, "", "  ")
-	if err != nil {
-		return k, err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return k, err
-	}
-	return k, os.WriteFile(path, b, 0o600)
+	return k, saveKeys(path, k)
 }
 
 func runHost(ctx context.Context, args []string) error {
@@ -149,27 +194,38 @@ func runHost(ctx context.Context, args []string) error {
 
 	h := &forward.HostTarget{Addr: target, TCPPorts: tcpPorts, UDPPorts: udpPorts, Logf: log.Printf}
 	s := &tailcat.Server{
-		Logf:  tunnelLogf(*verbose),
-		OnTCP: h.OnTCP,
-		OnUDP: h.OnUDP,
-		// Fika is quiet in menus; keep flows long enough that a raid's UDP
-		// session isn't remapped to a new source port mid-lobby.
-		UDPIdleTimeout: 15 * time.Minute,
+		Logf:           tunnelLogf(*verbose),
+		OnTCP:          h.OnTCP,
+		OnUDP:          h.OnUDP,
+		UDPIdleTimeout: udpIdle,
 	}
+	var keys hostKeys
 	if *keyFile != "" {
-		k, err := loadOrCreateKeys(*keyFile, *fresh)
+		keys, err = loadOrCreateKeys(*keyFile, *fresh)
 		if err != nil {
 			return err
 		}
-		s.Key, s.PresharedKey = k.Node, k.PSK
+		s.Key, s.PresharedKey = keys.Node, keys.PSK
+		s.Region = keys.Region
+	} else {
+		log.Printf("no key file; this invite only works until potato exits")
 	}
 	if err := s.StartContext(ctx); err != nil {
 		return fmt.Errorf("starting tunnel: %w", err)
 	}
 	defer s.Close()
 
+	if *keyFile != "" && keys.Region == nil {
+		if ci, err := tailcat.ParseAddr(s.TailcatAddr()); err == nil && len(ci.Region) == 1 {
+			keys.Region = ci.Region[0]
+			if err := saveKeys(*keyFile, keys); err != nil {
+				log.Printf("warning: could not pin relay region in %s: %v", *keyFile, err)
+			}
+		}
+	}
+
 	fmt.Printf("\nHosting TCP %s and UDP %s on %s.\nSend this to your friends:\n\n  %s\n\n",
-		*tcpFlag, *udpFlag, target, invite.Format(s.TailcatAddr()))
+		joinPorts(tcpPorts), joinPorts(udpPorts), target, invite.Format(s.TailcatAddr()))
 	if *keyFile != "" {
 		fmt.Printf("(The invite stays valid across restarts; run with -new to revoke it.)\n\n")
 	}
@@ -195,7 +251,7 @@ func logPeers(s *tailcat.Server) {
 		if p.LastHandshake.IsZero() {
 			continue
 		}
-		path := "relay " + p.Relay
+		path := "relay " + cmp.Or(p.Relay, "(unknown)")
 		if p.CurAddr != "" {
 			path = "direct " + p.CurAddr
 		}
@@ -212,6 +268,13 @@ func runJoin(ctx context.Context, args []string) error {
 	fs.Parse(args)
 	if fs.NArg() == 0 {
 		return errors.New("join: missing invite")
+	}
+	// Go's flag package stops at the first positional argument, so a flag
+	// typed after the invite would be silently ignored.
+	for _, a := range fs.Args() {
+		if strings.HasPrefix(a, "-") {
+			return fmt.Errorf("join: put flags like %s before the invite", a)
+		}
 	}
 	addr, err := invite.Parse(strings.Join(fs.Args(), " "))
 	if err != nil {
@@ -264,9 +327,10 @@ func runJoin(ctx context.Context, args []string) error {
 			return fmt.Errorf("listen udp %d: %w", p, err)
 		}
 		u := &forward.UDPForwarder{
-			Conn: uc,
-			Dial: func(ctx context.Context) (net.Conn, error) { return c.DialUDPPort(ctx, p) },
-			Logf: log.Printf,
+			Conn:        uc,
+			Dial:        func(ctx context.Context) (net.Conn, error) { return c.DialUDPPort(ctx, p) },
+			IdleTimeout: udpIdle,
+			Logf:        log.Printf,
 		}
 		wg.Add(1)
 		go func() {
@@ -275,8 +339,15 @@ func runJoin(ctx context.Context, args []string) error {
 		}()
 	}
 
-	fmt.Printf("\nForwarding TCP %s and UDP %s on %s.\nIn the launcher, add a server at %s:%d and play.\n\n",
-		*tcpFlag, *udpFlag, bind, bind, firstOr(tcpPorts, 6969))
+	fmt.Printf("\nForwarding TCP %s and UDP %s on %s.\n", joinPorts(tcpPorts), joinPorts(udpPorts), bind)
+	if len(tcpPorts) > 0 {
+		show := bind
+		if show.IsUnspecified() {
+			show = netip.MustParseAddr("127.0.0.1")
+		}
+		fmt.Printf("In the launcher, add a server at %s and play.\n", netip.AddrPortFrom(show, tcpPorts[0]))
+	}
+	fmt.Println()
 
 	select {
 	case <-ctx.Done():
@@ -285,13 +356,6 @@ func runJoin(ctx context.Context, args []string) error {
 	cancel()
 	wg.Wait()
 	return err
-}
-
-func firstOr(p []uint16, d uint16) uint16 {
-	if len(p) > 0 {
-		return p[0]
-	}
-	return d
 }
 
 func tunnelLogf(verbose bool) func(string, ...any) {

@@ -27,6 +27,8 @@ func TestRoundTrip(t *testing.T) {
 		"whitespace":  "  " + link + "\r\n",
 		"in message":  "hey join my tarkov server: " + link + " see you in a bit",
 		"bare in msg": "code is " + string(addr) + ".",
+		"trailing --": "code is " + string(addr) + "-- see you",
+		"decoy word":  "tcpdumpinglotsofpackets lol, code: " + string(addr),
 	}
 	for name, in := range cases {
 		got, err := Parse(in)

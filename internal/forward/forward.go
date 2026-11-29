@@ -147,10 +147,13 @@ func (u *UDPForwarder) Flows() int {
 	return len(u.flows)
 }
 
+// DefaultIdleTimeout is the UDPForwarder idle timeout when none is set.
+const DefaultIdleTimeout = 5 * time.Minute
+
 // Serve reads from Conn until it is closed or ctx is done.
 func (u *UDPForwarder) Serve(ctx context.Context) error {
-	if u.IdleTimeout == 0 {
-		u.IdleTimeout = 5 * time.Minute
+	if u.IdleTimeout <= 0 {
+		u.IdleTimeout = DefaultIdleTimeout
 	}
 	stop := context.AfterFunc(ctx, func() { u.Conn.Close() })
 	defer stop()
@@ -172,50 +175,65 @@ func (u *UDPForwarder) Serve(ctx context.Context) error {
 		pkt := make([]byte, n)
 		copy(pkt, buf[:n])
 
-		f := u.flow(ctx, src.Addr().Unmap(), src.Port())
+		u.mu.Lock()
+		u.enqueueLocked(ctx, netip.AddrPortFrom(src.Addr().Unmap(), src.Port()), pkt)
+		u.mu.Unlock()
+	}
+}
+
+// enqueueLocked queues pkt on src's flow, starting one if needed. Enqueueing
+// under u.mu pairs with retireFlow, so no packet lands on a flow after it has
+// been removed from the map.
+func (u *UDPForwarder) enqueueLocked(ctx context.Context, src netip.AddrPort, pkt []byte) {
+	f, ok := u.flows[src]
+	if !ok {
+		f = &udpFlow{src: src, in: make(chan []byte, queueLen), done: make(chan struct{})}
+		f.touch()
+		if u.flows == nil {
+			u.flows = make(map[netip.AddrPort]*udpFlow)
+		}
+		u.flows[src] = f
+		go u.runFlow(ctx, f)
+	}
+	select {
+	case f.in <- pkt:
+	default: // queue full; drop
+	}
+}
+
+// retireFlow removes f from the map. If requeue is set, datagrams still
+// queued on f are moved to a fresh flow rather than lost.
+func (u *UDPForwarder) retireFlow(ctx context.Context, f *udpFlow, requeue bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.flows[f.src] == f {
+		delete(u.flows, f.src)
+	}
+	for {
 		select {
-		case f.in <- pkt:
-		default: // queue full; drop
+		case pkt := <-f.in:
+			if requeue && ctx.Err() == nil {
+				u.enqueueLocked(ctx, f.src, pkt)
+			}
+		default:
+			return
 		}
 	}
 }
 
-func (u *UDPForwarder) flow(ctx context.Context, ip netip.Addr, port uint16) *udpFlow {
-	src := netip.AddrPortFrom(ip, port)
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if f, ok := u.flows[src]; ok {
-		return f
-	}
-	f := &udpFlow{src: src, in: make(chan []byte, queueLen), done: make(chan struct{})}
-	f.touch()
-	if u.flows == nil {
-		u.flows = make(map[netip.AddrPort]*udpFlow)
-	}
-	u.flows[src] = f
-	go u.runFlow(ctx, f)
-	return f
-}
-
-func (u *UDPForwarder) removeFlow(f *udpFlow) {
-	u.mu.Lock()
-	if u.flows[f.src] == f {
-		delete(u.flows, f.src)
-	}
-	u.mu.Unlock()
-}
-
 func (u *UDPForwarder) runFlow(ctx context.Context, f *udpFlow) {
-	defer u.removeFlow(f)
-
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	c, err := u.Dial(dctx)
 	cancel()
 	if err != nil {
 		u.Logf("udp %v: tunnel dial for %v: %v", u.Conn.LocalAddr(), f.src, err)
+		// Don't requeue: a failing dial would just spin up another.
+		u.retireFlow(ctx, f, false)
 		return
 	}
+	// Retire before closing, so packets arriving meanwhile start a new flow.
 	defer c.Close()
+	defer u.retireFlow(ctx, f, true)
 
 	// Tunnel -> local sender.
 	go func() {
@@ -234,7 +252,7 @@ func (u *UDPForwarder) runFlow(ctx context.Context, f *udpFlow) {
 	}()
 
 	// Local sender -> tunnel, plus idle expiry.
-	tick := time.NewTicker(min(u.IdleTimeout/4, 30*time.Second))
+	tick := time.NewTicker(max(min(u.IdleTimeout/4, 30*time.Second), 10*time.Millisecond))
 	defer tick.Stop()
 	for {
 		select {
