@@ -102,8 +102,15 @@ func TestLifecycle(t *testing.T) {
 	h.endpoint.Store("")
 	first := &fakeClient{h: h}
 	var made atomic.Int32
-	s := New(first, func() Client { made.Add(1); return &fakeClient{h: h} })
-	s.Interval, s.PingTimeout, s.LostAfter = 10*time.Millisecond, 20*time.Millisecond, 2
+	var reusedKeyWhileOldOpen atomic.Bool
+	s := New(first, func() Client {
+		made.Add(1)
+		if !first.closed.Load() {
+			reusedKeyWhileOldOpen.Store(true)
+		}
+		return &fakeClient{h: h}
+	})
+	s.Interval, s.PingTimeout, s.LostAfter, s.RetryDelay = 10*time.Millisecond, 20*time.Millisecond, 2, 5*time.Millisecond
 	rec := &recorder{}
 	s.OnChange = rec.add
 
@@ -130,8 +137,11 @@ func TestLifecycle(t *testing.T) {
 	if !first.closed.Load() {
 		t.Error("old client not closed after reconnect, its stalled conns would linger")
 	}
-	if s.current() == Client(first) {
+	if c, _ := s.current(ctx); c == Client(first) {
 		t.Error("client not replaced")
+	}
+	if reusedKeyWhileOldOpen.Load() {
+		t.Error("a new client was started while the old one (same key) was still open")
 	}
 	if s.Status().Reconnects != 1 {
 		t.Errorf("Reconnects = %d, want 1", s.Status().Reconnects)
@@ -141,7 +151,7 @@ func TestLifecycle(t *testing.T) {
 func TestRunStopsOnCancel(t *testing.T) {
 	h := &fakeHost{}
 	s := New(&fakeClient{h: h}, func() Client { return &fakeClient{h: h} })
-	s.Interval, s.PingTimeout, s.LostAfter = time.Millisecond, 5*time.Millisecond, 1
+	s.Interval, s.PingTimeout, s.LostAfter, s.RetryDelay = time.Millisecond, 5*time.Millisecond, 1, time.Millisecond
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { s.Run(ctx); close(done) }()
@@ -208,7 +218,7 @@ func TestHostRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := New(c, newClient)
-	s.Interval, s.PingTimeout, s.LostAfter = 200*time.Millisecond, time.Second, 2
+	s.Interval, s.PingTimeout, s.LostAfter, s.RetryDelay = 200*time.Millisecond, time.Second, 2, 100*time.Millisecond
 	rec := &recorder{}
 	s.OnChange = rec.add
 	t.Cleanup(func() { s.Close() })
@@ -239,7 +249,7 @@ func TestHostRestart(t *testing.T) {
 	u := &forward.UDPForwarder{
 		Conn: local,
 		Dial: func(ctx context.Context) (net.Conn, error) { return s.DialUDPPort(ctx, port) },
-		Logf: t.Logf,
+		Logf: func(string, ...any) {}, // may log after the test returns
 	}
 	go u.Serve(ctx)
 	game, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -263,6 +273,22 @@ func TestHostRestart(t *testing.T) {
 	}
 	udpRead("v1", 10*time.Second)
 
+	// Keep the game talking through the whole outage, as in a raid: the
+	// stalled old client must not keep the new one from reconnecting.
+	stopGame := make(chan struct{})
+	var gameDone sync.WaitGroup
+	gameDone.Add(1)
+	go func() {
+		defer gameDone.Done()
+		for {
+			select {
+			case <-stopGame:
+				return
+			case <-time.After(20 * time.Millisecond):
+				game.WriteTo([]byte("ping"), local.LocalAddr())
+			}
+		}
+	}()
 	srv.Close()
 	rec.waitFor(t, Lost)
 
@@ -282,14 +308,98 @@ func TestHostRestart(t *testing.T) {
 	if got, err := read(); got != "v2" {
 		t.Fatalf("after restart: %q, %v", got, err)
 	}
+	close(stopGame)
+	gameDone.Wait()
 	// The same game socket recovers without the game doing anything.
 	udpRead("v2", 15*time.Second)
+}
+
+func TestDialWaitsWhileLost(t *testing.T) {
+	h := &fakeHost{}
+	h.up.Store(true)
+	h.endpoint.Store("")
+	s := New(&fakeClient{h: h}, func() Client { return &fakeClient{h: h} })
+	s.Interval, s.PingTimeout, s.LostAfter, s.RetryDelay = 5*time.Millisecond, 10*time.Millisecond, 1, 5*time.Millisecond
+	rec := &recorder{}
+	s.OnChange = rec.add
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go s.Run(ctx)
+
+	h.up.Store(false)
+	rec.waitFor(t, Lost)
+	dctx, dcancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer dcancel()
+	t0 := time.Now()
+	_, err := s.DialUDPPort(dctx, 1)
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(t0) < 90*time.Millisecond {
+		t.Fatalf("dial while lost returned %v after %v; want it to wait for the host", err, time.Since(t0))
+	}
+
+	// A dial waiting when the host comes back goes through the new client.
+	got := make(chan error, 1)
+	go func() {
+		_, err := s.DialUDPPort(ctx, 1)
+		got <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+	h.up.Store(true)
+	select {
+	case err := <-got:
+		if !errors.Is(err, errors.ErrUnsupported) { // the fake's dial result
+			t.Fatalf("waiting dial: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiting dial never resumed after reconnect")
+	}
+}
+
+func TestCloseDuringReconnect(t *testing.T) {
+	h := &fakeHost{}
+	var mu sync.Mutex
+	var made []*fakeClient
+	s := New(&fakeClient{h: h}, func() Client {
+		mu.Lock()
+		defer mu.Unlock()
+		c := &fakeClient{h: h}
+		made = append(made, c)
+		return c
+	})
+	s.Interval, s.PingTimeout, s.LostAfter, s.RetryDelay = time.Millisecond, 5*time.Millisecond, 1, time.Millisecond
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { s.Run(ctx); close(done) }()
+	time.Sleep(30 * time.Millisecond) // reconnecting to a dead host
+	h.up.Store(true)                  // a reconnect may succeed right as we close
+	s.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run kept going after Close")
+	}
+	if _, err := s.DialTCPPort(ctx, 1); !errors.Is(err, ErrClosed) {
+		t.Fatalf("dial after Close: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for i, c := range made {
+		if !c.closed.Load() {
+			t.Errorf("client %d leaked: still open after Close", i)
+		}
+	}
+}
+
+func TestStateStringOutOfRange(t *testing.T) {
+	if got := State(9).String(); got != "State(9)" {
+		t.Fatalf("got %q", got)
+	}
 }
 
 func TestStatusString(t *testing.T) {
 	for st, want := range map[Status]string{
 		{State: Direct, Path: "1.2.3.4:5", Latency: 300 * time.Microsecond}: "direct to 1.2.3.4:5, <1ms",
-		{State: Relayed, Path: "relay sea", Latency: 81 * time.Millisecond}: "relayed via relay sea, 81ms",
+		{State: Relayed, Path: "sea", Latency: 81 * time.Millisecond}:       "relayed via sea, 81ms",
 		{State: Lost}: "lost: the host is offline",
 	} {
 		if got := st.String(); !strings.HasPrefix(got, want) {

@@ -5,9 +5,9 @@
 // stall. Session watches the link with periodic disco pings (which also
 // nudge the connection from the relay onto a direct path), reports the
 // path and latency as they change, and when the host stops answering it
-// replaces the client with a fresh one and waits for the host to come
-// back. Dials always go through the current client, so new game
-// connections recover on their own once the host is reachable again.
+// closes the client and keeps trying fresh ones until the host is back.
+// Dials go through the current client, waiting while there is none, so new
+// game connections recover on their own once the host is reachable again.
 package session
 
 import (
@@ -42,14 +42,18 @@ const (
 )
 
 func (s State) String() string {
-	return [...]string{"connecting", "relayed", "direct", "lost"}[s]
+	names := [...]string{"connecting", "relayed", "direct", "lost"}
+	if s < 0 || int(s) >= len(names) {
+		return fmt.Sprintf("State(%d)", int(s))
+	}
+	return names[s]
 }
 
 // Status is a snapshot of the link.
 type Status struct {
 	State   State
 	Latency time.Duration // last successful ping
-	Path    string        // direct endpoint or relay region
+	Path    string        // direct endpoint, relay region, or peer relay
 	// Since is when State last changed.
 	Since time.Time
 	// Reconnects counts how many times the client was replaced.
@@ -75,28 +79,52 @@ func (s Status) String() string {
 	return "connecting"
 }
 
+// ErrClosed is returned by dials after Close.
+var ErrClosed = errors.New("session closed")
+
+// Defaults for the Session tunables.
+const (
+	DefaultInterval    = 5 * time.Second
+	DefaultPingTimeout = 6 * time.Second
+	DefaultLostAfter   = 3
+)
+
 // Session supervises the tunnel. Create it with New, then call Run.
 type Session struct {
 	// NewClient makes a fresh, unstarted client (same key, same invite).
 	NewClient func() Client
-	// Interval between health pings. Zero means 5s.
+	// Interval between health pings.
 	Interval time.Duration
-	// PingTimeout bounds each health ping. Zero means 4s.
+	// PingTimeout bounds each health ping. The ping that would declare
+	// the link lost gets twice this, to ride out a congested relay
+	// before tearing down working connections.
 	PingTimeout time.Duration
 	// LostAfter is how many failed pings in a row mean the host is gone.
-	// Zero means 3.
 	LostAfter int
+	// RetryDelay is the pause between reconnect attempts that timed out
+	// (host still gone), so each try isn't a full client rebuild back to
+	// back. Fast failures back off exponentially from it, up to 30s.
+	RetryDelay time.Duration
 	// OnChange, if set, is called when the State or path changes.
 	OnChange func(Status)
 
 	mu     sync.Mutex
-	client Client
+	client Client        // nil while reconnecting
+	ready  chan struct{} // closed while client != nil
+	closed bool
 	status Status
 }
 
 // New returns a session using an already-connected client c.
 func New(c Client, newClient func() Client) *Session {
-	return &Session{NewClient: newClient, client: c, status: Status{State: Connecting, Since: time.Now()}}
+	ready := make(chan struct{})
+	close(ready)
+	return &Session{
+		NewClient: newClient,
+		client:    c,
+		ready:     ready,
+		status:    Status{State: Connecting, Since: time.Now()},
+	}
 }
 
 // Status returns the current link status.
@@ -106,24 +134,67 @@ func (s *Session) Status() Status {
 	return s.status
 }
 
-func (s *Session) current() Client {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.client
+// current returns the live client, waiting while the session reconnects.
+func (s *Session) current(ctx context.Context) (Client, error) {
+	for {
+		s.mu.Lock()
+		c, ready, closed := s.client, s.ready, s.closed
+		s.mu.Unlock()
+		if closed {
+			return nil, ErrClosed
+		}
+		if c != nil {
+			return c, nil
+		}
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("waiting for the host to come back: %w", ctx.Err())
+		}
+	}
 }
 
-// DialTCPPort dials through the current client.
+// DialTCPPort dials through the current client. While the host is lost it
+// waits (bounded by ctx) rather than failing, so callers don't spin.
 func (s *Session) DialTCPPort(ctx context.Context, port uint16) (net.Conn, error) {
-	return s.current().DialTCPPort(ctx, port)
+	c, err := s.current(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.DialTCPPort(ctx, port)
 }
 
-// DialUDPPort dials through the current client.
+// DialUDPPort is like DialTCPPort for UDP flows.
 func (s *Session) DialUDPPort(ctx context.Context, port uint16) (tailcat.ConnPacketConn, error) {
-	return s.current().DialUDPPort(ctx, port)
+	c, err := s.current(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.DialUDPPort(ctx, port)
 }
 
-// Close closes the current client.
-func (s *Session) Close() error { return s.current().Close() }
+// Close closes the session's client. A reconnect in progress discards the
+// client it was trying, and later dials fail with ErrClosed.
+func (s *Session) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	c := s.client
+	s.client = nil
+	select {
+	case <-s.ready:
+	default:
+		close(s.ready) // wake waiting dials so they see closed
+	}
+	s.mu.Unlock()
+	if c != nil {
+		return c.Close()
+	}
+	return nil
+}
 
 func (s *Session) setStatus(st State, lat time.Duration, path string) {
 	s.mu.Lock()
@@ -151,25 +222,40 @@ func classify(r *ipnstate.PingResult) (State, string) {
 	case r.PeerRelay != "":
 		return Relayed, "peer relay " + r.PeerRelay
 	case r.DERPRegionCode != "":
-		return Relayed, "relay " + r.DERPRegionCode
+		return Relayed, r.DERPRegionCode
 	}
 	return Relayed, "relay"
 }
 
-// Run supervises the link until ctx is done.
+func durOr(d, def time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return def
+}
+
+// Run supervises the link until ctx is done or the session is closed.
 func (s *Session) Run(ctx context.Context) {
-	interval := cmpOr(s.Interval, 5*time.Second)
-	timeout := cmpOr(s.PingTimeout, 4*time.Second)
+	interval := durOr(s.Interval, DefaultInterval)
+	timeout := durOr(s.PingTimeout, DefaultPingTimeout)
 	lostAfter := s.LostAfter
 	if lostAfter <= 0 {
-		lostAfter = 3
+		lostAfter = DefaultLostAfter
 	}
 	fails := 0
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		pctx, cancel := context.WithTimeout(ctx, timeout)
-		r, err := s.current().DiscoPing(pctx)
+		c, err := s.current(ctx)
+		if err != nil {
+			return
+		}
+		pt := timeout
+		if fails == lostAfter-1 {
+			pt = 2 * timeout // last chance before tearing the link down
+		}
+		pctx, cancel := context.WithTimeout(ctx, pt)
+		r, err := c.DiscoPing(pctx)
 		cancel()
 		if ctx.Err() != nil {
 			return
@@ -179,8 +265,7 @@ func (s *Session) Run(ctx context.Context) {
 			st, path := classify(r)
 			s.setStatus(st, time.Duration(r.LatencySeconds*float64(time.Second)), path)
 		} else if fails++; fails >= lostAfter {
-			s.setStatus(Lost, 0, "")
-			if !s.reconnect(ctx, timeout) {
+			if !s.reconnect(ctx, c) {
 				return
 			}
 			fails = 0
@@ -194,48 +279,66 @@ func (s *Session) Run(ctx context.Context) {
 	}
 }
 
-// reconnect replaces the client and waits until the host answers, with
-// backoff. It reports false if ctx ended first.
-func (s *Session) reconnect(ctx context.Context, timeout time.Duration) bool {
-	backoff := time.Second
+// reconnect drops the dead client old and tries fresh ones until the host
+// answers. It reports false if ctx ended or the session was closed first.
+func (s *Session) reconnect(ctx context.Context, old Client) bool {
+	// Close the old client before trying a new one. They share a node key,
+	// and while the old one is still sending (a game keeps talking during
+	// an outage) the relay can route the host's replies to it instead of
+	// to the new client, so the new handshake would keep timing out.
+	s.mu.Lock()
+	if s.closed || s.client != old {
+		s.mu.Unlock()
+		return false
+	}
+	s.client = nil
+	s.ready = make(chan struct{})
+	s.mu.Unlock()
+	old.Close() // ends stalled conns; forwarders' redials wait in current()
+	s.setStatus(Lost, 0, "")
+
+	delay := durOr(s.RetryDelay, 2*time.Second)
+	backoff := delay
 	for {
 		nc := s.NewClient()
-		// Ping (the meow handshake) re-registers us with a host that
+		// Ping (the meow handshake) registers us with a host that
 		// restarted; it is what the host's AllowClient sees.
-		pctx, cancel := context.WithTimeout(ctx, max(timeout, 10*time.Second))
+		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		_, err := nc.Ping(pctx)
 		cancel()
 		if err == nil {
 			s.mu.Lock()
-			old := s.client
+			if s.closed {
+				s.mu.Unlock()
+				nc.Close()
+				return false
+			}
 			s.client = nc
 			s.status.Reconnects++
+			close(s.ready)
 			s.mu.Unlock()
-			// Closing the old client ends its stalled connections, so
-			// forwarders notice and redial through the new one.
-			old.Close()
 			s.setStatus(Connecting, 0, "")
 			return true
 		}
 		nc.Close()
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || s.isClosed() {
 			return false
 		}
+		wait := delay
 		if !errors.Is(err, context.DeadlineExceeded) {
 			// Fast failure (no network): back off so we don't spin.
-			select {
-			case <-time.After(backoff):
-			case <-ctx.Done():
-				return false
-			}
-			backoff = min(backoff*2, 30*time.Second)
+			wait, backoff = backoff, min(backoff*2, 30*time.Second)
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return false
 		}
 	}
 }
 
-func cmpOr(d, def time.Duration) time.Duration {
-	if d > 0 {
-		return d
-	}
-	return def
+func (s *Session) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }

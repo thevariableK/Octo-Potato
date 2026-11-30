@@ -336,15 +336,11 @@ func runJoin(ctx context.Context, args []string) error {
 
 	id := access.ID(ck.Public())
 	log.Printf("connecting... (your ID is %s)", id)
-	pr, err := waitForHost(ctx, c, id)
-	if err != nil {
+	if _, err := waitForHost(ctx, c, id); err != nil {
 		c.Close()
 		return err
 	}
-	log.Printf("connected via relay (%v round trip); looking for a direct path", pr.Latency.Round(time.Millisecond))
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	log.Printf("connected to the host")
 
 	sess := session.New(c, func() session.Client { return newClient() })
 	sess.OnChange = func(st session.Status) {
@@ -353,13 +349,22 @@ func runJoin(ctx context.Context, args []string) error {
 			log.Printf("reconnected to the host; your game should recover on its own (reconnect #%d)", st.Reconnects)
 		case session.Lost:
 			log.Printf("connection %s. Retrying until they're back...", st)
+			log.Printf("(if the host removed you, they can let you back in with `allow %s`)", id)
 		default:
 			log.Printf("connection: %s", st)
 		}
 	}
-	defer sess.Close()
 
+	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
+	// On every return: stop the session and forwarders, wait for them,
+	// and only then close the tunnel, so nothing swaps in a new client
+	// after the close.
+	defer func() {
+		cancel()
+		wg.Wait()
+		sess.Close()
+	}()
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -412,8 +417,6 @@ func runJoin(ctx context.Context, args []string) error {
 	case <-ctx.Done():
 	case err = <-errc:
 	}
-	cancel()
-	wg.Wait()
 	return err
 }
 
