@@ -69,9 +69,23 @@ potato join "potato://join/tc..."
 `potato uninstall` removes the link handler. If you move `potato.exe`, run
 `potato install` again.
 
+**Launcher setup.** Put `potato.exe` in your SPT folder (next to
+`SPT_Runtime`), or pass `-spt <folder>`. When you join, potato then adds the
+host to the SPT launcher's server list as `potato: friend <host ID>`, pointing
+at your local forwarder, so you just pick it in the launcher. Some details:
+
+- The launcher has to be **closed** while potato does this. It rewrites its
+  settings file from memory, so a change made while it runs would be lost.
+  If it's open, potato tells you and you can add the server by hand.
+- Your other settings and servers are kept. Before its first change, potato
+  saves your original file as `LauncherSettings.json.potato-backup`.
+- `potato launcher remove` takes potato's servers back out
+  (`-dry-run` to preview). `-spt off` skips launcher setup.
+
 The friend's ID is printed when they connect; it is kept in `client-key.json`
-in their config folder, so a host's approval sticks across sessions. Then add
-the server `127.0.0.1:6969` in the launcher. Set Fika-Headless's
+in their config folder, so a host's approval sticks across sessions. Then pick
+the server in the launcher (see launcher setup below), or add `127.0.0.1:6969`
+by hand. Set Fika-Headless's
 Force IP to `127.0.0.1` so every client reaches raids through its own forwarder.
 
 **Staying connected.** While joined, potato checks the link every few seconds
