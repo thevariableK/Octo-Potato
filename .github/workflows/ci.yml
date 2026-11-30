@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - run: go vet ./...
+      - name: test (race)
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -count=1 ./...
+
+  build-windows:
+    runs-on: windows-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: build potato.exe
+        env:
+          CGO_ENABLED: "0"
+        run: go build -trimpath -ldflags "-s -w" -o dist/potato.exe ./cmd/potato
+      - name: checksum
+        shell: pwsh
+        run: (Get-FileHash dist/potato.exe -Algorithm SHA256).Hash.ToLower() + "  potato.exe" | Out-File -Encoding ascii dist/potato.exe.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: potato-windows-amd64
+          path: dist/

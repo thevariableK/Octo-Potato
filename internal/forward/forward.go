@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tailscale/tailcat"
+	"tailscale.com/wgengine/filter"
 )
 
 // Logf is a printf-style logger.
@@ -30,6 +31,26 @@ type HostTarget struct {
 	TCPPorts []uint16
 	UDPPorts []uint16
 	Logf     Logf
+}
+
+// Configure installs h on s: the OnTCP/OnUDP handlers, plus tailcat's packet
+// filter restricted to the shared ports. The filter is defense in depth: a
+// probe to any other port is dropped inside the tunnel and never reaches a
+// handler. It must be called before s starts.
+func (h *HostTarget) Configure(s *tailcat.Server) {
+	s.OnTCP = h.OnTCP
+	s.OnUDP = h.OnUDP
+	// Non-nil even when empty: a nil list would admit every port.
+	s.ServedTCPPorts = portRanges(h.TCPPorts)
+	s.ServedUDPPorts = portRanges(h.UDPPorts)
+}
+
+func portRanges(ports []uint16) []filter.PortRange {
+	r := make([]filter.PortRange, 0, len(ports))
+	for _, p := range ports {
+		r = append(r, filter.PortRange{First: p, Last: p})
+	}
+	return r
 }
 
 // OnTCP is suitable for tailcat.Server.OnTCP.

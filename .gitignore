@@ -1,2 +1,5 @@
 *.exe
 /dist/
+
+# Local scratch (e.g. review notes)
+/Temp/
