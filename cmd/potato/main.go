@@ -29,6 +29,7 @@ import (
 	"github.com/thevariableK/literate-octo-potato/internal/access"
 	"github.com/thevariableK/literate-octo-potato/internal/forward"
 	"github.com/thevariableK/literate-octo-potato/internal/invite"
+	"github.com/thevariableK/literate-octo-potato/internal/session"
 )
 
 const (
@@ -317,28 +318,58 @@ func runJoin(ctx context.Context, args []string) error {
 		return err
 	}
 
-	c := &tailcat.Client{Server: inv.Addr, Logf: tunnelLogf(*verbose)}
+	var ck key.NodePrivate
 	if *keyFile != "" {
-		if c.Key, err = loadOrCreateClientKey(*keyFile); err != nil {
+		if ck, err = loadOrCreateClientKey(*keyFile); err != nil {
 			return err
 		}
 	} else {
-		c.Key = key.NewNode()
+		ck = key.NewNode()
 		log.Printf("no key file; the host will have to approve you again next time")
 	}
-	defer c.Close()
+	// Every client for this session uses the same key, so after a
+	// reconnect the host still recognizes (and has approved) us.
+	newClient := func() *tailcat.Client {
+		return &tailcat.Client{Server: inv.Addr, Key: ck, Logf: tunnelLogf(*verbose)}
+	}
+	c := newClient()
 
-	id := access.ID(c.Key.Public())
+	id := access.ID(ck.Public())
 	log.Printf("connecting... (your ID is %s)", id)
-	pr, err := waitForHost(ctx, c, id)
-	if err != nil {
+	if _, err := waitForHost(ctx, c, id); err != nil {
+		c.Close()
 		return err
 	}
-	log.Printf("connected via relay (%v round trip); a direct path is negotiated in the background", pr.Latency.Round(time.Millisecond))
+	log.Printf("connected to the host")
+
+	sess := session.New(c, func() session.Client { return newClient() })
+	sess.OnChange = func(st session.Status) {
+		switch st.State {
+		case session.Connecting:
+			log.Printf("reconnected to the host; your game should recover on its own (reconnect #%d)", st.Reconnects)
+		case session.Lost:
+			log.Printf("connection %s. Retrying until they're back...", st)
+			log.Printf("(if the host removed you, they can let you back in with `allow %s`)", id)
+		default:
+			log.Printf("connection: %s", st)
+		}
+	}
 
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	var wg sync.WaitGroup
+	// On every return: stop the session and forwarders, wait for them,
+	// and only then close the tunnel, so nothing swaps in a new client
+	// after the close.
+	defer func() {
+		cancel()
+		wg.Wait()
+		sess.Close()
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		sess.Run(ctx)
+	}()
 	errc := make(chan error, len(tcpPorts)+len(udpPorts))
 
 	for _, p := range tcpPorts {
@@ -350,7 +381,7 @@ func runJoin(ctx context.Context, args []string) error {
 		go func() {
 			defer wg.Done()
 			errc <- forward.ServeTCP(ctx, ln, func(ctx context.Context) (net.Conn, error) {
-				return c.DialTCPPort(ctx, p)
+				return sess.DialTCPPort(ctx, p)
 			}, log.Printf)
 		}()
 	}
@@ -361,7 +392,7 @@ func runJoin(ctx context.Context, args []string) error {
 		}
 		u := &forward.UDPForwarder{
 			Conn:        uc,
-			Dial:        func(ctx context.Context) (net.Conn, error) { return c.DialUDPPort(ctx, p) },
+			Dial:        func(ctx context.Context) (net.Conn, error) { return sess.DialUDPPort(ctx, p) },
 			IdleTimeout: udpIdle,
 			Logf:        log.Printf,
 		}
@@ -386,8 +417,6 @@ func runJoin(ctx context.Context, args []string) error {
 	case <-ctx.Done():
 	case err = <-errc:
 	}
-	cancel()
-	wg.Wait()
 	return err
 }
 
