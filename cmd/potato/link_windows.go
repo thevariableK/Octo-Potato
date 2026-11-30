@@ -23,6 +23,28 @@ func uninstallLinkHandler() error {
 	return unregisterScheme(registry.CURRENT_USER, linkKeyPath)
 }
 
+// ownsScheme reports whether the handler at path is potato's (any potato
+// exe path), so uninstall never removes another program's handler.
+func ownsScheme(root registry.Key, path string) (exists, ours bool, err error) {
+	cmd, err := registeredCommand(root, path)
+	if errors.Is(err, registry.ErrNotExist) {
+		// No command; is the scheme key there at all?
+		k, kerr := registry.OpenKey(root, path, registry.QUERY_VALUE)
+		if errors.Is(kerr, registry.ErrNotExist) {
+			return false, false, nil
+		}
+		if kerr != nil {
+			return false, false, kerr
+		}
+		k.Close()
+		return true, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return true, strings.HasSuffix(strings.ToLower(cmd), `\potato.exe" link "%1"`), nil
+}
+
 // linkCommand is the command line Windows runs for a clicked link. %1 is
 // quoted so a link can't split into extra arguments.
 func linkCommand(exe string) string {
@@ -58,17 +80,49 @@ func registerScheme(root registry.Key, path, exe string) error {
 	return nil
 }
 
-// unregisterScheme deletes the handler's keys, deepest first (registry
-// keys with subkeys can't be deleted). Missing keys are fine.
+// unregisterScheme removes potato's handler at path, including any subkeys
+// added later. It refuses if the handler belongs to another program, and a
+// missing handler is fine.
 func unregisterScheme(root registry.Key, path string) error {
-	for _, sub := range []string{`shell\open\command`, `shell\open`, `shell`, `DefaultIcon`, ``} {
-		p := path
-		if sub != "" {
-			p += `\` + sub
+	exists, ours, err := ownsScheme(root, path)
+	if err != nil {
+		return fmt.Errorf("checking link handler: %w", err)
+	}
+	if !exists {
+		return nil
+	}
+	if !ours {
+		cmd, _ := registeredCommand(root, path)
+		return fmt.Errorf("potato:// links are handled by another program (%q); not removing it", cmd)
+	}
+	if err := deleteKeyTree(root, path); err != nil {
+		return fmt.Errorf("removing link handler: %w", err)
+	}
+	return nil
+}
+
+// deleteKeyTree deletes path and everything under it (registry keys with
+// subkeys can't be deleted directly).
+func deleteKeyTree(root registry.Key, path string) error {
+	k, err := registry.OpenKey(root, path, registry.ENUMERATE_SUB_KEYS)
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	subs, err := k.ReadSubKeyNames(-1)
+	k.Close()
+	if err != nil {
+		return err
+	}
+	for _, sub := range subs {
+		if err := deleteKeyTree(root, path+`\`+sub); err != nil {
+			return err
 		}
-		if err := registry.DeleteKey(root, p); err != nil && !errors.Is(err, registry.ErrNotExist) {
-			return fmt.Errorf("removing link handler: %w", err)
-		}
+	}
+	if err := registry.DeleteKey(root, path); err != nil && !errors.Is(err, registry.ErrNotExist) {
+		return err
 	}
 	return nil
 }

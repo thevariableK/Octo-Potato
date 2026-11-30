@@ -32,14 +32,45 @@ func hostID(addr tailcat.Addr) string {
 // The window closes when potato exits, so on failure it waits for Enter so
 // the friend can read why.
 func runLink(ctx context.Context, args []string, in io.Reader, out io.Writer) (err error) {
-	stdin := bufio.NewReader(in)
+	var joined bool // whether we got as far as running join
+	// Read the console in the background so Ctrl+C (which cancels ctx)
+	// interrupts a prompt instead of racing it.
+	lines := make(chan string)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(in)
+		for sc.Scan() {
+			select {
+			case lines <- sc.Text():
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	readLine := func() (string, bool) {
+		select {
+		case l, ok := <-lines:
+			return l, ok
+		case <-ctx.Done():
+			return "", false
+		}
+	}
 	defer func() {
-		if err != nil && ctx.Err() == nil {
+		if ctx.Err() != nil {
+			return // the user closed it on purpose
+		}
+		if err == nil && joined {
+			// join only returns cleanly on Ctrl+C; anything else is a
+			// failure the friend should get to read.
+			err = errors.New("potato stopped unexpectedly")
+		}
+		if err != nil {
 			fmt.Fprintf(out, "\nerror: %v\n\nPress Enter to close.", err)
-			stdin.ReadString('\n')
+			readLine()
 			err = errShown
 		}
 	}()
+
 	// Exactly one argument, and it must be a potato link: the OS passes
 	// the URL as-is, and nothing in it may be taken as a flag.
 	if len(args) != 1 || !strings.HasPrefix(strings.ToLower(args[0]), invite.Scheme+":") {
@@ -49,22 +80,39 @@ func runLink(ctx context.Context, args []string, in io.Reader, out io.Writer) (e
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Join a game server through potato?\n\n  host ID: %s\n", hostID(inv.Addr))
-	if inv.HasPorts {
-		fmt.Fprintf(out, "  ports:   TCP %s, UDP %s\n", joinPorts(inv.TCP), joinPorts(inv.UDP))
+	// Show exactly what join will open: the invite's ports, or the
+	// defaults when the link has none.
+	tcp, err := joinPortsFor(defaultTCP, false, inv.TCP, inv.HasPorts)
+	if err != nil {
+		return err
 	}
-	fmt.Fprintf(out, "\nOnly continue if a friend sent you this link. The host's window shows the same host ID.\nJoin? [Y/n] ")
-	answer, rerr := stdin.ReadString('\n')
-	switch strings.ToLower(strings.TrimSpace(answer)) {
-	case "", "y", "yes":
-		if rerr != nil && answer == "" {
-			return errors.New("no answer (console closed)")
+	udp, err := joinPortsFor(defaultUDP, false, inv.UDP, inv.HasPorts)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Join a game server through potato?\n\n  host ID: %s\n  ports:   TCP %s, UDP %s on 127.0.0.1\n",
+		hostID(inv.Addr), joinPorts(tcp), joinPorts(udp))
+	if inv.Warning != "" {
+		fmt.Fprintf(out, "  note:    %s\n", inv.Warning)
+	}
+	// Default no: the OS can start this from a web page, not only from a
+	// link the friend chose to click.
+	fmt.Fprintf(out, "\nOnly continue if a friend sent you this link. The host's window shows the same host ID.\nJoin? [y/N] ")
+	answer, ok := readLine()
+	if !ok {
+		if ctx.Err() != nil {
+			return nil
 		}
+		return errors.New("no answer (console closed)")
+	}
+	switch strings.ToLower(strings.TrimSpace(answer)) {
+	case "y", "yes":
 	default:
 		fmt.Fprintln(out, "Not joining.")
 		return nil
 	}
 	fmt.Fprintln(out)
+	joined = true
 	// "--" ends flag parsing, so the link can never be read as a flag.
 	return joinFunc(ctx, []string{"--", args[0]})
 }

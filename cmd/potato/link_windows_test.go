@@ -44,6 +44,13 @@ func TestRegisterScheme(t *testing.T) {
 		t.Fatalf("after re-register: %q", got)
 	}
 
+	// Another tool added a verb; uninstall must still remove everything.
+	extra, _, err := registry.CreateKey(registry.CURRENT_USER, path+`\shell\edit\command`, registry.SET_VALUE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra.Close()
+
 	if err := unregisterScheme(registry.CURRENT_USER, path); err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +60,24 @@ func TestRegisterScheme(t *testing.T) {
 	// Unregistering again is fine.
 	if err := unregisterScheme(registry.CURRENT_USER, path); err != nil {
 		t.Fatalf("second unregister: %v", err)
+	}
+}
+
+func TestUnregisterLeavesOtherProgramsHandler(t *testing.T) {
+	path := fmt.Sprintf(`Software\potato-test-%d`, rand.Uint64())
+	t.Cleanup(func() { deleteKeyTree(registry.CURRENT_USER, path) })
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, path+`\shell\open\command`, registry.SET_VALUE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := `"C:\Other\other.exe" "%1"`
+	k.SetStringValue("", other)
+	k.Close()
+	if err := unregisterScheme(registry.CURRENT_USER, path); err == nil {
+		t.Fatal("removed another program's handler")
+	}
+	if got, _ := registeredCommand(registry.CURRENT_USER, path); got != other {
+		t.Fatalf("other handler damaged: %q", got)
 	}
 }
 

@@ -210,9 +210,16 @@ func runHost(ctx context.Context, args []string) error {
 	fmt.Printf("\nHosting TCP %s and UDP %s on %s.\nSend this to your friends:\n\n  %s\n\n",
 		joinPorts(tcpPorts), joinPorts(udpPorts), target, link)
 	fmt.Printf("Your host ID is %s; a friend opening the link sees it too.\n", hostID(s.TailcatAddr()))
+	if *open {
+		fmt.Printf("Share the invite privately: with -open, anyone who has it can join.\n")
+	} else {
+		fmt.Printf("Share the invite privately: anyone who has it can ask to join.\n")
+	}
 	if *copyInvite {
 		if err := copyToClipboard(link); err == nil {
-			fmt.Printf("(The invite is copied to your clipboard.)\n")
+			fmt.Printf("(Copied to your clipboard. Clipboard history or sync may keep it; -copy=false turns this off.)\n")
+		} else if !errors.Is(err, errors.ErrUnsupported) {
+			log.Printf("couldn't copy the invite to the clipboard: %v", err)
 		}
 	}
 	if *keyFile != "" {

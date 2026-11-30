@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tailscale/tailcat"
 	"tailscale.com/tailcfg"
@@ -26,13 +28,18 @@ func testInvite(t *testing.T) (string, key.NodePublic) {
 	return invite.Format(ci.Addr(), []uint16{6969}, []uint16{25565}), k
 }
 
-// stubJoin records what runLink would join with.
-func stubJoin(t *testing.T) *[][]string {
+// stubJoin replaces runJoin and records its arguments. Like a real join,
+// it returns cleanly only when the user presses Ctrl+C, which it simulates
+// by calling cancel (if non-nil) before returning.
+func stubJoin(t *testing.T, cancel context.CancelFunc) *[][]string {
 	t.Helper()
 	var calls [][]string
 	old := joinFunc
 	joinFunc = func(_ context.Context, args []string) error {
 		calls = append(calls, args)
+		if cancel != nil {
+			cancel()
+		}
 		return nil
 	}
 	t.Cleanup(func() { joinFunc = old })
@@ -41,14 +48,18 @@ func stubJoin(t *testing.T) *[][]string {
 
 func TestLinkConfirm(t *testing.T) {
 	link, hk := testInvite(t)
-	for _, answer := range []string{"\n", "y\n", "YES\n"} {
-		calls := stubJoin(t)
+	for _, answer := range []string{"y\n", "YES\n", " y \n"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		calls := stubJoin(t, cancel)
 		var out strings.Builder
-		if err := runLink(t.Context(), []string{link}, strings.NewReader(answer), &out); err != nil {
+		if err := runLink(ctx, []string{link}, strings.NewReader(answer), &out); err != nil {
 			t.Fatalf("answer %q: %v", answer, err)
 		}
 		if !strings.Contains(out.String(), access.ID(hk)) {
 			t.Errorf("prompt doesn't show the host ID:\n%s", out.String())
+		}
+		if !strings.Contains(out.String(), "[y/N]") {
+			t.Errorf("prompt doesn't default to no:\n%s", out.String())
 		}
 		// The link must reach join after "--", so it can't act as a flag.
 		if len(*calls) != 1 || !slices.Equal((*calls)[0], []string{"--", link}) {
@@ -59,15 +70,19 @@ func TestLinkConfirm(t *testing.T) {
 
 func TestLinkDecline(t *testing.T) {
 	link, _ := testInvite(t)
-	calls := stubJoin(t)
-	var out strings.Builder
-	if err := runLink(t.Context(), []string{link}, strings.NewReader("n\n"), &out); err != nil {
-		t.Fatal(err)
+	calls := stubJoin(t, nil)
+	// Only an explicit y/yes joins; Enter alone does not.
+	for _, answer := range []string{"n\n", "\n", "sure\n"} {
+		var out strings.Builder
+		if err := runLink(t.Context(), []string{link}, strings.NewReader(answer), &out); err != nil {
+			t.Fatalf("answer %q: %v", answer, err)
+		}
 	}
 	if len(*calls) != 0 {
-		t.Fatal("joined after the user said no")
+		t.Fatalf("joined without an explicit yes: %v", *calls)
 	}
 	// A closed console is not consent.
+	var out strings.Builder
 	if err := runLink(t.Context(), []string{link}, strings.NewReader(""), &out); err == nil || len(*calls) != 0 {
 		t.Fatalf("closed console: err %v, joins %d", err, len(*calls))
 	}
@@ -75,7 +90,7 @@ func TestLinkDecline(t *testing.T) {
 
 func TestLinkRejectsBadInput(t *testing.T) {
 	link, _ := testInvite(t)
-	calls := stubJoin(t)
+	calls := stubJoin(t, nil)
 	for _, args := range [][]string{
 		nil,
 		{"-tcp", "1"},
@@ -106,5 +121,46 @@ func TestLinkJoinErrorIsShown(t *testing.T) {
 	err := runLink(t.Context(), []string{link}, strings.NewReader("y\n\n"), &out)
 	if !errors.Is(err, errShown) || !strings.Contains(out.String(), "port 6969 in use") {
 		t.Fatalf("err %v, output:\n%s", err, out.String())
+	}
+}
+
+func TestLinkUnexpectedStopIsShown(t *testing.T) {
+	link, _ := testInvite(t)
+	stubJoin(t, nil) // returns nil without Ctrl+C
+	var out strings.Builder
+	err := runLink(t.Context(), []string{link}, strings.NewReader("y\n\n"), &out)
+	if !errors.Is(err, errShown) || !strings.Contains(out.String(), "stopped unexpectedly") {
+		t.Fatalf("err %v, output:\n%s", err, out.String())
+	}
+}
+
+func TestLinkShowsEffectivePorts(t *testing.T) {
+	link, _ := testInvite(t)
+	addr := strings.SplitN(strings.TrimPrefix(link, "potato://join/"), "?", 2)[0]
+	stubJoin(t, nil)
+	var out strings.Builder
+	runLink(t.Context(), []string{"potato:" + addr}, strings.NewReader("n\n"), &out)
+	if !strings.Contains(out.String(), "TCP 6969, UDP 25565") {
+		t.Fatalf("portless link didn't show the default ports join will open:\n%s", out.String())
+	}
+}
+
+func TestLinkCtrlCAtPrompt(t *testing.T) {
+	link, _ := testInvite(t)
+	calls := stubJoin(t, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	pr, pw := io.Pipe() // a console nobody types into
+	defer pw.Close()
+	done := make(chan error, 1)
+	go func() { done <- runLink(ctx, []string{link}, pr, io.Discard) }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil || len(*calls) != 0 {
+			t.Fatalf("Ctrl+C at the prompt: err %v, joins %d", err, len(*calls))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Ctrl+C didn't interrupt the prompt")
 	}
 }
