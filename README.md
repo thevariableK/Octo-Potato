@@ -21,7 +21,11 @@ go build ./cmd/potato
 potato host            # shares TCP 6969 + UDP 25565, prints potato://join/...
 ```
 
-The invite stays the same across restarts. `potato host -new` revokes it.
+The invite stays the same across restarts. `potato host -new` revokes it and
+makes a new one. The identity lives in `host-key.json` (with a `.bak` backup)
+in your config folder. If `host-key.json` goes missing, potato won't guess
+whether you deleted it on purpose: run `potato host -restore` to keep your
+invite, or `-new` to start over.
 The invite also carries the shared ports
 (`potato://join/tc...?v=1&tcp=6969&udp=25565`), so friends don't have to
 match custom ports.

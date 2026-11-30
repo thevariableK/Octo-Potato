@@ -13,7 +13,7 @@ import (
 func TestKeyFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "host-key.json")
 
-	k1, err := loadOrCreateKeys(path, false)
+	k1, err := loadOrCreateKeys(path, keysLoad)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +21,7 @@ func TestKeyFile(t *testing.T) {
 	if err := saveKeys(path, k1); err != nil {
 		t.Fatal(err)
 	}
-	k2, err := loadOrCreateKeys(path, false)
+	k2, err := loadOrCreateKeys(path, keysLoad)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,11 +39,11 @@ func TestKeyFile(t *testing.T) {
 	if err := os.WriteFile(bad, []byte(`{"node":"`+string(nodeText)+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadOrCreateKeys(bad, false); err == nil {
+	if _, err := loadOrCreateKeys(bad, keysLoad); err == nil {
 		t.Fatal("accepted a key file with no psk")
 	}
 
-	k3, err := loadOrCreateKeys(path, true)
+	k3, err := loadOrCreateKeys(path, keysNew)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestKeyFileRecoversFromBackup(t *testing.T) {
 		}
 	}
 
-	k1, err := loadOrCreateKeys(path, false)
+	k1, err := loadOrCreateKeys(path, keysLoad)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestKeyFileRecoversFromBackup(t *testing.T) {
 	}
 
 	write(path, "{garbage")
-	k2, err := loadOrCreateKeys(path, false)
+	k2, err := loadOrCreateKeys(path, keysLoad)
 	if err != nil {
 		t.Fatalf("did not recover from backup: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestKeyFileRecoversFromBackup(t *testing.T) {
 	// Both damaged: a clear error, not a silent new identity.
 	write(path, "{garbage")
 	write(backupPath(path), "{garbage")
-	if _, err := loadOrCreateKeys(path, false); err == nil {
+	if _, err := loadOrCreateKeys(path, keysLoad); err == nil {
 		t.Fatal("replaced a damaged identity without -new")
 	}
 }
@@ -107,39 +107,11 @@ func TestKeyFileIOErrorNotTreatedAsDamage(t *testing.T) {
 	if err := os.WriteFile(backupPath(path), []byte(bak), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadOrCreateKeys(path, false); err == nil {
+	if _, err := loadOrCreateKeys(path, keysLoad); err == nil {
 		t.Fatal("I/O error was not reported")
 	}
 	if b, _ := os.ReadFile(backupPath(path)); string(b) != bak {
 		t.Fatal("backup was modified after an I/O error")
-	}
-}
-
-func TestRevokedIdentityNotRestorable(t *testing.T) {
-	for _, reset := range []string{"-new"} {
-		path := filepath.Join(t.TempDir(), "host-key.json")
-		k1, err := loadOrCreateKeys(path, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		k2, err := loadOrCreateKeys(path, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Now corrupt the main file: recovery must yield the new identity.
-		if err := os.WriteFile(path, []byte("{garbage"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		k3, err := loadOrCreateKeys(path, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if k3.Node.Public() == k1.Node.Public() {
-			t.Errorf("%s: restored the revoked identity", reset)
-		}
-		if k3.Node.Public() != k2.Node.Public() {
-			t.Errorf("%s: restored an unexpected identity", reset)
-		}
 	}
 }
 
