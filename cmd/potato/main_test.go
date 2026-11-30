@@ -116,21 +116,13 @@ func TestKeyFileIOErrorNotTreatedAsDamage(t *testing.T) {
 }
 
 func TestRevokedIdentityNotRestorable(t *testing.T) {
-	for _, reset := range []string{"-new", "deleted file"} {
+	for _, reset := range []string{"-new"} {
 		path := filepath.Join(t.TempDir(), "host-key.json")
 		k1, err := loadOrCreateKeys(path, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var k2 hostKeys
-		if reset == "-new" {
-			k2, err = loadOrCreateKeys(path, true)
-		} else {
-			if err := os.Remove(path); err != nil {
-				t.Fatal(err)
-			}
-			k2, err = loadOrCreateKeys(path, false)
-		}
+		k2, err := loadOrCreateKeys(path, true)
 		if err != nil {
 			t.Fatal(err)
 		}

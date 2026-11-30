@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,8 +66,11 @@ func loadOrCreateClientKey(path string) (key.NodePrivate, error) {
 
 func backupPath(path string) string { return path + ".bak" }
 
-// writeFileAtomic replaces path with b so that a crash leaves either the old
-// or the new contents, never a torn file. The temp file is created 0600.
+// writeFileAtomic replaces path with b via a synced temp file and a rename
+// in the same directory. On Unix the rename is atomic. On Windows Go makes
+// no such promise (see os.Rename), so a crash mid-rename may leave path
+// missing or damaged; the host key's backup protocol (commitKeys) is what
+// makes that recoverable. The temp file is created 0600.
 func writeFileAtomic(path string, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -90,21 +94,96 @@ func writeFileAtomic(path string, b []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// saveKeys writes k to path and mirrors it to path.bak. The backup always
-// holds the current identity (never an older, possibly revoked one), so
-// restoring from it brings back exactly the invite that was last valid.
-func saveKeys(path string, k hostKeys) error {
-	b, err := json.MarshalIndent(k, "", "  ")
+// keyStep is called before each file operation on the host key files,
+// with the operation's name. Tests make it fail to simulate a crash at
+// that point; in normal runs it does nothing.
+var keyStep = func(op string) error { return nil }
+
+const (
+	stepRetireBackup = "retire-backup"
+	stepWritePrimary = "write-primary"
+	stepWriteBackup  = "write-backup"
+)
+
+func marshalKeys(k hostKeys) ([]byte, error) { return json.MarshalIndent(k, "", "  ") }
+
+func sameIdentity(a, b hostKeys) bool {
+	return a.Node.Public() == b.Node.Public() && a.PSK == b.PSK
+}
+
+// commitKeys makes k the host identity on disk. Rotations are ordered so
+// that no interruption can ever let a restore bring back the replaced
+// identity:
+//
+//  1. If the backup holds a different identity (or is unreadable), it is
+//     removed first.
+//  2. The primary is written. This is the commit point: from here on, k is
+//     the identity.
+//  3. The backup is written to match.
+//
+// Interrupted before 2, the old identity is still committed in the
+// primary and the backup is merely missing; interrupted after, k is
+// committed and the backup is missing. Either way the backup never holds a
+// different identity than the last committed one, and loading repairs a
+// missing backup from the primary. Saves that keep the identity (pinning
+// the region) skip step 1.
+func commitKeys(path string, k hostKeys) error {
+	b, err := marshalKeys(k)
 	if err != nil {
+		return err
+	}
+	bak := backupPath(path)
+	if old, err := readKeys(bak); (err == nil && !sameIdentity(old, k)) || (err != nil && !errors.Is(err, os.ErrNotExist)) {
+		if err := keyStep(stepRetireBackup); err != nil {
+			return err
+		}
+		if err := os.Remove(bak); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("retiring %s: %w", bak, err)
+		}
+	}
+	if err := keyStep(stepWritePrimary); err != nil {
 		return err
 	}
 	if err := writeFileAtomic(path, b); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(backupPath(path), b); err != nil {
+	if err := keyStep(stepWriteBackup); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(bak, b); err != nil {
 		return fmt.Errorf("backing up %s: %w", path, err)
 	}
 	return nil
+}
+
+// saveKeys stores k, e.g. after pinning the region.
+func saveKeys(path string, k hostKeys) error { return commitKeys(path, k) }
+
+// repairBackup makes the backup match the committed primary k, if it
+// doesn't already. A failure is only logged: the primary is fine.
+func repairBackup(path string, k hostKeys) {
+	bak := backupPath(path)
+	want, err := marshalKeys(k)
+	if err != nil {
+		return
+	}
+	got, err := os.ReadFile(bak)
+	if err == nil && bytes.Equal(got, want) {
+		return
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		// Possibly just locked; leave it alone this time.
+		return
+	}
+	if old, derr := decodeKeys(got); err == nil && derr == nil && !sameIdentity(old, k) {
+		log.Printf("note: %s held a different identity than %s (left by an interrupted rotation); replacing it", bak, path)
+	}
+	if err := keyStep(stepWriteBackup); err != nil {
+		return
+	}
+	if err := writeFileAtomic(bak, want); err != nil {
+		log.Printf("warning: couldn't update the key backup %s: %v", bak, err)
+	}
 }
 
 // errDamaged marks key file contents that exist but can't be decoded, as
@@ -130,32 +209,48 @@ func readKeys(path string) (hostKeys, error) {
 	return decodeKeys(b)
 }
 
-// loadOrCreateKeys loads the host identity from path, falling back to its
-// backup if the main file is damaged, or creates a new identity if neither
-// exists or fresh is set.
+// loadOrCreateKeys returns the committed host identity at path, creating
+// one on first run, or a new one if fresh is set (revoking old invites).
+//
+// The primary file is authoritative. If it is damaged or missing (a crash
+// mid-replace on Windows can leave it so), the backup is used: by
+// commitKeys's ordering it never holds an identity other than the last
+// committed one. Transient read errors (a locked file) are returned as-is
+// and nothing is touched. To start over deliberately, use -new.
 func loadOrCreateKeys(path string, fresh bool) (hostKeys, error) {
-	if !fresh {
-		k, err := readKeys(path)
-		if err == nil {
-			return k, nil
-		}
-		switch {
-		case errors.Is(err, errDamaged):
-			bk, berr := readKeys(backupPath(path))
-			if berr == nil {
-				log.Printf("warning: %s is %v; restored the host identity from %s", path, err, backupPath(path))
-				return bk, saveKeys(path, bk)
-			}
-			return hostKeys{}, fmt.Errorf("%s is %v, and the backup is unusable (%v). Use -new to start over, which revokes old invites", path, err, berr)
-		case !errors.Is(err, os.ErrNotExist):
-			// An I/O error, e.g. the file is locked. Don't touch anything.
-			return hostKeys{}, fmt.Errorf("reading %s: %w", path, err)
-		}
-		// path is missing. A deleted key file is how a user might reset by
-		// hand, so don't resurrect the backup; saveKeys below replaces it.
+	if fresh {
+		k := hostKeys{Node: key.NewNode(), PSK: tailcat.NewPresharedKey()}
+		return k, commitKeys(path, k)
 	}
-	// New identity: saveKeys overwrites the backup too, so the revoked
-	// identity can never be restored.
-	k := hostKeys{Node: key.NewNode(), PSK: tailcat.NewPresharedKey()}
-	return k, saveKeys(path, k)
+	k, err := readKeys(path)
+	if err == nil {
+		repairBackup(path, k)
+		return k, nil
+	}
+	missing := errors.Is(err, os.ErrNotExist)
+	if !missing && !errors.Is(err, errDamaged) {
+		// An I/O error, e.g. the file is locked. Don't touch anything.
+		return hostKeys{}, fmt.Errorf("reading %s: %w", path, err)
+	}
+	bk, berr := readKeys(backupPath(path))
+	switch {
+	case berr == nil:
+		why := "is " + err.Error()
+		if missing {
+			why = "is missing"
+		}
+		log.Printf("warning: %s %s; restored the host identity from %s (use -new to start over instead)", path, why, backupPath(path))
+		return bk, commitKeys(path, bk)
+	case missing && errors.Is(berr, os.ErrNotExist):
+		// First run.
+		k := hostKeys{Node: key.NewNode(), PSK: tailcat.NewPresharedKey()}
+		return k, commitKeys(path, k)
+	case !errors.Is(berr, os.ErrNotExist) && !errors.Is(berr, errDamaged):
+		return hostKeys{}, fmt.Errorf("reading %s: %w", backupPath(path), berr)
+	}
+	state := "is " + err.Error()
+	if missing {
+		state = "is missing"
+	}
+	return hostKeys{}, fmt.Errorf("%s %s and no usable backup exists (%v). Run `potato host -new` to create a new identity; friends will need the new invite", path, state, berr)
 }
