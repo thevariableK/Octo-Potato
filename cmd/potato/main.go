@@ -64,6 +64,8 @@ func main() {
 		err = runInstall(os.Args[2:])
 	case "uninstall":
 		err = runUninstall(os.Args[2:])
+	case "launcher":
+		err = runLauncherCmd(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -82,9 +84,11 @@ func main() {
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   potato host [-tcp 6969] [-udp 25565] [-target 127.0.0.1] [-key-file path] [-new] [-open] [-friends path]
-  potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path] <invite>
+  potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path] [-spt folder|off] <invite>
   potato install       make potato:// links open potato (Windows, no admin needed)
   potato uninstall     undo install
+  potato launcher remove [-spt folder] [-dry-run]
+                       take potato's servers out of the SPT launcher
 `)
 }
 
@@ -289,6 +293,7 @@ func runJoin(ctx context.Context, args []string) error {
 	bindFlag := fs.String("bind", "127.0.0.1", "local address to listen on")
 	expose := fs.Bool("expose", false, "allow a non-loopback -bind, sharing the tunnel with your network")
 	keyFile := fs.String("key-file", defaultClientKeyFile(), "where to keep your ID, so hosts' approvals stick (empty: new ID every run)")
+	sptFlag := fs.String("spt", "auto", "SPT folder whose launcher gets this server added; auto looks next to potato.exe; off to skip")
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
 	fs.Parse(args)
 	if fs.NArg() == 0 {
@@ -435,7 +440,7 @@ func runJoin(ctx context.Context, args []string) error {
 		if show.IsUnspecified() {
 			show = netip.MustParseAddr("127.0.0.1")
 		}
-		fmt.Printf("In the launcher, add a server at %s and play.\n", netip.AddrPortFrom(show, tcpPorts[0]))
+		setupLauncher(ctx, *sptFlag, hostID(inv.Addr), netip.AddrPortFrom(show, tcpPorts[0]))
 	}
 	fmt.Println()
 
