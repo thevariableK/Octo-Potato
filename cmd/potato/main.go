@@ -208,7 +208,7 @@ func runHost(ctx context.Context, args []string) error {
 	}
 	fmt.Printf("Type `help` for commands.\n\n")
 
-	go runConsole(os.Stdin, os.Stdout, store, s)
+	go runConsole(os.Stdin, os.Stdout, store, s, *open)
 
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
@@ -218,6 +218,9 @@ func runHost(ctx context.Context, args []string) error {
 			return nil
 		case <-t.C:
 			logPeers(s, store)
+			if n := store.Suppressed(); n > 0 {
+				log.Printf("%d more join requests weren't announced (rate limit); type `list` to see them", n)
+			}
 		}
 	}
 }
@@ -396,8 +399,14 @@ type pinger interface {
 // waitForHost pings until the host lets us in. The host can't tell us
 // "pending approval" (unapproved clients are silently ignored), and an
 // offline host looks the same, so the hint covers both.
+//
+// Only a ping timeout means "keep waiting". Any other error (the relay
+// can't be reached, the local tunnel failed to start) is retried a few
+// times in case the network is coming up, then reported.
 func waitForHost(ctx context.Context, c pinger, id string) (tailcat.PingResult, error) {
-	for attempt := 0; ; attempt++ {
+	hinted := false
+	fails := 0
+	for {
 		t0 := time.Now()
 		pr, err := c.Ping(ctx)
 		if err == nil {
@@ -406,14 +415,22 @@ func waitForHost(ctx context.Context, c pinger, id string) (tailcat.PingResult, 
 		if ctx.Err() != nil {
 			return pr, ctx.Err()
 		}
-		if attempt == 0 {
-			log.Printf("waiting for the host. If they haven't let you in yet, tell them your ID: %s", id)
-			log.Printf("(they type `allow %s`). Still waiting means the host is offline or hasn't approved you.", id)
+		if errors.Is(err, context.DeadlineExceeded) {
+			fails = 0
+			if !hinted {
+				hinted = true
+				log.Printf("waiting for the host. If they haven't let you in yet, tell them your ID: %s", id)
+				log.Printf("(they type `allow %s`). Still waiting means the host is offline or hasn't approved you.", id)
+			}
+			continue
 		}
-		// A ping that fails fast (no network, relay unreachable) would
-		// otherwise spin; a normal timeout already took ~10s.
+		fails++
+		if fails >= maxSetupFailures {
+			return pr, fmt.Errorf("can't start the connection: %w", err)
+		}
+		log.Printf("can't reach the relay (%v); retrying", err)
+		// Don't spin on errors that come back instantly.
 		if wait := pingRetryFloor - time.Since(t0); wait > 0 {
-			log.Printf("can't reach the relay (%v); retrying", err)
 			select {
 			case <-time.After(wait):
 			case <-ctx.Done():
@@ -423,8 +440,12 @@ func waitForHost(ctx context.Context, c pinger, id string) (tailcat.PingResult, 
 	}
 }
 
-// pingRetryFloor is the minimum time between ping attempts.
-var pingRetryFloor = 3 * time.Second
+// pingRetryFloor is the minimum time between failed setup attempts, and
+// maxSetupFailures how many in a row are tolerated (about 15s).
+var (
+	pingRetryFloor   = 3 * time.Second
+	maxSetupFailures = 5
+)
 
 func tunnelLogf(verbose bool) func(string, ...any) {
 	if verbose {

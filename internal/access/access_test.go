@@ -1,11 +1,13 @@
 package access
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"tailscale.com/types/key"
 )
@@ -125,5 +127,137 @@ func TestSaveFailureRollsBack(t *testing.T) {
 func TestLoadRejectsMissingSave(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "f.json"), false, nil); err == nil {
 		t.Fatal("Load with a path but no save func succeeded")
+	}
+}
+
+func TestNameRules(t *testing.T) {
+	s, _ := Load("", false, nil)
+	a, b := key.NewNode().Public(), key.NewNode().Public()
+	s.Allow(a)
+	s.Allow(b)
+	if _, err := s.Approve(ID(a), "Bob"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Approve(ID(b), "bob"); err == nil {
+		t.Fatal("duplicate name (different case) accepted")
+	}
+	if _, err := s.Approve(ID(b), "be8"); err == nil {
+		t.Fatal("hex-looking name accepted; it would shadow ID prefixes")
+	}
+	if _, err := s.Approve(ID(a), "Bob"); err != nil {
+		t.Fatalf("re-approving with its own name: %v", err)
+	}
+	if e, err := s.Lookup("BOB"); err != nil || e.Key != a {
+		t.Fatalf("name lookup: %v %v", e, err)
+	}
+}
+
+func TestBlockSurvivesSaveFailure(t *testing.T) {
+	var fail atomic.Bool
+	s, _ := Load(filepath.Join(t.TempDir(), "f.json"), false, func(p string, b []byte) error {
+		if fail.Load() {
+			return os.ErrPermission
+		}
+		return os.WriteFile(p, b, 0o600)
+	})
+	k := key.NewNode().Public()
+	s.Allow(k)
+	if _, err := s.Approve(ID(k), ""); err != nil {
+		t.Fatal(err)
+	}
+	fail.Store(true)
+	e, err := s.Block(ID(k))
+	if !errors.Is(err, ErrNotSaved) {
+		t.Fatalf("Block err = %v, want ErrNotSaved", err)
+	}
+	if e.Key != k {
+		t.Fatal("Block didn't return the entry on save failure")
+	}
+	if s.Allow(k) {
+		t.Fatal("block was rolled back after a save failure; kick failed open")
+	}
+}
+
+func TestOpenModeListAndSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f.json")
+	s, _ := Load(path, true, save)
+	visitor, friend := key.NewNode().Public(), key.NewNode().Public()
+	s.Allow(visitor)
+	s.Allow(friend)
+	if _, err := s.Approve(ID(friend), "pal"); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range s.List() {
+		if e.Status != Allowed {
+			t.Errorf("%s listed as %v in open mode, want allowed", e.Label(), e.Status)
+		}
+		if (e.Key == visitor) != e.Transient {
+			t.Errorf("%s transient = %v", e.Label(), e.Transient)
+		}
+	}
+	// Only the explicit approval is saved.
+	s2, _ := Load(path, false, save)
+	if !s2.Allow(friend) || s2.Allow(visitor) {
+		t.Fatal("open-mode visitor was persisted, or approval lost")
+	}
+}
+
+func TestPendingFloodBounded(t *testing.T) {
+	s, _ := Load("", false, nil)
+	clock := time.Unix(1000, 0)
+	s.now = func() time.Time { return clock }
+	var announced atomic.Int32
+	s.OnPending = func(Entry) { announced.Add(1) }
+	friend := key.NewNode().Public()
+	s.Allow(friend)
+	s.Approve(ID(friend), "pal")
+
+	for range 500 {
+		clock = clock.Add(time.Millisecond)
+		s.Allow(key.NewNode().Public())
+	}
+	if n := len(s.List()); n > MaxPending+1 {
+		t.Fatalf("%d entries after a flood, want at most %d", n, MaxPending+1)
+	}
+	if _, err := s.Lookup("pal"); err != nil {
+		t.Fatal("flood evicted an approved friend")
+	}
+	if n := announced.Load(); n > notifyBurst+1 {
+		t.Fatalf("%d announcements during a flood, want at most %d", n, notifyBurst+1)
+	}
+	if s.Suppressed() == 0 {
+		t.Fatal("suppressed announcements not counted")
+	}
+	if s.Suppressed() != 0 {
+		t.Fatal("Suppressed didn't reset")
+	}
+	// After the window passes, announcements resume.
+	clock = clock.Add(2 * notifyWindow)
+	before := announced.Load()
+	s.Allow(key.NewNode().Public())
+	if announced.Load() != before+1 {
+		t.Fatal("announcements didn't resume after the window")
+	}
+}
+
+func TestDefaultPath(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                                    "",
+		filepath.Join("cfg", "host-key.json"): filepath.Join("cfg", "friends.json"),
+		filepath.Join("cfg", "a.json"):        filepath.Join("cfg", "a.friends.json"),
+		filepath.Join("cfg", "b"):             filepath.Join("cfg", "b.friends.json"),
+	} {
+		if got := DefaultPath(in); got != want {
+			t.Errorf("DefaultPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDamagedFileHint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "friends.json")
+	os.WriteFile(path, []byte("{oops"), 0o600)
+	_, err := Load(path, false, save)
+	if err == nil || !strings.Contains(err.Error(), "delete it") {
+		t.Fatalf("err = %v, want a recovery hint", err)
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -24,25 +25,29 @@ type disconnecter interface {
 	DisconnectClient(k key.NodePublic) bool
 }
 
-// runConsole reads host commands from r until EOF.
-func runConsole(r io.Reader, w io.Writer, store *access.Store, srv disconnecter) {
+// runConsole reads host commands from r until EOF, then says so: without a
+// console nobody can approve new friends.
+func runConsole(r io.Reader, w io.Writer, store *access.Store, srv disconnecter, open bool) {
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		if out := handleCommand(sc.Text(), store, srv); out != "" {
 			fmt.Fprintln(w, out)
 		}
 	}
+	why := "input closed"
+	if err := sc.Err(); err != nil {
+		why = err.Error()
+	}
+	if open {
+		fmt.Fprintf(w, "console stopped (%s); friends with the invite can still join, but you can't kick anyone.\n", why)
+		return
+	}
+	fmt.Fprintf(w, "console stopped (%s); new friends can't be approved. Run potato in a terminal, or use -open.\n", why)
 }
 
 func handleCommand(line string, store *access.Store, srv disconnecter) string {
 	f := strings.Fields(line)
 	if len(f) == 0 {
-		return ""
-	}
-	arg := func(i int) string {
-		if i < len(f) {
-			return f[i]
-		}
 		return ""
 	}
 	// rest is everything after the command, so names with spaces work.
@@ -53,29 +58,33 @@ func handleCommand(line string, store *access.Store, srv disconnecter) string {
 	case "list", "ls":
 		return formatList(store.List())
 	case "allow", "approve":
-		e, err := store.Approve(arg(1), strings.Join(f[min(2, len(f)):], " "))
+		var e access.Entry
+		var err error
+		if _, lerr := store.Lookup(rest); lerr == nil || len(f) < 3 {
+			// The whole line names a friend (e.g. `allow Alice Smith` to
+			// undo a kick), or there is no new name to give.
+			e, err = store.Approve(rest, "")
+		} else {
+			e, err = store.Approve(f[1], strings.Join(f[2:], " "))
+		}
 		if err != nil {
 			return "error: " + err.Error()
 		}
 		return "allowed " + e.Label() + "; they'll connect within a few seconds"
-	case "deny", "block":
-		e, err := store.Block(rest)
-		if err != nil {
-			return "error: " + err.Error()
-		}
-		srv.DisconnectClient(e.Key)
-		return "blocked " + e.Label()
-	case "kick", "revoke":
+	case "deny", "block", "kick", "revoke":
 		// Block before disconnecting: a disconnected client that is still
 		// allowed would simply reconnect.
 		e, err := store.Block(rest)
-		if err != nil {
+		var warn string
+		if errors.Is(err, access.ErrNotSaved) {
+			warn = "\nwarning: " + err.Error() + "; the block lasts until potato restarts"
+		} else if err != nil {
 			return "error: " + err.Error()
 		}
 		if srv.DisconnectClient(e.Key) {
-			return "kicked and blocked " + e.Label() + " (`allow` them to undo)"
+			return "kicked and blocked " + e.Label() + " (`allow` them to undo)" + warn
 		}
-		return "blocked " + e.Label() + " (they weren't connected)"
+		return "blocked " + e.Label() + warn
 	}
 	return fmt.Sprintf("unknown command %q; type help", f[0])
 }
@@ -89,7 +98,11 @@ func formatList(es []access.Entry) string {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		fmt.Fprintf(&b, "  %-8s %s", e.Status, e.Label())
+		st := e.Status.String()
+		if e.Transient {
+			st = "open" // let in by -open, for this session only
+		}
+		fmt.Fprintf(&b, "  %-8s %s", st, e.Label())
 	}
 	return b.String()
 }

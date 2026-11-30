@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -57,8 +59,13 @@ func TestConsole(t *testing.T) {
 	if len(srv.disconnected) != 1 || srv.disconnected[0] != alice {
 		t.Fatalf("disconnected %v, want alice", srv.disconnected)
 	}
-	expect("kick "+access.ID(bob), "weren't connected")
-	expect("allow "+access.ID(alice), "allowed Alice Smith") // undo keeps the name
+	expect("kick "+access.ID(bob), "blocked")
+	expect("allow Alice Smith", "allowed Alice Smith") // undo by multi-word name
+	if !store.Allow(alice) {
+		t.Fatal("`allow <full name>` didn't undo the kick")
+	}
+	expect("allow "+access.ID(bob)+" Bob Jones", "allowed Bob Jones")
+	expect("allow "+access.ID(bob)+" alice smith", "already called") // names stay unique
 	expect("deny nobody", "error: no friend")
 	expect("allow", "error: which friend")
 	expect("dance", "unknown command")
@@ -68,15 +75,54 @@ func TestConsole(t *testing.T) {
 	}
 }
 
+func TestKickWhenFriendsFileUnwritable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "friends.json")
+	writable := true
+	store, err := access.Load(path, false, func(p string, b []byte) error {
+		if !writable {
+			return os.ErrPermission
+		}
+		return writeFileAtomic(p, b)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := key.NewNode().Public()
+	store.Allow(k)
+	if _, err := store.Approve(access.ID(k), "griefer"); err != nil {
+		t.Fatal(err)
+	}
+	srv := &fakeServer{connected: map[key.NodePublic]bool{k: true}}
+	writable = false
+	out := handleCommand("kick griefer", store, srv)
+	if !strings.Contains(out, "kicked") || !strings.Contains(out, "until potato restarts") {
+		t.Fatalf("got %q", out)
+	}
+	if len(srv.disconnected) != 1 || store.Allow(k) {
+		t.Fatal("kick didn't take effect when the friends file couldn't be saved")
+	}
+}
+
+func TestConsoleEOF(t *testing.T) {
+	store, _ := access.Load("", false, nil)
+	var out strings.Builder
+	runConsole(strings.NewReader("list\n"), &out, store, &fakeServer{}, false)
+	if !strings.Contains(out.String(), "new friends can't be approved") {
+		t.Fatalf("no warning when the console closed: %q", out.String())
+	}
+}
+
+// scriptedPinger fails the first fails pings with err, then succeeds.
 type scriptedPinger struct {
 	fails int
+	err   error
 	calls int
 }
 
 func (p *scriptedPinger) Ping(ctx context.Context) (tailcat.PingResult, error) {
 	p.calls++
 	if p.calls <= p.fails {
-		return tailcat.PingResult{}, errors.New("relay unreachable")
+		return tailcat.PingResult{}, p.err
 	}
 	return tailcat.PingResult{Latency: time.Millisecond}, nil
 }
@@ -85,18 +131,28 @@ func TestWaitForHostRetries(t *testing.T) {
 	old := pingRetryFloor
 	pingRetryFloor = 10 * time.Millisecond
 	defer func() { pingRetryFloor = old }()
+	setupErr := errors.New("relay unreachable")
+	timeout := fmt.Errorf("%w (last send error: x)", context.DeadlineExceeded)
 
-	p := &scriptedPinger{fails: 3}
+	// Transient setup errors are retried.
+	p := &scriptedPinger{fails: maxSetupFailures - 1, err: setupErr}
 	if _, err := waitForHost(t.Context(), p, "abc"); err != nil {
 		t.Fatal(err)
 	}
-	if p.calls != 4 {
-		t.Fatalf("pinged %d times, want 4", p.calls)
+	// Persistent setup errors are reported, not retried forever.
+	p = &scriptedPinger{fails: 1 << 30, err: setupErr}
+	if _, err := waitForHost(t.Context(), p, "abc"); err == nil || p.calls != maxSetupFailures {
+		t.Fatalf("err = %v after %d calls, want an error after %d", err, p.calls, maxSetupFailures)
+	}
+	// Timeouts (host offline or not approved yet) wait indefinitely.
+	p = &scriptedPinger{fails: 3 * maxSetupFailures, err: timeout}
+	if _, err := waitForHost(t.Context(), p, "abc"); err != nil {
+		t.Fatalf("gave up while waiting for approval: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := waitForHost(ctx, &scriptedPinger{fails: 1 << 30}, "abc"); !errors.Is(err, context.Canceled) {
+	if _, err := waitForHost(ctx, &scriptedPinger{fails: 1 << 30, err: setupErr}, "abc"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled wait returned %v", err)
 	}
 }

@@ -35,8 +35,11 @@ friend be83679794 wants to join. Type `allow be83679794 [name]` to let them in, 
 
 Console commands: `list`, `allow <id> [name]`, `deny <id>`, `kick <id>` (cuts
 them off and blocks them; `allow` undoes it), `help`. IDs can be shortened to
-any unique prefix, or replaced by the friend's name. Approvals are kept in
-`friends.json` next to the host key, so friends only need approving once. Run
+any unique prefix, or replaced by the friend's name (names must be unique and
+can't look like an ID). Approvals are kept in `friends.json` next to the host
+key (`<name>.friends.json` for a custom `-key-file`), so friends only need
+approving once. The console reads from the terminal, so run `potato host` in
+one; without it, only `-open` lets new friends in. Run
 `potato host -open` to skip approval and let in anyone with the invite (you can
 still `kick`).
 
