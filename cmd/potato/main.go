@@ -92,13 +92,22 @@ func main() {
 
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
-  potato host [-tcp 6969] [-udp 25565] [-target 127.0.0.1] [-key-file path] [-new|-restore] [-open] [-friends path]
-  potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path] [-spt folder|off] [-udp-stats] <invite>
+  potato host [-tcp 6969] [-udp 25565] [-backend port] [-target 127.0.0.1]
+            [-key-file path] [-new|-restore] [-open] [-friends path] [-copy=false]
+  potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path]
+            [-spt folder|off] [-udp-stats] <invite>
+  potato link <potato://invite>
+                       confirm a clicked invite, then join (used by install)
   potato version       print which build this is
   potato install       make potato:// links open potato (Windows, no admin needed)
   potato uninstall     undo install
   potato launcher remove [-spt folder] [-dry-run]
                        take potato's servers out of the SPT launcher
+
+examples:
+  potato host
+  potato join "potato://join/tc..."
+  potato join -udp-stats "potato://join/tc..."   # detailed field-test logging
 `)
 }
 
