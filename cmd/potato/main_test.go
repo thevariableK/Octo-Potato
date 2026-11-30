@@ -1,14 +1,45 @@
 package main
 
 import (
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"tailscale.com/tailcfg"
 )
+
+func TestUsageDocumentsCurrentInterface(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	usage()
+	w.Close()
+	os.Stderr = old
+	b, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	for _, want := range []string{
+		"[-backend port]",
+		"[-copy=false]",
+		"potato link <potato://invite>",
+		"confirm a clicked invite",
+		"potato join -udp-stats",
+		"detailed field-test logging",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("usage missing %q:\n%s", want, text)
+		}
+	}
+}
 
 func TestKeyFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "host-key.json")
