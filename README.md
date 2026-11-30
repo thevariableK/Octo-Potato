@@ -9,11 +9,39 @@ NAT traversal and relay fallback).
 First target: SPT/Tushonka + Fika. See [docs/research.md](docs/research.md) for
 the background and the design.
 
-## Spike: `potato`
+## Get potato (Windows)
 
-```sh
-go build ./cmd/potato
+You don't need Go. You need `potato.exe`:
+
+- **Releases** (recommended, once a raid-tested version is tagged): download
+  `potato.exe` and `potato.exe.sha256` from the
+  [Releases page](https://github.com/thevariableK/literate-octo-potato/releases).
+- **Latest build** (untested in a real raid): on the
+  [Actions page](https://github.com/thevariableK/literate-octo-potato/actions/workflows/ci.yml),
+  open the newest successful run on `main`, download the
+  `potato-windows-amd64` artifact (you must be signed in to GitHub), and
+  extract `potato.exe` and `potato.exe.sha256` from the zip.
+
+Check the download before running it. In PowerShell, in the folder with both
+files:
+
+```powershell
+(Get-FileHash .\potato.exe -Algorithm SHA256).Hash.ToLower()
+Get-Content .\potato.exe.sha256
 ```
+
+The first line must equal the first word of the second. Then put `potato.exe`
+in your SPT folder (next to `SPT_Runtime`) and you're set. Windows may warn
+that the file is unrecognized, because it isn't code-signed.
+
+Building from source instead: `go build ./cmd/potato` (Go 1.27+).
+
+Tagging a version (`git tag v0.1.0 && git push --tags`) runs the
+[release workflow](.github/workflows/release.yml), which tests, builds and
+publishes `potato.exe` with its checksum. Tag only builds that passed the
+[field test](docs/field-test.md).
+
+## Using `potato`
 
 **Host** (on the machine running the server, with Fika-Headless hosting raids):
 
@@ -94,8 +122,10 @@ at your local forwarder, so you just pick it in the launcher. Some details:
 The friend's ID is printed when they connect; it is kept in `client-key.json`
 in their config folder, so a host's approval sticks across sessions. Then pick
 the server in the launcher (see launcher setup above), or add `127.0.0.1:6969`
-by hand. Set Fika-Headless's
-Force IP to `127.0.0.1` so every client reaches raids through its own forwarder.
+by hand. On the host, set the headless client's `Force IP` to `127.0.0.1`
+(`BepInEx\config\com.fika.core.cfg`, section `[Network]`, `Force IP =
+127.0.0.1`) so every client reaches raids through its own forwarder; see the
+[field test guide](docs/field-test.md#setup).
 
 **Staying connected.** While joined, potato checks the link every few seconds
 and logs when it changes: `direct to 1.2.3.4:5678, 18ms`, or `relayed via
@@ -135,8 +165,12 @@ nothing. The host logs oversized packets from its game server every 30s.
 
 This is a spike. The forwarding has been tested end to end through a local
 DERP relay and the public tailcat relay. It has **not** yet been tested in a
-real Fika raid; the open questions are listed in
-[docs/research.md](docs/research.md#5-open-questions--things-to-test-early).
+real Fika raid. [docs/field-test.md](docs/field-test.md) is the checklist
+for that test, and its results will be recorded here. Open questions are
+listed in [docs/research.md](docs/research.md#5-open-questions--things-to-test-early);
+the latest review is [docs/project-review.md](docs/project-review.md).
+
+Compatibility: _no raid results yet._
 
 ## License
 
