@@ -40,7 +40,7 @@ jobs:
       - name: build potato.exe
         env:
           CGO_ENABLED: "0"
-        run: go build -trimpath -ldflags "-s -w" -o dist/potato.exe ./cmd/potato
+        run: go build -trimpath -ldflags "-s -w -X main.version=ci-${{ github.sha }}" -o dist/potato.exe ./cmd/potato
       - name: checksum
         shell: pwsh
         # LF line ending, so `sha256sum -c` works on Linux and macOS.

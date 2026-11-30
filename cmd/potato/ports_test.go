@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,27 +16,60 @@ var lo = netip.MustParseAddr("127.0.0.1")
 // freePorts returns n distinct port numbers free for both TCP and UDP
 // right now. Another process could still take one before the test binds
 // it, so callers treat an unexpected "in use" as a reason to retry.
+//
+// Windows reserves port ranges per protocol (e.g. for Hyper-V), so a
+// number the OS hands out for one protocol may be excluded for the other;
+// both orders are tried, and the test is skipped if none works.
 func freePorts(t *testing.T, n int) []uint16 {
 	t.Helper()
 	var out []uint16
-	for tries := 0; len(out) < n && tries < 100; tries++ {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
+	for tries := 0; len(out) < n && tries < 200; tries++ {
+		var p uint16
+		var ok bool
+		if tries%2 == 0 {
+			uc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p = uint16(uc.LocalAddr().(*net.UDPAddr).Port)
+			ln, err := net.Listen("tcp", netip.AddrPortFrom(lo, p).String())
+			ok = err == nil
+			if ok {
+				ln.Close()
+			}
+			uc.Close()
+		} else {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			p = uint16(ln.Addr().(*net.TCPAddr).Port)
+			uc, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(lo, p)))
+			ok = err == nil
+			if ok {
+				uc.Close()
+			}
+			ln.Close()
 		}
-		p := uint16(ln.Addr().(*net.TCPAddr).Port)
-		uc, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(lo, p)))
-		ln.Close()
-		if err != nil {
-			continue // UDP side taken; try another number
+		if ok && !slices.Contains(out, p) {
+			out = append(out, p)
 		}
-		uc.Close()
-		out = append(out, p)
 	}
 	if len(out) < n {
-		t.Fatal("couldn't find free ports")
+		t.Skip("couldn't find a port number free for both TCP and UDP on this machine")
 	}
 	return out
+}
+
+// freeTCPPort returns a TCP port free right now.
+func freeTCPPort(t *testing.T) uint16 {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return uint16(ln.Addr().(*net.TCPAddr).Port)
 }
 
 func TestReservePortsReleasesOnFailure(t *testing.T) {
@@ -45,7 +79,7 @@ func TestReservePortsReleasesOnFailure(t *testing.T) {
 	}
 	defer busy.Close()
 	busyPort := uint16(busy.Addr().(*net.TCPAddr).Port)
-	free := freePorts(t, 1)[0]
+	free := freeTCPPort(t)
 
 	_, err = reservePorts(lo, []uint16{free, busyPort}, nil)
 	if err == nil || !strings.Contains(err.Error(), "TCP port "+strconv.Itoa(int(busyPort))) || !strings.Contains(err.Error(), "already in use") {

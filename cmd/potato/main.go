@@ -52,6 +52,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
+	switch os.Args[1] {
+	case "host", "join", "link":
+		// So logs and field-test reports say which build produced them.
+		log.Printf("potato %s", buildVersion())
+	}
 	var err error
 	switch os.Args[1] {
 	case "host":
@@ -64,6 +69,9 @@ func main() {
 		err = runInstall(os.Args[2:])
 	case "uninstall":
 		err = runUninstall(os.Args[2:])
+	case "version", "-version", "--version":
+		fmt.Println("potato " + buildVersion())
+		return
 	case "launcher":
 		err = runLauncherCmd(os.Args[2:])
 	case "-h", "--help", "help":
@@ -84,7 +92,8 @@ func main() {
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   potato host [-tcp 6969] [-udp 25565] [-target 127.0.0.1] [-key-file path] [-new|-restore] [-open] [-friends path]
-  potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path] [-spt folder|off] <invite>
+  potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path] [-spt folder|off] [-udp-stats] <invite>
+  potato version       print which build this is
   potato install       make potato:// links open potato (Windows, no admin needed)
   potato uninstall     undo install
   potato launcher remove [-spt folder] [-dry-run]
@@ -331,6 +340,7 @@ func runJoin(ctx context.Context, args []string) error {
 	expose := fs.Bool("expose", false, "allow a non-loopback -bind, sharing the tunnel with your network")
 	keyFile := fs.String("key-file", defaultClientKeyFile(), "where to keep your ID, so hosts' approvals stick (empty: new ID every run)")
 	sptFlag := fs.String("spt", "auto", "SPT folder whose launcher gets this server added; auto looks next to potato.exe; off to skip")
+	udpStats := fs.Bool("udp-stats", false, "log a UDP summary every minute, including healthy and idle ones (for field tests)")
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
 	fs.Parse(args)
 	if fs.NArg() == 0 {
@@ -494,7 +504,7 @@ func runJoin(ctx context.Context, args []string) error {
 		}()
 		go func() {
 			defer wg.Done()
-			reportUDP(ctx, p, u)
+			reportUDP(ctx, p, u, *udpStats)
 		}()
 	}
 
@@ -587,9 +597,11 @@ var udpReportEvery = time.Minute
 
 // reportUDP logs a forwarder's counters for each interval in which packets
 // were dropped or tunnel dials failed, so trouble shows up in potato's
-// window rather than only as rubber-banding in the game. Quiet intervals
-// log nothing.
-func reportUDP(ctx context.Context, port uint16, u interface{ Stats() forward.Stats }) {
+// window rather than only as rubber-banding in the game. Healthy intervals
+// log nothing unless always is set (join -udp-stats), which logs every
+// interval, marking ones with no traffic as idle: field tests use that to
+// tell whether a menu pause really left the UDP flow quiet.
+func reportUDP(ctx context.Context, port uint16, u interface{ Stats() forward.Stats }, always bool) {
 	t := time.NewTicker(udpReportEvery)
 	defer t.Stop()
 	prev := u.Stats()
@@ -600,7 +612,13 @@ func reportUDP(ctx context.Context, port uint16, u interface{ Stats() forward.St
 		case <-t.C:
 		}
 		cur := u.Stats()
-		if d := cur.Sub(prev); d.Problems() {
+		d := cur.Sub(prev)
+		switch {
+		case d.Problems():
+			log.Printf("udp %d, last %s: %s", port, plainDuration(udpReportEvery), d)
+		case always && d.Sent == 0 && d.Received == 0:
+			log.Printf("udp %d, last %s: idle (no packets either way); %d flows open", port, plainDuration(udpReportEvery), d.Flows)
+		case always:
 			log.Printf("udp %d, last %s: %s", port, plainDuration(udpReportEvery), d)
 		}
 		prev = cur
