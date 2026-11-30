@@ -250,6 +250,19 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("large datagram mangled (%d bytes back)", len(r))
 	}
 
+	// A reply too big for the tunnel (the echo adds a "port:" prefix to a
+	// datagram that just fits) is dropped and counted on the host side,
+	// not lost silently inside the tunnel.
+	sock := listenUDP(t)
+	sock.WriteTo([]byte(strings.Repeat("y", maxPayload)), local.LocalAddr())
+	deadline := time.Now().Add(5 * time.Second)
+	for h.Oversize() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if h.Oversize() == 0 {
+		t.Fatal("oversize reply from the game server wasn't counted on the host")
+	}
+
 	// Unshared ports are dropped by the tunnel's packet filter.
 	dctx, dcancel := context.WithTimeout(ctx, 2*time.Second)
 	defer dcancel()

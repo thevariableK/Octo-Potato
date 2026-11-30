@@ -168,7 +168,11 @@ The friend clicks it, the companion app sets everything up, and they launch the 
 
 ## 5. Open questions / things to test early
 1. **Latency:** direct tailcat path vs DERP relay, with a real raid of 3–4 players. Also how often a direct path forms behind common home NATs and CGNAT.
-2. **MTU:** check that LiteNetLib's MTU discovery settles at or below tailcat's 1232-byte UDP payload, with no silent drops. Use explicit `127.0.0.1`, not `localhost` (`::1` pitfall, #122).
+2. **MTU:** answered (2026-11-29), pending confirmation in a real raid.
+   - *Measured:* in a real tailcat tunnel, datagrams of up to 1232 bytes pass, and 1233 or more never arrive, in either direction. potato now drops oversized packets itself, counts them on both sides, and warns once.
+   - *From Fika's source:* its LiteNetLib (`Fika.Core/Networking/LiteNetLib/NetConstants.cs`, `LiteNetManager.cs`) starts at `InitialMtu` = 1024, leaves `MtuDiscovery` off and `MtuOverride` at 0, and Fika doesn't change them. So raid packets should stay at or below 1024 bytes and fit.
+   - *Still to check:* the counters during a real raid.
+   - Use explicit `127.0.0.1`, not `localhost` (`::1` pitfall, #122).
 3. Does Fika's client accept and prefer a loopback Force IP, and do the extra adapter IPs it advertises cause slow joins?
 4. Does the HTTPS self-signed cert or the backend URL check anything host-specific, such as SNI?
 5. **UDP flow idle timeout** (2 min by default) across menus and loading screens.

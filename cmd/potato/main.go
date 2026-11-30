@@ -427,10 +427,14 @@ func runJoin(ctx context.Context, args []string) error {
 			IdleTimeout: udpIdle,
 			Logf:        log.Printf,
 		}
-		wg.Add(1)
+		wg.Add(2)
 		go func() {
 			defer wg.Done()
 			errc <- u.Serve(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			reportUDP(ctx, p, u)
 		}()
 	}
 
@@ -506,6 +510,31 @@ var (
 	pingRetryFloor   = 3 * time.Second
 	maxSetupFailures = 5
 )
+
+// udpReportEvery is how often join checks a UDP forwarder for trouble.
+var udpReportEvery = time.Minute
+
+// reportUDP logs a forwarder's counters for each interval in which packets
+// were dropped or tunnel dials failed, so trouble shows up in potato's
+// window rather than only as rubber-banding in the game. Quiet intervals
+// log nothing.
+func reportUDP(ctx context.Context, port uint16, u interface{ Stats() forward.Stats }) {
+	t := time.NewTicker(udpReportEvery)
+	defer t.Stop()
+	prev := u.Stats()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		cur := u.Stats()
+		if d := cur.Sub(prev); d.Problems() {
+			log.Printf("udp %d, last %v: %s", port, udpReportEvery, d)
+		}
+		prev = cur
+	}
+}
 
 func tunnelLogf(verbose bool) func(string, ...any) {
 	if verbose {

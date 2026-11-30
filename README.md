@@ -113,6 +113,13 @@ drops everything else before it reaches potato. A side effect: connecting to a
 port the host doesn't share times out instead of being refused. `join` warns
 when you forward ports the invite doesn't list.
 
+**UDP packet size.** The tunnel carries UDP packets of at most 1232 bytes.
+Larger ones would vanish inside it, so potato drops them itself, counts them,
+and warns. Fika's default packet size (1024) fits. While joined, potato logs a
+UDP summary for any minute in which packets were dropped (too big, queue
+full, tunnel retrying) or tunnel connections failed; quiet minutes log
+nothing.
+
 ## Status
 
 This is a spike. The forwarding has been tested end to end through a local

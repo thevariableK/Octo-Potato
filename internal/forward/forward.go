@@ -31,6 +31,9 @@ type HostTarget struct {
 	TCPPorts []uint16
 	UDPPorts []uint16
 	Logf     Logf
+
+	oversize       atomic.Uint64
+	oversizeWarned atomic.Bool
 }
 
 // Configure installs h on s: the OnTCP/OnUDP handlers, plus tailcat's packet
@@ -83,8 +86,52 @@ func (h *HostTarget) OnUDP(port uint16) func(tailcat.ConnPacketConn) {
 			c.Close()
 			return
 		}
-		tailcat.ProxyPacketConns(c, up)
+		proxyPackets(c, up, func(n int) {
+			if h.oversizeWarned.CompareAndSwap(false, true) {
+				h.Logf("udp %d: game server %s", port, OversizeHint(n))
+			}
+			h.oversize.Add(1)
+		})
 	}
+}
+
+// Oversize reports how many datagrams from the game server were dropped
+// for exceeding the tunnel's packet size.
+func (h *HostTarget) Oversize() uint64 { return h.oversize.Load() }
+
+// maxPayload is the largest datagram the tunnel delivers. Larger ones are
+// silently lost inside it (measured: 1232 passes, 1233 never does, in
+// either direction), so they are dropped and counted before sending.
+const maxPayload = tailcat.MaxUDPPayload
+
+// proxyPackets is tailcat.ProxyPacketConns, except datagrams from game too
+// big for the tunnel are dropped and reported via oversize instead of
+// vanishing inside it.
+func proxyPackets(tunnel, game tailcat.ConnPacketConn, oversize func(n int)) {
+	done := make(chan struct{}, 2)
+	pump := func(dst, src tailcat.ConnPacketConn, check bool) {
+		defer func() { done <- struct{}{} }()
+		buf := make([]byte, 65535)
+		for {
+			n, err := src.Read(buf)
+			if err != nil {
+				return
+			}
+			if check && n > maxPayload {
+				oversize(n)
+				continue
+			}
+			if _, err := dst.Write(buf[:n]); err != nil {
+				return
+			}
+		}
+	}
+	go pump(game, tunnel, false)
+	go pump(tunnel, game, true)
+	<-done
+	tunnel.Close()
+	game.Close()
+	<-done
 }
 
 func contains(ports []uint16, p uint16) bool {
@@ -139,11 +186,20 @@ type UDPForwarder struct {
 	IdleTimeout time.Duration
 	Logf        Logf
 
-	mu    sync.Mutex
-	flows map[netip.AddrPort]*udpFlow
+	mu        sync.Mutex
+	flows     map[netip.AddrPort]*udpFlow
+	dialFails int       // consecutive tunnel dial failures
+	nextDial  time.Time // no new flows before this, after failures
 
-	oversize atomic.Uint64
+	stats          counters
+	oversizeWarned atomic.Bool
 }
+
+// Dial backoff after consecutive failures: 250ms, doubling, up to 10s.
+const (
+	dialBackoffMin = 250 * time.Millisecond
+	dialBackoffMax = 10 * time.Second
+)
 
 // queueLen bounds datagrams buffered per flow while its tunnel flow is being
 // dialed. Beyond that we drop, as any congested UDP path would.
@@ -158,15 +214,15 @@ type udpFlow struct {
 
 func (f *udpFlow) touch() { f.last.Store(time.Now().UnixNano()) }
 
-// Oversize reports how many datagrams exceeded tailcat.MaxUDPPayload.
-func (u *UDPForwarder) Oversize() uint64 { return u.oversize.Load() }
-
 // Flows reports the number of active flows.
 func (u *UDPForwarder) Flows() int {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return len(u.flows)
 }
+
+// Stats returns the forwarder's counters.
+func (u *UDPForwarder) Stats() Stats { return u.stats.snapshot(u.Flows()) }
 
 // DefaultIdleTimeout is the UDPForwarder idle timeout when none is set.
 const DefaultIdleTimeout = 5 * time.Minute
@@ -188,10 +244,13 @@ func (u *UDPForwarder) Serve(ctx context.Context) error {
 			}
 			return err
 		}
-		if n > tailcat.MaxUDPPayload {
-			if u.oversize.Add(1) == 1 {
-				u.Logf("udp %v: datagram of %d bytes exceeds tunnel limit %d; it may be dropped", u.Conn.LocalAddr(), n, tailcat.MaxUDPPayload)
+		if n > maxPayload {
+			// The tunnel would lose it anyway; drop it here, visibly.
+			u.stats.oversize.Add(1)
+			if u.oversizeWarned.CompareAndSwap(false, true) {
+				u.Logf("udp %v: %s", u.Conn.LocalAddr(), OversizeHint(n))
 			}
+			continue
 		}
 		pkt := make([]byte, n)
 		copy(pkt, buf[:n])
@@ -208,6 +267,12 @@ func (u *UDPForwarder) Serve(ctx context.Context) error {
 func (u *UDPForwarder) enqueueLocked(ctx context.Context, src netip.AddrPort, pkt []byte) {
 	f, ok := u.flows[src]
 	if !ok {
+		if time.Now().Before(u.nextDial) {
+			// Recent dials failed; don't start a new one per packet.
+			u.stats.backoffDrops.Add(1)
+			return
+		}
+		u.stats.flowsStarted.Add(1)
 		f = &udpFlow{src: src, in: make(chan []byte, queueLen), done: make(chan struct{})}
 		f.touch()
 		if u.flows == nil {
@@ -219,6 +284,7 @@ func (u *UDPForwarder) enqueueLocked(ctx context.Context, src netip.AddrPort, pk
 	select {
 	case f.in <- pkt:
 	default: // queue full; drop
+		u.stats.queueDrops.Add(1)
 	}
 }
 
@@ -235,6 +301,8 @@ func (u *UDPForwarder) retireFlow(ctx context.Context, f *udpFlow, requeue bool)
 		case pkt := <-f.in:
 			if requeue && ctx.Err() == nil {
 				u.enqueueLocked(ctx, f.src, pkt)
+			} else {
+				u.stats.queueDrops.Add(1)
 			}
 		default:
 			return
@@ -247,11 +315,23 @@ func (u *UDPForwarder) runFlow(ctx context.Context, f *udpFlow) {
 	c, err := u.Dial(dctx)
 	cancel()
 	if err != nil {
-		u.Logf("udp %v: tunnel dial for %v: %v", u.Conn.LocalAddr(), f.src, err)
+		u.stats.dialFailures.Add(1)
+		u.mu.Lock()
+		u.dialFails++
+		backoff := min(dialBackoffMin<<min(u.dialFails-1, 10), dialBackoffMax)
+		u.nextDial = time.Now().Add(backoff)
+		fails := u.dialFails
+		u.mu.Unlock()
+		if fails == 1 || fails%10 == 0 {
+			u.Logf("udp %v: tunnel dial for %v: %v (retrying in %v)", u.Conn.LocalAddr(), f.src, err, backoff)
+		}
 		// Don't requeue: a failing dial would just spin up another.
 		u.retireFlow(ctx, f, false)
 		return
 	}
+	u.mu.Lock()
+	u.dialFails, u.nextDial = 0, time.Time{}
+	u.mu.Unlock()
 	// Retire before closing, so packets arriving meanwhile start a new flow.
 	defer c.Close()
 	defer u.retireFlow(ctx, f, true)
@@ -269,6 +349,8 @@ func (u *UDPForwarder) runFlow(ctx context.Context, f *udpFlow) {
 			if _, err := u.Conn.WriteToUDPAddrPort(buf[:n], f.src); err != nil {
 				return
 			}
+			u.stats.received.Add(1)
+			u.stats.receivedBytes.Add(uint64(n))
 		}
 	}()
 
@@ -282,6 +364,8 @@ func (u *UDPForwarder) runFlow(ctx context.Context, f *udpFlow) {
 			if _, err := c.Write(pkt); err != nil {
 				return
 			}
+			u.stats.sent.Add(1)
+			u.stats.sentBytes.Add(uint64(len(pkt)))
 		case <-tick.C:
 			if time.Since(time.Unix(0, f.last.Load())) > u.IdleTimeout {
 				return
