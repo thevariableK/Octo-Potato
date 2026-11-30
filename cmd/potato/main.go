@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -136,6 +137,9 @@ func runHost(ctx context.Context, args []string) error {
 	if err := checkTarget(target); err != nil {
 		return err
 	}
+	if len(tcpPorts) == 0 && len(udpPorts) == 0 {
+		return errors.New("nothing to share: -tcp and -udp are both empty")
+	}
 	if !target.IsLoopback() {
 		log.Printf("note: forwarding friends to %v, another machine on your network", target)
 	}
@@ -245,6 +249,26 @@ func runJoin(ctx context.Context, args []string) error {
 	udpPorts, err := joinPortsFor(*udpFlag, set["udp"], inv.UDP, inv.HasPorts)
 	if err != nil {
 		return err
+	}
+	if inv.Warning != "" {
+		log.Printf("warning: %s; using default ports", inv.Warning)
+	}
+	if len(tcpPorts) == 0 && len(udpPorts) == 0 {
+		return errors.New("nothing to forward: no TCP or UDP ports from the invite or flags")
+	}
+	// The host's tunnel silently drops ports it doesn't share (no reset), so
+	// a mismatch looks like a hang rather than a refusal. Say so up front.
+	if inv.HasPorts {
+		for _, d := range []struct {
+			name      string
+			mine, inv []uint16
+		}{{"tcp", tcpPorts, inv.TCP}, {"udp", udpPorts, inv.UDP}} {
+			for _, p := range d.mine {
+				if !slices.Contains(d.inv, p) {
+					log.Printf("warning: the host doesn't share %s port %d; connections to it will time out", d.name, p)
+				}
+			}
+		}
 	}
 	bind, err := netip.ParseAddr(*bindFlag)
 	if err != nil {

@@ -44,7 +44,9 @@ Flags:
 - `-v` turns on tunnel logging.
 
 Only the shared ports are reachable through the tunnel: tailcat's packet filter
-drops everything else before it reaches potato.
+drops everything else before it reaches potato. A side effect: connecting to a
+port the host doesn't share times out instead of being refused. `join` warns
+when you forward ports the invite doesn't list.
 
 ## Status
 

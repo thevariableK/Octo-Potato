@@ -1,6 +1,7 @@
 package invite
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -76,20 +77,68 @@ func TestNoUDP(t *testing.T) {
 }
 
 func TestParseRejects(t *testing.T) {
-	addr := string(testAddr(t))
 	for _, in := range []string{
 		"", "hello", "potato://join/", "potato://join/tcAAAAAAAAAAAAAAAAAAAAAA",
-		prefix + addr + "?v=0",
-		prefix + addr + "?v=x",
-		prefix + addr + "?v=1&tcp=99999",
 	} {
 		if _, err := Parse(in); err == nil {
 			t.Errorf("Parse(%q) succeeded, want error", in)
 		}
 	}
-	_, err := Parse(prefix + addr + "?v=2")
-	if err == nil || !strings.Contains(err.Error(), "newer potato") {
-		t.Errorf("future version: err = %v, want 'newer potato'", err)
+	_, err := Parse(prefix + string(testAddr(t)) + "?v=2")
+	if !errors.Is(err, ErrTooNew) {
+		t.Errorf("future version: err = %v, want ErrTooNew", err)
+	}
+}
+
+// Chat and mail clients mangle links in many ways. As long as the address
+// survives, the invite must parse; ports are recovered where possible.
+func TestMangledLinks(t *testing.T) {
+	addr := testAddr(t)
+	link := Format(addr, []uint16{6969}, []uint16{25565})
+	ports := map[string]string{
+		"trailing ?":    "can you join " + link + "?",
+		"trailing --":   link + "--see you",
+		"ellipsis":      link + "…",
+		"html escaped":  strings.ReplaceAll(link, "&", "&amp;"),
+		"quote + paren": `("` + link + `")`,
+	}
+	for name, in := range ports {
+		got, err := Parse(in)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got.Addr != addr || !got.HasPorts || !slices.Equal(got.TCP, []uint16{6969}) || !slices.Equal(got.UDP, []uint16{25565}) {
+			t.Errorf("%s: got %+v", name, got)
+		}
+	}
+
+	// Unrecoverable options: the address still works, with a warning.
+	for name, in := range map[string]string{
+		"bad version":   prefix + string(addr) + "?v=x",
+		"zero version":  prefix + string(addr) + "?v=0",
+		"port too big":  prefix + string(addr) + "?v=1&tcp=99999",
+		"bad separator": prefix + string(addr) + "?v=1;tcp=6969",
+	} {
+		got, err := Parse(in)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got.Addr != addr || got.HasPorts || got.Warning == "" {
+			t.Errorf("%s: got %+v, want address only with a warning", name, got)
+		}
+	}
+}
+
+func TestBrokenLinkFallsBackToBareAddress(t *testing.T) {
+	addr := testAddr(t)
+	got, err := Parse("potato://join/ (oops) code: " + string(addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Addr != addr || got.Warning == "" {
+		t.Fatalf("got %+v", got)
 	}
 }
 

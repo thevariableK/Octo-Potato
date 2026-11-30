@@ -54,37 +54,100 @@ func TestKeyFile(t *testing.T) {
 
 func TestKeyFileRecoversFromBackup(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "host-key.json")
+	write := func(p, s string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	k1, err := loadOrCreateKeys(path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A second save keeps the first as .bak.
+	// Pinning the region (the second save in runHost) must reach the
+	// backup too, or a restore would change the invite.
+	k1.Region = &tailcfg.DERPRegion{RegionID: 1, Nodes: []*tailcfg.DERPNode{{HostName: "derp.example.com"}}}
 	if err := saveKeys(path, k1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readKeys(backupPath(path)); err != nil {
-		t.Fatalf("no valid backup after save: %v", err)
+	if bk, err := readKeys(backupPath(path)); err != nil || bk.Region == nil {
+		t.Fatalf("backup missing or without pinned region: %+v, %v", bk.Region, err)
 	}
 
-	if err := os.WriteFile(path, []byte("{garbage"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	write(path, "{garbage")
 	k2, err := loadOrCreateKeys(path, false)
 	if err != nil {
 		t.Fatalf("did not recover from backup: %v", err)
 	}
-	if k2.Node.Public() != k1.Node.Public() || k2.PSK != k1.PSK {
-		t.Fatal("recovered a different identity")
+	if k2.Node.Public() != k1.Node.Public() || k2.PSK != k1.PSK || k2.Region == nil {
+		t.Fatal("recovered a different identity or lost the pinned region")
 	}
 	if _, err := readKeys(path); err != nil {
 		t.Fatalf("main key file not repaired: %v", err)
 	}
 
 	// Both damaged: a clear error, not a silent new identity.
-	os.WriteFile(path, []byte("{garbage"), 0o600)
-	os.WriteFile(backupPath(path), []byte("{garbage"), 0o600)
+	write(path, "{garbage")
+	write(backupPath(path), "{garbage")
 	if _, err := loadOrCreateKeys(path, false); err == nil {
 		t.Fatal("replaced a damaged identity without -new")
+	}
+}
+
+func TestKeyFileIOErrorNotTreatedAsDamage(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "host-key.json")
+	// A directory where the file should be makes ReadFile fail with an
+	// I/O error rather than not-found or bad contents.
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bak := `{"sentinel": true}`
+	if err := os.WriteFile(backupPath(path), []byte(bak), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadOrCreateKeys(path, false); err == nil {
+		t.Fatal("I/O error was not reported")
+	}
+	if b, _ := os.ReadFile(backupPath(path)); string(b) != bak {
+		t.Fatal("backup was modified after an I/O error")
+	}
+}
+
+func TestRevokedIdentityNotRestorable(t *testing.T) {
+	for _, reset := range []string{"-new", "deleted file"} {
+		path := filepath.Join(t.TempDir(), "host-key.json")
+		k1, err := loadOrCreateKeys(path, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var k2 hostKeys
+		if reset == "-new" {
+			k2, err = loadOrCreateKeys(path, true)
+		} else {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			k2, err = loadOrCreateKeys(path, false)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Now corrupt the main file: recovery must yield the new identity.
+		if err := os.WriteFile(path, []byte("{garbage"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		k3, err := loadOrCreateKeys(path, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if k3.Node.Public() == k1.Node.Public() {
+			t.Errorf("%s: restored the revoked identity", reset)
+		}
+		if k3.Node.Public() != k2.Node.Public() {
+			t.Errorf("%s: restored an unexpected identity", reset)
+		}
 	}
 }
 

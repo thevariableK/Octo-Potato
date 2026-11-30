@@ -57,30 +57,34 @@ func writeFileAtomic(path string, b []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// saveKeys writes k to path, first keeping the current file (if it is
-// valid) as path.bak so a later corruption can be recovered from.
+// saveKeys writes k to path and mirrors it to path.bak. The backup always
+// holds the current identity (never an older, possibly revoked one), so
+// restoring from it brings back exactly the invite that was last valid.
 func saveKeys(path string, k hostKeys) error {
 	b, err := json.MarshalIndent(k, "", "  ")
 	if err != nil {
 		return err
 	}
-	if old, err := os.ReadFile(path); err == nil {
-		if _, err := decodeKeys(old); err == nil {
-			if err := writeFileAtomic(backupPath(path), old); err != nil {
-				return fmt.Errorf("backing up %s: %w", path, err)
-			}
-		}
+	if err := writeFileAtomic(path, b); err != nil {
+		return err
 	}
-	return writeFileAtomic(path, b)
+	if err := writeFileAtomic(backupPath(path), b); err != nil {
+		return fmt.Errorf("backing up %s: %w", path, err)
+	}
+	return nil
 }
+
+// errDamaged marks key file contents that exist but can't be decoded, as
+// opposed to I/O errors such as a file briefly locked by antivirus.
+var errDamaged = errors.New("damaged")
 
 func decodeKeys(b []byte) (hostKeys, error) {
 	var k hostKeys
 	if err := json.Unmarshal(b, &k); err != nil {
-		return k, err
+		return k, fmt.Errorf("%w: %v", errDamaged, err)
 	}
 	if k.Node.IsZero() || k.PSK.IsZero() {
-		return k, errors.New("missing node or psk key")
+		return k, fmt.Errorf("%w: missing node or psk key", errDamaged)
 	}
 	return k, nil
 }
@@ -102,25 +106,23 @@ func loadOrCreateKeys(path string, fresh bool) (hostKeys, error) {
 		if err == nil {
 			return k, nil
 		}
-		if !errors.Is(err, os.ErrNotExist) {
+		switch {
+		case errors.Is(err, errDamaged):
 			bk, berr := readKeys(backupPath(path))
 			if berr == nil {
-				log.Printf("warning: %s is damaged (%v); restored the host identity from %s", path, err, backupPath(path))
-				return bk, writeFileAtomic(path, mustMarshal(bk))
+				log.Printf("warning: %s is %v; restored the host identity from %s", path, err, backupPath(path))
+				return bk, saveKeys(path, bk)
 			}
-			return hostKeys{}, fmt.Errorf("reading %s: %v; no usable backup (%v). Use -new to start over, which revokes old invites", path, err, berr)
+			return hostKeys{}, fmt.Errorf("%s is %v, and the backup is unusable (%v). Use -new to start over, which revokes old invites", path, err, berr)
+		case !errors.Is(err, os.ErrNotExist):
+			// An I/O error, e.g. the file is locked. Don't touch anything.
+			return hostKeys{}, fmt.Errorf("reading %s: %w", path, err)
 		}
-		// path is missing. Don't silently fall back to an old backup:
-		// a deleted key file is how a user might reset by hand.
+		// path is missing. A deleted key file is how a user might reset by
+		// hand, so don't resurrect the backup; saveKeys below replaces it.
 	}
+	// New identity: saveKeys overwrites the backup too, so the revoked
+	// identity can never be restored.
 	k := hostKeys{Node: key.NewNode(), PSK: tailcat.NewPresharedKey()}
 	return k, saveKeys(path, k)
-}
-
-func mustMarshal(k hostKeys) []byte {
-	b, err := json.MarshalIndent(k, "", "  ")
-	if err != nil {
-		panic(err)
-	}
-	return b
 }

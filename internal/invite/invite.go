@@ -14,6 +14,7 @@
 package invite
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/url"
@@ -41,6 +42,8 @@ type Invite struct {
 	// the invite specified them at all.
 	TCP, UDP []uint16
 	HasPorts bool
+	// Warning, if set, describes parts of the invite that were ignored.
+	Warning string
 }
 
 var (
@@ -87,16 +90,42 @@ func ParsePorts(s string) ([]uint16, error) {
 // ErrNoInvite is returned when the input contains no tailcat address.
 var ErrNoInvite = errors.New("no invite found: expected potato://join/tc... or a tc... address")
 
+// ErrTooNew is returned for invites written by a newer potato.
+var ErrTooNew = errors.New("this invite needs a newer potato; please update")
+
 // Parse extracts and validates an invite from s.
+//
+// Only a valid address is required. Damaged options (ports mangled by chat
+// formatting, say) don't fail the parse: the invite comes back without
+// ports and with Warning set, so the caller can fall back to defaults. The
+// one hard failure besides a bad address is an invite from a newer version,
+// whose meaning this build can't know.
 func Parse(s string) (Invite, error) {
 	if link := linkToken.FindString(s); link != "" {
-		return parseLink(link)
+		inv, err := parseLink(link)
+		if err == nil || errors.Is(err, ErrTooNew) {
+			return inv, err
+		}
+		// The link is broken; a valid bare address may still be elsewhere
+		// in the message.
+		if addr, ferr := findAddr(s); ferr == nil {
+			return Invite{Addr: addr, Warning: fmt.Sprintf("ignored a broken link (%v)", err)}, nil
+		}
+		return Invite{}, err
 	}
 	addr, err := findAddr(s)
 	if err != nil {
 		return Invite{}, err
 	}
 	return Invite{Addr: addr}, nil
+}
+
+// trimJunk drops trailing characters that can't be part of a port list or
+// version number, such as "?", "--" or "…" stuck to a link in a message.
+func trimJunk(v string) string {
+	return strings.TrimRightFunc(v, func(r rune) bool {
+		return (r < '0' || r > '9') && r != ','
+	})
 }
 
 func parseLink(link string) (Invite, error) {
@@ -110,29 +139,32 @@ func parseLink(link string) (Invite, error) {
 	if query == "" {
 		return inv, nil
 	}
-	// Chat clients sometimes append punctuation after a link.
-	query = strings.TrimRight(query, ".,;:!)]}")
+	// HTML and some mail clients escape "&" in links.
+	query = strings.ReplaceAll(query, "&amp;", "&")
 	q, err := url.ParseQuery(query)
 	if err != nil {
-		return Invite{}, fmt.Errorf("invalid invite options: %w", err)
+		inv.Warning = fmt.Sprintf("ignored unreadable invite options (%v)", err)
+		return inv, nil
 	}
-	if v := q.Get("v"); v != "" {
-		inv.Version, err = strconv.Atoi(v)
-		if err != nil || inv.Version < 1 {
-			return Invite{}, fmt.Errorf("invalid invite version %q", v)
+	if raw := q.Get("v"); raw != "" {
+		n, err := strconv.Atoi(trimJunk(raw))
+		if err != nil || n < 1 {
+			inv.Warning = fmt.Sprintf("ignored invalid invite version %q", q.Get("v"))
+			return inv, nil
 		}
-		if inv.Version > Version {
-			return Invite{}, fmt.Errorf("this invite needs a newer potato (invite v%d, this build reads up to v%d); please update", inv.Version, Version)
+		if n > Version {
+			return Invite{}, fmt.Errorf("%w (invite v%d, this build reads up to v%d)", ErrTooNew, n, Version)
 		}
+		inv.Version = n
 	}
 	if q.Has("tcp") || q.Has("udp") {
-		inv.HasPorts = true
-		if inv.TCP, err = ParsePorts(q.Get("tcp")); err != nil {
-			return Invite{}, fmt.Errorf("invite tcp ports: %w", err)
+		tcp, terr := ParsePorts(trimJunk(q.Get("tcp")))
+		udp, uerr := ParsePorts(trimJunk(q.Get("udp")))
+		if err := cmp.Or(terr, uerr); err != nil {
+			inv.Warning = fmt.Sprintf("ignored the invite's ports (%v)", err)
+			return inv, nil
 		}
-		if inv.UDP, err = ParsePorts(q.Get("udp")); err != nil {
-			return Invite{}, fmt.Errorf("invite udp ports: %w", err)
-		}
+		inv.TCP, inv.UDP, inv.HasPorts = tcp, udp, true
 	}
 	return inv, nil
 }
