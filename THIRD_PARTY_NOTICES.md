@@ -13,9 +13,14 @@ repository include third-party code under these licenses, among others:
 The full list of modules is in [go.mod](go.mod). Run `go mod download` and see
 each module's LICENSE file for complete terms.
 
-## Game mods
+## Games and mods
 
-This project does not include or modify code from SPT/Tushonka or Fika. Fika
-is licensed CC BY-NC-SA 4.0, which forbids commercial use; potato is meant to
-stay a free tool for small private groups. Do not use it to run paid or
-donation-funded servers.
+potato forwards network traffic for whatever game server you point it at. It
+doesn't include or modify any game's code, and each game's or mod's own
+license and terms still apply when you use it.
+
+Its first test target is SPT/Tushonka with the Fika mod. potato includes none
+of their code; it only reads and writes the SPT launcher's server list on the
+user's own machine. Fika is licensed CC BY-NC-SA 4.0, which forbids
+commercial use, so don't use potato to run paid or donation-funded Fika
+servers.

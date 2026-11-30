@@ -1,9 +1,10 @@
 // Command potato hosts or joins a game server over a tailcat tunnel.
 //
-//	potato host                 # share the printed invite with friends
-//	potato join <invite>        # then point the game at 127.0.0.1
+//	potato host -tcp 7777 -udp 7777   # share the printed invite with friends
+//	potato join <invite>              # then point the game at 127.0.0.1:7777
 //
-// Defaults match SPT/Tushonka + Fika: TCP 6969 (backend) and UDP 25565 (raid).
+// It works with any game server on TCP and/or UDP ports. The default ports
+// (TCP 6969, UDP 25565) are those of the first test target, SPT/Tushonka + Fika.
 package main
 
 import (
