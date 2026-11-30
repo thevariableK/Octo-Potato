@@ -4,22 +4,39 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-func freePort(t *testing.T) uint16 {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return uint16(ln.Addr().(*net.TCPAddr).Port)
-}
-
 var lo = netip.MustParseAddr("127.0.0.1")
+
+// freePorts returns n distinct port numbers free for both TCP and UDP
+// right now. Another process could still take one before the test binds
+// it, so callers treat an unexpected "in use" as a reason to retry.
+func freePorts(t *testing.T, n int) []uint16 {
+	t.Helper()
+	var out []uint16
+	for tries := 0; len(out) < n && tries < 100; tries++ {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := uint16(ln.Addr().(*net.TCPAddr).Port)
+		uc, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(lo, p)))
+		ln.Close()
+		if err != nil {
+			continue // UDP side taken; try another number
+		}
+		uc.Close()
+		out = append(out, p)
+	}
+	if len(out) < n {
+		t.Fatal("couldn't find free ports")
+	}
+	return out
+}
 
 func TestReservePortsReleasesOnFailure(t *testing.T) {
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
@@ -28,11 +45,11 @@ func TestReservePortsReleasesOnFailure(t *testing.T) {
 	}
 	defer busy.Close()
 	busyPort := uint16(busy.Addr().(*net.TCPAddr).Port)
-	free := freePort(t)
+	free := freePorts(t, 1)[0]
 
 	_, err = reservePorts(lo, []uint16{free, busyPort}, nil)
-	if err == nil || !strings.Contains(err.Error(), "TCP port") || !strings.Contains(err.Error(), itoa(busyPort)) {
-		t.Fatalf("err = %v; want it to name TCP port %d", err, busyPort)
+	if err == nil || !strings.Contains(err.Error(), "TCP port "+strconv.Itoa(int(busyPort))) || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("err = %v; want TCP port %d named as in use", err, busyPort)
 	}
 	// The port reserved before the failure was released.
 	ln, err := net.Listen("tcp", netip.AddrPortFrom(lo, free).String())
@@ -43,13 +60,12 @@ func TestReservePortsReleasesOnFailure(t *testing.T) {
 }
 
 func TestReservePortsUDPAndSharedNumbers(t *testing.T) {
-	p := freePort(t)
+	p := freePorts(t, 1)[0]
 	// TCP and UDP may use the same number.
 	r, err := reservePorts(lo, []uint16{p}, []uint16{p})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A second reservation of the same UDP port fails, naming UDP.
 	if _, err := reservePorts(lo, nil, []uint16{p}); err == nil || !strings.Contains(err.Error(), "UDP port") {
 		t.Fatalf("err = %v", err)
 	}
@@ -66,6 +82,66 @@ func TestReservePortsUDPAndSharedNumbers(t *testing.T) {
 	r2.close()
 }
 
+func TestBindErrorWording(t *testing.T) {
+	// An address that isn't this machine's is not "in use".
+	_, err := reservePorts(netip.MustParseAddr("203.0.113.7"), []uint16{6969}, nil)
+	if err == nil || strings.Contains(err.Error(), "already in use") || !strings.Contains(err.Error(), "can't listen on TCP port 6969") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Before the tunnel is up, early connections are closed at once and early
+// UDP is discarded; after take, the sockets work normally and nothing
+// stale is left queued.
+func TestReservationTurnsTrafficAwayUntilTaken(t *testing.T) {
+	p := freePorts(t, 1)[0]
+	r, err := reservePorts(lo, []uint16{p}, []uint16{p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	addr := netip.AddrPortFrom(lo, p).String()
+
+	c, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); err == nil {
+		t.Fatal("early connection got data")
+	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Fatal("early connection hung instead of being closed")
+	}
+	c.Close()
+
+	sender, _ := net.Dial("udp", addr)
+	defer sender.Close()
+	sender.Write([]byte("stale"))
+	time.Sleep(50 * time.Millisecond)
+
+	tcpLns, udpConns := r.take()
+	// UDP: the stale datagram is gone; a fresh one arrives.
+	sender.Write([]byte("fresh"))
+	udpConns[0].SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 16)
+	n, _, err := udpConns[0].ReadFrom(buf)
+	if err != nil || string(buf[:n]) != "fresh" {
+		t.Fatalf("after take: %q, %v; want only the fresh datagram", buf[:n], err)
+	}
+	// TCP: the listener accepts normally now.
+	go func() {
+		if c, err := net.Dial("tcp", addr); err == nil {
+			c.Close()
+		}
+	}()
+	tcpLns[0].(*net.TCPListener).SetDeadline(time.Now().Add(2 * time.Second))
+	if c, err := tcpLns[0].Accept(); err != nil {
+		t.Fatalf("listener broken after take: %v", err)
+	} else {
+		c.Close()
+	}
+}
+
 // A busy local port fails the join before it starts waiting for the host.
 func TestJoinFailsFastOnBusyPort(t *testing.T) {
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
@@ -73,7 +149,7 @@ func TestJoinFailsFastOnBusyPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer busy.Close()
-	port := itoa(uint16(busy.Addr().(*net.TCPAddr).Port))
+	port := strconv.Itoa(busy.Addr().(*net.TCPAddr).Port)
 	link, _ := testInvite(t) // a host that doesn't exist: waiting would hang
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -104,5 +180,3 @@ func TestPickBackend(t *testing.T) {
 		t.Errorf("no TCP = %d, %v", b, err)
 	}
 }
-
-func itoa(p uint16) string { return netip.AddrPortFrom(lo, p).String()[len("127.0.0.1:"):] }

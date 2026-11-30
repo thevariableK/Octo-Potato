@@ -124,9 +124,10 @@ var ErrTooNew = errors.New("this invite needs a newer potato; please update")
 //
 // Only a valid address is required. Damaged options (ports mangled by chat
 // formatting, say) don't fail the parse: the invite comes back without
-// ports and with Warning set, so the caller can fall back to defaults. The
-// one hard failure besides a bad address is an invite from a newer version,
-// whose meaning this build can't know.
+// ports (HasPorts false) and with Warning set, so the caller can fall back
+// to defaults. A bad backend port only sets Warning; the ports still apply.
+// The one hard failure besides a bad address is an invite from a newer
+// version, whose meaning this build can't know.
 func Parse(s string) (Invite, error) {
 	if link := linkToken.FindString(s); link != "" {
 		inv, err := parseLink(link)

@@ -358,8 +358,11 @@ func runJoin(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if inv.Warning != "" {
+	switch {
+	case inv.Warning != "" && !inv.HasPorts:
 		log.Printf("warning: %s; using default ports", inv.Warning)
+	case inv.Warning != "":
+		log.Printf("warning: %s", inv.Warning) // e.g. a bad backend port; the invite's ports still apply
 	}
 	if len(tcpPorts) == 0 && len(udpPorts) == 0 {
 		return errors.New("nothing to forward: no TCP or UDP ports from the invite or flags")
