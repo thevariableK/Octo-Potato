@@ -58,12 +58,21 @@ func main() {
 		err = runHost(ctx, os.Args[2:])
 	case "join":
 		err = runJoin(ctx, os.Args[2:])
+	case "link":
+		err = runLink(ctx, os.Args[2:], os.Stdin, os.Stdout)
+	case "install":
+		err = runInstall(os.Args[2:])
+	case "uninstall":
+		err = runUninstall(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 		return
 	default:
 		usage()
 		os.Exit(2)
+	}
+	if errors.Is(err, errShown) {
+		os.Exit(1)
 	}
 	if err != nil {
 		log.Fatal(err)
@@ -74,6 +83,8 @@ func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   potato host [-tcp 6969] [-udp 25565] [-target 127.0.0.1] [-key-file path] [-new] [-open] [-friends path]
   potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path] <invite>
+  potato install       make potato:// links open potato (Windows, no admin needed)
+  potato uninstall     undo install
 `)
 }
 
@@ -124,6 +135,7 @@ func runHost(ctx context.Context, args []string) error {
 	fresh := fs.Bool("new", false, "generate a new identity, invalidating old invites")
 	open := fs.Bool("open", false, "let anyone with the invite in, without approving each friend")
 	friendsFlag := fs.String("friends", "", "where to keep approved and blocked friends (default: next to -key-file)")
+	copyInvite := fs.Bool("copy", true, "copy the invite to the clipboard")
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
@@ -194,8 +206,15 @@ func runHost(ctx context.Context, args []string) error {
 		}
 	}
 
+	link := invite.Format(s.TailcatAddr(), tcpPorts, udpPorts)
 	fmt.Printf("\nHosting TCP %s and UDP %s on %s.\nSend this to your friends:\n\n  %s\n\n",
-		joinPorts(tcpPorts), joinPorts(udpPorts), target, invite.Format(s.TailcatAddr(), tcpPorts, udpPorts))
+		joinPorts(tcpPorts), joinPorts(udpPorts), target, link)
+	fmt.Printf("Your host ID is %s; a friend opening the link sees it too.\n", hostID(s.TailcatAddr()))
+	if *copyInvite {
+		if err := copyToClipboard(link); err == nil {
+			fmt.Printf("(The invite is copied to your clipboard.)\n")
+		}
+	}
 	if *keyFile != "" {
 		fmt.Printf("(The invite stays valid across restarts; run with -new to revoke it.)\n")
 	}
