@@ -54,6 +54,13 @@ in their config folder, so a host's approval sticks across sessions. Then add
 the server `127.0.0.1:6969` in the launcher. Set Fika-Headless's
 Force IP to `127.0.0.1` so every client reaches raids through its own forwarder.
 
+**Staying connected.** While joined, potato checks the link every few seconds
+and logs when it changes: `direct to 1.2.3.4:5678, 18ms`, or `relayed via
+<region>` while it's still looking for a direct path. If the host goes away
+(offline, restarted, or they kicked you) it says so, keeps retrying, and
+reconnects on its own when the host is back. Keep potato running; new game
+connections go through the fresh tunnel without restarting anything.
+
 Flags:
 - `-tcp` / `-udp` take comma-separated port lists. On `join` they override the
   ports in the invite.
