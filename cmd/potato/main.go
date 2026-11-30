@@ -241,6 +241,7 @@ func runHost(ctx context.Context, args []string) error {
 
 	go runConsole(os.Stdin, os.Stdout, store, s, *open)
 
+	var lastOversize uint64
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for {
@@ -251,6 +252,10 @@ func runHost(ctx context.Context, args []string) error {
 			logPeers(s, store)
 			if n := store.Suppressed(); n > 0 {
 				log.Printf("%d more join requests weren't announced (rate limit); type `list` to see them", n)
+			}
+			if n := h.Oversize(); n > lastOversize {
+				log.Printf("udp: dropped %d packets from the game server in the last 30s: too big for the tunnel (max %d bytes)", n-lastOversize, tailcat.MaxUDPPayload)
+				lastOversize = n
 			}
 		}
 	}
@@ -373,11 +378,23 @@ func runJoin(ctx context.Context, args []string) error {
 	}
 	log.Printf("connected to the host")
 
+	// UDP forwarders, so a reconnect can clear their dial backoff.
+	var (
+		fwdMu   sync.Mutex
+		udpFwds []*forward.UDPForwarder
+	)
 	sess := session.New(c, func() session.Client { return newClient() })
 	sess.OnChange = func(st session.Status) {
 		switch st.State {
 		case session.Connecting:
 			log.Printf("reconnected to the host; your game should recover on its own (reconnect #%d)", st.Reconnects)
+			// The tunnel works again: don't let a dial backoff from the
+			// outage keep dropping the game's packets.
+			fwdMu.Lock()
+			for _, u := range udpFwds {
+				u.ResetBackoff()
+			}
+			fwdMu.Unlock()
 		case session.Lost:
 			log.Printf("connection %s. Retrying until they're back...", st)
 			log.Printf("(if the host removed you, they can let you back in with `allow %s`)", id)
@@ -427,10 +444,17 @@ func runJoin(ctx context.Context, args []string) error {
 			IdleTimeout: udpIdle,
 			Logf:        log.Printf,
 		}
-		wg.Add(1)
+		fwdMu.Lock()
+		udpFwds = append(udpFwds, u)
+		fwdMu.Unlock()
+		wg.Add(2)
 		go func() {
 			defer wg.Done()
 			errc <- u.Serve(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			reportUDP(ctx, p, u)
 		}()
 	}
 
@@ -506,6 +530,42 @@ var (
 	pingRetryFloor   = 3 * time.Second
 	maxSetupFailures = 5
 )
+
+// plainDuration formats d for people: "minute", "30s".
+func plainDuration(d time.Duration) string {
+	if d == time.Minute {
+		return "minute"
+	}
+	if d%time.Minute == 0 {
+		return fmt.Sprintf("%d minutes", int(d/time.Minute))
+	}
+	return d.String()
+}
+
+// udpReportEvery is how often join checks a UDP forwarder for trouble.
+var udpReportEvery = time.Minute
+
+// reportUDP logs a forwarder's counters for each interval in which packets
+// were dropped or tunnel dials failed, so trouble shows up in potato's
+// window rather than only as rubber-banding in the game. Quiet intervals
+// log nothing.
+func reportUDP(ctx context.Context, port uint16, u interface{ Stats() forward.Stats }) {
+	t := time.NewTicker(udpReportEvery)
+	defer t.Stop()
+	prev := u.Stats()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		cur := u.Stats()
+		if d := cur.Sub(prev); d.Problems() {
+			log.Printf("udp %d, last %s: %s", port, plainDuration(udpReportEvery), d)
+		}
+		prev = cur
+	}
+}
 
 func tunnelLogf(verbose bool) func(string, ...any) {
 	if verbose {
