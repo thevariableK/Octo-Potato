@@ -8,7 +8,10 @@ Reviewed commit `7d90f07`. Potato already covers the path from a Windows invite 
 
 > **Status: addressed in PR #7.**
 > - **Rotation:** writes go staging → retire backup → primary (commit) → backup → remove staging.
-> - **Loading:** the primary is authoritative and repairs the backup. A staged rotation is finished if the primary is lost or torn. A missing primary next to a backup asks for `-restore` or `-new`.
+> - **Loading:** the primary is authoritative and repairs the backup.
+>   - If the primary is lost or torn, a staged rotation is finished, but only once it has retired the old backup. Until then the backup's identity stays committed.
+>   - A missing primary next to a backup asks for `-restore` or `-new`.
+>   - Unreadable (locked) files are never treated as absent.
 > - **Tests:** every step is covered by the crash-injection tests in `cmd/potato/keys_rotation_test.go`.
 
 `saveKeys` replaces the primary host key, then replaces its backup. If the second write fails or the process stops between writes, the files describe different identities. A subsequent start accepts the valid primary without repairing the backup. If that primary is later damaged, recovery can restore the identity associated with the old invite. The existing revocation test covers a completed rotation. [Key persistence](../cmd/potato/keys.go) · [Key recovery tests](../cmd/potato/main_test.go)

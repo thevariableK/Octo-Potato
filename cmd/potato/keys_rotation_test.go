@@ -116,14 +116,20 @@ func TestRotationCrashThenPrimaryLost(t *testing.T) {
 					os.Remove(path)
 				}
 
+				// Before the backup is retired, the rotation hasn't committed
+				// and the backup holds K1; after, K2 is staged and the old
+				// backup is gone, so the rotation is finished.
+				uncommitted := tc.op == stepWriteStaging || tc.op == stepRetireBackup
 				got, err := loadOrCreateKeys(path, keysLoad)
 				switch {
-				case tc.op == stepWriteStaging && damage == "torn":
-					// Nothing written yet; the backup still holds K1.
+				case uncommitted && damage == "torn":
 					if err != nil || pub(got) != pub(k1) {
 						t.Fatalf("got %v, %v; want K1 restored from the backup", pub(got), err)
 					}
-				case tc.op == stepWriteStaging && damage == "missing":
+					if _, err := os.Stat(stagingPath(path)); !os.IsNotExist(err) {
+						t.Fatal("the uncommitted staging file was kept after restoring")
+					}
+				case uncommitted && damage == "missing":
 					// Indistinguishable from a deliberate delete: ask.
 					if !errors.Is(err, errNeedChoice) || !strings.Contains(err.Error(), "-restore") || !strings.Contains(err.Error(), "-new") {
 						t.Fatalf("got %v, %v; want a -restore/-new choice", pub(got), err)
@@ -244,5 +250,86 @@ func TestStaleTempFilesRemoved(t *testing.T) {
 	}
 	if _, err := os.Stat(fresh); err != nil {
 		t.Error("removed a temp file that may belong to a write in progress")
+	}
+}
+
+// An uncommitted staging file that couldn't be removed must never take
+// over later: with the backup restored to K1, a torn primary recovers K1.
+func TestLeftoverStagingNeverOverridesCommitted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "host-key.json")
+	k1, k2 := rotateWithCrash(t, path, stepWritePrimary) // primary K1, staging K2, no backup
+	mustLoad(t, path, keysLoad)                          // restart: backup repaired to K1
+	// Simulate a staging file the restart couldn't delete.
+	b, _ := marshalKeys(k2)
+	os.WriteFile(stagingPath(path), b, 0o600)
+	os.WriteFile(path, []byte("{garbage"), 0o600)
+	if got := mustLoad(t, path, keysLoad); pub(got) != pub(k1) {
+		t.Fatalf("got %s; a leftover uncommitted rotation replaced the working identity", pub(got))
+	}
+}
+
+// A staging file that can't be read is an error, not "no staging".
+func TestUnreadableStagingIsAnError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "host-key.json")
+	rotateWithCrash(t, path, stepRetireBackup) // staging K2, backup K1, primary K1
+	os.Remove(stagingPath(path))
+	os.Mkdir(stagingPath(path), 0o700) // unreadable as a file
+	os.WriteFile(path, []byte("{garbage"), 0o600)
+	if _, err := loadOrCreateKeys(path, keysLoad); err == nil {
+		t.Fatal("recovered past an unreadable staging file")
+	}
+}
+
+// Once the primary is written, a failing backup write doesn't fail the
+// rotation (which would invite a second -new); the next load repairs it.
+func TestBackupFailureAfterCommitIsOnlyAWarning(t *testing.T) {
+	noCrash(t)
+	path := filepath.Join(t.TempDir(), "host-key.json")
+	mustLoad(t, path, keysLoad)
+	bak := backupPath(path)
+	old := keyStep
+	keyStep = func(op string) error {
+		if op == stepWriteBackup {
+			// Make the real write fail: a directory where the file goes.
+			os.Remove(bak)
+			os.Mkdir(bak, 0o700)
+		}
+		return nil
+	}
+	k2, err := loadOrCreateKeys(path, keysNew)
+	keyStep = old
+	if err != nil {
+		t.Fatalf("rotation failed after committing: %v", err)
+	}
+	os.Remove(bak)
+	if got := mustLoad(t, path, keysLoad); pub(got) != pub(k2) {
+		t.Fatal("committed identity not kept")
+	}
+	if bk, err := readKeys(bak); err != nil || pub(bk) != pub(k2) {
+		t.Fatalf("backup not repaired on the next load: %v", err)
+	}
+}
+
+func TestRestoreWithIntactPrimaryIsHarmless(t *testing.T) {
+	noCrash(t)
+	path := filepath.Join(t.TempDir(), "host-key.json")
+	k1 := mustLoad(t, path, keysLoad)
+	if got := mustLoad(t, path, keysRestore); pub(got) != pub(k1) {
+		t.Fatal("-restore changed an intact identity")
+	}
+}
+
+func TestRecoveryHintsNameTheKeyFile(t *testing.T) {
+	noCrash(t)
+	path := filepath.Join(t.TempDir(), "custom-key.json")
+	mustLoad(t, path, keysLoad)
+	os.Remove(path)
+	_, err := loadOrCreateKeys(path, keysLoad)
+	if err == nil || !strings.Contains(err.Error(), "-key-file") || !strings.Contains(err.Error(), "custom-key.json") {
+		t.Fatalf("hint doesn't point at the custom key file: %v", err)
+	}
+	os.WriteFile(backupPath(path), []byte("{garbage"), 0o600)
+	if _, err := loadOrCreateKeys(path, keysRestore); err == nil || !strings.Contains(err.Error(), "can't be restored") {
+		t.Fatalf("-restore with a damaged backup: %v", err)
 	}
 }

@@ -100,11 +100,26 @@ func commitKeys(path string, k hostKeys) error {
 	if err := step(stepWritePrimary, func() error { return writeFileAtomic(path, b) }); err != nil {
 		return err
 	}
-	if err := step(stepWriteBackup, func() error { return writeFileAtomic(bak, b) }); err != nil {
-		return fmt.Errorf("backing up %s: %w", path, err)
+	// Committed. Failures from here on are only warnings: k is the
+	// identity, and the next load repairs the backup and removes the
+	// staging file. Reporting failure would invite a second -new.
+	if err := afterCommit(stepWriteBackup, func() error { return writeFileAtomic(bak, b) }); err != nil {
+		return err
 	}
 	if rotating {
-		return step(stepRemoveStaging, func() error { return removeIfExists(staging) })
+		return afterCommit(stepRemoveStaging, func() error { return removeIfExists(staging) })
+	}
+	return nil
+}
+
+// afterCommit runs a post-commit step. A real failure is logged, not
+// returned; only a simulated crash (tests) stops the sequence.
+func afterCommit(op string, f func() error) error {
+	if err := keyStep(op); err != nil {
+		return err
+	}
+	if err := f(); err != nil {
+		log.Printf("warning: %s step failed (%v); it will be repaired on the next start", op, err)
 	}
 	return nil
 }
@@ -188,68 +203,4 @@ var errNeedChoice = errors.New("need -restore or -new")
 
 func newHostKeys() hostKeys {
 	return hostKeys{Node: key.NewNode(), PSK: tailcat.NewPresharedKey()}
-}
-
-// loadOrCreateKeys returns the host identity at path.
-//
-// The primary file is authoritative; a missing or stale backup is rebuilt
-// from it. Recovery, in order:
-//   - a valid staging file means a rotation was interrupted while writing
-//     the primary: finish it (the user asked for that identity);
-//   - a damaged primary (present but torn) is restored from the backup;
-//   - a missing primary next to a backup is ambiguous (deleted to reset,
-//     or lost in a crash), so the user must pick -restore or -new: nothing
-//     is resurrected or replaced silently;
-//   - a missing primary and no backup is a first run.
-//
-// Transient read errors (a locked file) are returned and nothing is
-// touched.
-func loadOrCreateKeys(path string, mode keyMode) (hostKeys, error) {
-	removeStaleTemps(filepath.Dir(path))
-	if mode == keysNew {
-		k := newHostKeys()
-		return k, commitKeys(path, k)
-	}
-	staging, bak := stagingPath(path), backupPath(path)
-	k, err := readKeys(path)
-	if err == nil {
-		// A leftover staging file is from a rotation that either finished
-		// (it matches) or never committed: either way the primary wins.
-		removeIfExists(staging)
-		repairBackup(path, k)
-		return k, nil
-	}
-	missing := errors.Is(err, os.ErrNotExist)
-	if !missing && !errors.Is(err, errDamaged) {
-		return hostKeys{}, fmt.Errorf("reading %s: %w", path, err)
-	}
-	state := "is missing"
-	if !missing {
-		state = "is " + err.Error()
-	}
-
-	if sk, serr := readKeys(staging); serr == nil {
-		log.Printf("warning: %s %s after an interrupted `-new`; finishing it with the new identity (friends need the new invite)", path, state)
-		return sk, commitKeys(path, sk)
-	}
-
-	bk, berr := readKeys(bak)
-	switch {
-	case berr != nil && !errors.Is(berr, os.ErrNotExist) && !errors.Is(berr, errDamaged):
-		return hostKeys{}, fmt.Errorf("reading %s: %w", bak, berr)
-	case berr == nil && (!missing || mode == keysRestore):
-		log.Printf("warning: %s %s; restored the host identity from %s", path, state, bak)
-		return bk, commitKeys(path, bk)
-	case berr == nil:
-		return hostKeys{}, fmt.Errorf("%w: %s is missing, but %s holds your previous host identity. "+
-			"Run `potato host -restore` to keep your current invite, or `potato host -new` to start over (old invites stop working)",
-			errNeedChoice, path, bak)
-	case missing && errors.Is(berr, os.ErrNotExist):
-		if mode == keysRestore {
-			return hostKeys{}, fmt.Errorf("-restore: no backup at %s", bak)
-		}
-		k := newHostKeys() // first run
-		return k, commitKeys(path, k)
-	}
-	return hostKeys{}, fmt.Errorf("%s %s and no usable backup exists (%v). Run `potato host -new` to create a new identity; friends will need the new invite", path, state, berr)
 }
