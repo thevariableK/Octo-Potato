@@ -22,11 +22,21 @@ Define the point at which rotation commits and make recovery honor it. One optio
 
 ### Run a raid across two home networks
 
+> **Status: prepared in PR #9, not yet run.**
+> - [field-test.md](field-test.md) turns this section into a checklist: setup, a results table and steps, including the relayed path, marked untested if it's never seen.
+> - Raid results go in the README's compatibility note once two networks have been tested.
+
 The tunnel tests exercise forwarding and friend approval through a relay. The research still lists loopback Force IP selection, latency, and UDP flow expiry during menus as open questions. A successful tunnel ping answers none of those gameplay questions. [Forwarding tests](../internal/forward/forward_test.go) · [Approval test](../internal/access/e2e_test.go) · [Research questions](research.md#5-open-questions--things-to-test-early)
 
 Use one headless host and a friend on another network. Record the SPT and Fika versions, local launcher address, tunnel path, and reported latency. Check that the friend can log in, load into a raid, extract, wait in menus beyond the UDP idle timeout, and join a second raid. Record drop summaries from both ends and which step first failed. Repeat on a relayed path when available and label any unobserved path as untested. This gives the README a reproducible compatibility result.
 
 ### What to measure in the first field test
+
+> **Status: prepared in PR #9.** Each question below maps to a row or step in [field-test.md](field-test.md):
+> - **Address tried:** check `Player.log` for the first candidate.
+> - **Fika setting:** the headless client's `BepInEx\config\com.fika.core.cfg`, `[Network]`, `Force IP = 127.0.0.1`, verified in `FikaConfig.cs`, and kept distinct from the launch script's `forceIp`.
+> - **Path:** recorded at connection, at raid entry and at any stall.
+> - **Idle expiry:** `join -udp-stats` logs quiet minutes as `idle`, so a 16-minute pause only counts if every minute was idle.
 
 | Question | Evidence and suggested check |
 | --- | --- |
@@ -39,16 +49,32 @@ Use one headless host and a friend on another network. Record the SPT and Fika v
 
 ### Detect busy local ports before waiting for approval
 
+> **Status: addressed in PR #8.**
+> - `join` reserves every listener after input validation, before the first ping. An occupied port is reported with its protocol and number, and earlier reservations are released.
+> - Until the tunnel is up, early TCP connections are closed and early UDP is discarded (`cmd/potato/ports.go`).
+
 `runJoin` waits for the host before it binds any sockets. A friend who already runs a local SPT backend can spend the approval wait on a join that will fail at TCP 6969. Reserve all requested listeners after input validation, keep them through approval, and start forwarding once the session is ready. Close every reserved socket on bind failure, cancellation, or tunnel error. Verify that an occupied port reports its protocol and number before the first ping and that a later bind failure releases earlier reservations. [Join startup](../cmd/potato/main.go)
 
 ### Handle repeated ports once per protocol
+
+> **Status: addressed in PR #8.** `ParsePorts` keeps each port once, at its first position, for both flags and invites. TCP and UDP may still share a number.
 
 `ParsePorts` appends every occurrence. A list such as `-tcp 6969,6969` reaches the listener loop twice, where potato can report a conflict with its own first listener. Deduplicate within each protocol while preserving first-seen order. Order matters because join currently uses the first TCP port for the launcher. Cover repeated values from both flags and invites, and keep support for TCP and UDP sharing the same numeric port. [Port parser](../internal/invite/invite.go) · [Join startup](../cmd/potato/main.go)
 
 ### Make the launcher backend explicit for multi-port hosts
 
+> **Status: addressed in PR #8.**
+> - `potato host -backend <port>` must be one of the shared TCP ports, and defaults to the first. The invite carries `backend=` only when it isn't the first port.
+> - `join` points the launcher entry at it, falling back to the first port for older invites.
+> - The README documents the ordering rule.
+
 The launcher entry always points at the first forwarded TCP port. A host sharing an auxiliary service before its backend can therefore produce a working tunnel and an unusable launcher entry. Document the ordering rule alongside the port flags now. If multi-service hosting is common, add an optional backend port to the invite, validate it against the forwarded TCP list, and preserve the first-port fallback for existing invites. Verify with a host whose backend is second in the list. [Launcher entry creation](../cmd/potato/spt.go) · [Port selection](../cmd/potato/main.go)
 
 ## Distribution
+
+> **Status: addressed in PR #9.**
+> - **Download:** the README starts with getting `potato.exe` (from Releases or the CI artifact) and checking its SHA-256 in PowerShell, with no Go needed.
+> - **Releases:** `.github/workflows/release.yml` publishes a version-stamped `potato.exe` and its checksum from a `v*` tag on `main`.
+> - **Still to do:** running the instructions on a Windows account without Go, from download through opening an invite. That fits with the field test.
 
 CI already builds a Windows executable and checksum. The README starts with a Go build command, while the intended friend experience starts with an executable. Add a short Windows download section identifying the CI artifact, the file to extract, and how to check its SHA-256. When the first raid-tested version is tagged, publish that same tested binary and checksum together. Check the instructions on a Windows account without a Go installation, from download through opening an invite. [Windows build job](../.github/workflows/ci.yml) · [Current setup instructions](../README.md)
