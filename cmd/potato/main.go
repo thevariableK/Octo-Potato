@@ -9,7 +9,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,15 +17,13 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
-	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/tailscale/tailcat"
-	"tailscale.com/tailcfg"
-	"tailscale.com/types/key"
 
 	"github.com/thevariableK/literate-octo-potato/internal/forward"
 	"github.com/thevariableK/literate-octo-potato/internal/invite"
@@ -73,24 +70,8 @@ func main() {
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   potato host [-tcp 6969] [-udp 25565] [-target 127.0.0.1] [-key-file path] [-new]
-  potato join [-tcp 6969] [-udp 25565] [-bind 127.0.0.1] <invite>
+  potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] <invite>
 `)
-}
-
-func parsePorts(s string) ([]uint16, error) {
-	var out []uint16
-	for _, f := range strings.Split(s, ",") {
-		f = strings.TrimSpace(f)
-		if f == "" {
-			continue
-		}
-		n, err := strconv.ParseUint(f, 10, 16)
-		if err != nil || n == 0 {
-			return nil, fmt.Errorf("invalid port %q", f)
-		}
-		out = append(out, uint16(n))
-	}
-	return out, nil
 }
 
 func joinPorts(p []uint16) string {
@@ -104,69 +85,31 @@ func joinPorts(p []uint16) string {
 	return strings.Join(s, ",")
 }
 
-// hostKeys is persisted so the invite stays the same across restarts. The
-// address embeds the full DERP region, so that is pinned too; otherwise a
-// restart could pick a different "nearest" region and change the invite.
-type hostKeys struct {
-	Node   key.NodePrivate      `json:"node"`
-	PSK    tailcat.PresharedKey `json:"psk"`
-	Region *tailcfg.DERPRegion  `json:"region,omitempty"`
+// checkTarget rejects host -target values that can't be a game server.
+func checkTarget(a netip.Addr) error {
+	switch {
+	case a.IsUnspecified():
+		return fmt.Errorf("-target %v is not a real address; use 127.0.0.1 or the game server's LAN IP", a)
+	case a.IsMulticast():
+		return fmt.Errorf("-target %v is a multicast address", a)
+	}
+	return nil
 }
 
-func writeFileAtomic(path string, b []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+// checkBind refuses to listen beyond loopback unless asked. A non-loopback
+// bind lets other machines on the friend's network use the tunnel.
+func checkBind(a netip.Addr, expose bool) error {
+	if a.IsLoopback() {
+		return nil
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".host-key-*.tmp")
-	if err != nil {
-		return err
+	if a.IsMulticast() {
+		return fmt.Errorf("-bind %v is a multicast address", a)
 	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return err
+	if !expose {
+		return fmt.Errorf("-bind %v would let other machines on your network use this tunnel to reach the host; pass -expose if that is intended", a)
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
-}
-
-func saveKeys(path string, k hostKeys) error {
-	b, err := json.MarshalIndent(k, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(path, b)
-}
-
-func defaultKeyFile() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(dir, "potato", "host-key.json")
-}
-
-func loadOrCreateKeys(path string, fresh bool) (hostKeys, error) {
-	if !fresh {
-		b, err := os.ReadFile(path)
-		if err == nil {
-			var k hostKeys
-			if err := json.Unmarshal(b, &k); err != nil {
-				return k, fmt.Errorf("reading %s: %w (use -new to replace it, which revokes old invites)", path, err)
-			}
-			if k.Node.IsZero() || k.PSK.IsZero() {
-				return k, fmt.Errorf("%s is missing its node or psk key (use -new to replace it, which revokes old invites)", path)
-			}
-			return k, nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return hostKeys{}, err
-		}
-	}
-	k := hostKeys{Node: key.NewNode(), PSK: tailcat.NewPresharedKey()}
-	return k, saveKeys(path, k)
+	log.Printf("warning: listening on %v; other machines on your network can reach the host's server through you", a)
+	return nil
 }
 
 func runHost(ctx context.Context, args []string) error {
@@ -179,11 +122,11 @@ func runHost(ctx context.Context, args []string) error {
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
 	fs.Parse(args)
 
-	tcpPorts, err := parsePorts(*tcpFlag)
+	tcpPorts, err := invite.ParsePorts(*tcpFlag)
 	if err != nil {
 		return err
 	}
-	udpPorts, err := parsePorts(*udpFlag)
+	udpPorts, err := invite.ParsePorts(*udpFlag)
 	if err != nil {
 		return err
 	}
@@ -191,14 +134,20 @@ func runHost(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("-target: %w", err)
 	}
+	if err := checkTarget(target); err != nil {
+		return err
+	}
+	if len(tcpPorts) == 0 && len(udpPorts) == 0 {
+		return errors.New("nothing to share: -tcp and -udp are both empty")
+	}
+	if !target.IsLoopback() {
+		log.Printf("note: forwarding friends to %v, another machine on your network", target)
+	}
 
 	h := &forward.HostTarget{Addr: target, TCPPorts: tcpPorts, UDPPorts: udpPorts, Logf: log.Printf}
-	s := &tailcat.Server{
-		Logf:           tunnelLogf(*verbose),
-		OnTCP:          h.OnTCP,
-		OnUDP:          h.OnUDP,
-		UDPIdleTimeout: udpIdle,
-	}
+	s := &tailcat.Server{Logf: tunnelLogf(*verbose), UDPIdleTimeout: udpIdle}
+	h.Configure(s)
+
 	var keys hostKeys
 	if *keyFile != "" {
 		keys, err = loadOrCreateKeys(*keyFile, *fresh)
@@ -225,7 +174,7 @@ func runHost(ctx context.Context, args []string) error {
 	}
 
 	fmt.Printf("\nHosting TCP %s and UDP %s on %s.\nSend this to your friends:\n\n  %s\n\n",
-		joinPorts(tcpPorts), joinPorts(udpPorts), target, invite.Format(s.TailcatAddr()))
+		joinPorts(tcpPorts), joinPorts(udpPorts), target, invite.Format(s.TailcatAddr(), tcpPorts, udpPorts))
 	if *keyFile != "" {
 		fmt.Printf("(The invite stays valid across restarts; run with -new to revoke it.)\n\n")
 	}
@@ -259,11 +208,21 @@ func logPeers(s *tailcat.Server) {
 	}
 }
 
+// joinPortsFor picks the ports to forward: the invite's, unless the user
+// set the flag explicitly; the built-in default for invites without ports.
+func joinPortsFor(flagVal string, explicit bool, fromInvite []uint16, hasPorts bool) ([]uint16, error) {
+	if explicit || !hasPorts {
+		return invite.ParsePorts(flagVal)
+	}
+	return fromInvite, nil
+}
+
 func runJoin(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("join", flag.ExitOnError)
-	tcpFlag := fs.String("tcp", defaultTCP, "comma-separated TCP ports to forward")
-	udpFlag := fs.String("udp", defaultUDP, "comma-separated UDP ports to forward")
+	tcpFlag := fs.String("tcp", defaultTCP, "comma-separated TCP ports to forward (default: from the invite)")
+	udpFlag := fs.String("udp", defaultUDP, "comma-separated UDP ports to forward (default: from the invite)")
 	bindFlag := fs.String("bind", "127.0.0.1", "local address to listen on")
+	expose := fs.Bool("expose", false, "allow a non-loopback -bind, sharing the tunnel with your network")
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
 	fs.Parse(args)
 	if fs.NArg() == 0 {
@@ -276,24 +235,50 @@ func runJoin(ctx context.Context, args []string) error {
 			return fmt.Errorf("join: put flags like %s before the invite", a)
 		}
 	}
-	addr, err := invite.Parse(strings.Join(fs.Args(), " "))
+	inv, err := invite.Parse(strings.Join(fs.Args(), " "))
 	if err != nil {
 		return err
 	}
-	tcpPorts, err := parsePorts(*tcpFlag)
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+
+	tcpPorts, err := joinPortsFor(*tcpFlag, set["tcp"], inv.TCP, inv.HasPorts)
 	if err != nil {
 		return err
 	}
-	udpPorts, err := parsePorts(*udpFlag)
+	udpPorts, err := joinPortsFor(*udpFlag, set["udp"], inv.UDP, inv.HasPorts)
 	if err != nil {
 		return err
+	}
+	if inv.Warning != "" {
+		log.Printf("warning: %s; using default ports", inv.Warning)
+	}
+	if len(tcpPorts) == 0 && len(udpPorts) == 0 {
+		return errors.New("nothing to forward: no TCP or UDP ports from the invite or flags")
+	}
+	// The host's tunnel silently drops ports it doesn't share (no reset), so
+	// a mismatch looks like a hang rather than a refusal. Say so up front.
+	if inv.HasPorts {
+		for _, d := range []struct {
+			name      string
+			mine, inv []uint16
+		}{{"tcp", tcpPorts, inv.TCP}, {"udp", udpPorts, inv.UDP}} {
+			for _, p := range d.mine {
+				if !slices.Contains(d.inv, p) {
+					log.Printf("warning: the host doesn't share %s port %d; connections to it will time out", d.name, p)
+				}
+			}
+		}
 	}
 	bind, err := netip.ParseAddr(*bindFlag)
 	if err != nil {
 		return fmt.Errorf("-bind: %w", err)
 	}
+	if err := checkBind(bind, *expose); err != nil {
+		return err
+	}
 
-	c := &tailcat.Client{Server: addr, Logf: tunnelLogf(*verbose)}
+	c := &tailcat.Client{Server: inv.Addr, Logf: tunnelLogf(*verbose)}
 	defer c.Close()
 
 	log.Printf("connecting...")

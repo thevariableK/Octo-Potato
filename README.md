@@ -22,6 +22,9 @@ potato host            # shares TCP 6969 + UDP 25565, prints potato://join/...
 ```
 
 The invite stays the same across restarts. `potato host -new` revokes it.
+The invite also carries the shared ports
+(`potato://join/tc...?v=1&tcp=6969&udp=25565`), so friends don't have to
+match custom ports.
 
 **Friend:**
 
@@ -32,9 +35,18 @@ potato join "potato://join/tc..."
 Then add the server `127.0.0.1:6969` in the launcher. Set Fika-Headless's
 Force IP to `127.0.0.1` so every client reaches raids through its own forwarder.
 
-Flags: `-tcp` / `-udp` take comma-separated port lists, `-bind` (join) picks the
-local address, `-target` (host) is where the game server listens, `-v` turns on
-tunnel logging.
+Flags:
+- `-tcp` / `-udp` take comma-separated port lists. On `join` they override the
+  ports in the invite.
+- `-bind` (join) picks the local address. Anything other than loopback also
+  needs `-expose`, since it lets other machines on your network use the tunnel.
+- `-target` (host) is where the game server listens.
+- `-v` turns on tunnel logging.
+
+Only the shared ports are reachable through the tunnel: tailcat's packet filter
+drops everything else before it reaches potato. A side effect: connecting to a
+port the host doesn't share times out instead of being refused. `join` warns
+when you forward ports the invite doesn't list.
 
 ## Status
 
@@ -42,3 +54,9 @@ This is a spike. The forwarding has been tested end to end through a local
 DERP relay and the public tailcat relay. It has **not** yet been tested in a
 real Fika raid; the open questions are listed in
 [docs/research.md](docs/research.md#5-open-questions--things-to-test-early).
+
+## License
+
+MIT, see [LICENSE](LICENSE). Bundled dependencies are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). potato is not affiliated with
+SPT/Tushonka or Fika; respect Fika's non-commercial license.

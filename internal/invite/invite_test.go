@@ -1,6 +1,9 @@
 package invite
 
 import (
+	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tailscale/tailcat"
@@ -20,15 +23,14 @@ func testAddr(t *testing.T) tailcat.Addr {
 
 func TestRoundTrip(t *testing.T) {
 	addr := testAddr(t)
-	link := Format(addr)
+	link := Format(addr, []uint16{6969}, []uint16{25565, 25566})
 	cases := map[string]string{
-		"link":        link,
-		"bare":        string(addr),
-		"whitespace":  "  " + link + "\r\n",
-		"in message":  "hey join my tarkov server: " + link + " see you in a bit",
-		"bare in msg": "code is " + string(addr) + ".",
-		"trailing --": "code is " + string(addr) + "-- see you",
-		"decoy word":  "tcpdumpinglotsofpackets lol, code: " + string(addr),
+		"link":       link,
+		"whitespace": "  " + link + "\r\n",
+		"in message": "hey join my tarkov server: " + link + " see you in a bit",
+		"trailing .": "join: " + link + ".",
+		"in parens":  "(" + link + ")",
+		"markdown":   "<" + link + ">",
 	}
 	for name, in := range cases {
 		got, err := Parse(in)
@@ -36,16 +38,121 @@ func TestRoundTrip(t *testing.T) {
 			t.Errorf("%s: Parse: %v", name, err)
 			continue
 		}
-		if got != addr {
-			t.Errorf("%s: got %q, want %q", name, got, addr)
+		if got.Addr != addr || got.Version != Version || !got.HasPorts ||
+			!slices.Equal(got.TCP, []uint16{6969}) || !slices.Equal(got.UDP, []uint16{25565, 25566}) {
+			t.Errorf("%s: got %+v", name, got)
 		}
 	}
 }
 
+func TestBareAddress(t *testing.T) {
+	addr := testAddr(t)
+	cases := map[string]string{
+		"bare":        string(addr),
+		"bare in msg": "code is " + string(addr) + ".",
+		"trailing --": "code is " + string(addr) + "-- see you",
+		"decoy word":  "tcpdumpinglotsofpackets lol, code: " + string(addr),
+		"v0 link":     prefix + string(addr),
+	}
+	for name, in := range cases {
+		got, err := Parse(in)
+		if err != nil {
+			t.Errorf("%s: Parse: %v", name, err)
+			continue
+		}
+		if got.Addr != addr || got.HasPorts {
+			t.Errorf("%s: got %+v", name, got)
+		}
+	}
+}
+
+func TestNoUDP(t *testing.T) {
+	got, err := Parse(Format(testAddr(t), []uint16{6969}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.HasPorts || len(got.UDP) != 0 || !slices.Equal(got.TCP, []uint16{6969}) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 func TestParseRejects(t *testing.T) {
-	for _, in := range []string{"", "hello", "potato://join/", "potato://join/tcAAAAAAAAAAAAAAAAAAAAAA"} {
+	for _, in := range []string{
+		"", "hello", "potato://join/", "potato://join/tcAAAAAAAAAAAAAAAAAAAAAA",
+	} {
 		if _, err := Parse(in); err == nil {
 			t.Errorf("Parse(%q) succeeded, want error", in)
 		}
+	}
+	_, err := Parse(prefix + string(testAddr(t)) + "?v=2")
+	if !errors.Is(err, ErrTooNew) {
+		t.Errorf("future version: err = %v, want ErrTooNew", err)
+	}
+}
+
+// Chat and mail clients mangle links in many ways. As long as the address
+// survives, the invite must parse; ports are recovered where possible.
+func TestMangledLinks(t *testing.T) {
+	addr := testAddr(t)
+	link := Format(addr, []uint16{6969}, []uint16{25565})
+	ports := map[string]string{
+		"trailing ?":    "can you join " + link + "?",
+		"trailing --":   link + "--see you",
+		"ellipsis":      link + "…",
+		"html escaped":  strings.ReplaceAll(link, "&", "&amp;"),
+		"quote + paren": `("` + link + `")`,
+	}
+	for name, in := range ports {
+		got, err := Parse(in)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got.Addr != addr || !got.HasPorts || !slices.Equal(got.TCP, []uint16{6969}) || !slices.Equal(got.UDP, []uint16{25565}) {
+			t.Errorf("%s: got %+v", name, got)
+		}
+	}
+
+	// Unrecoverable options: the address still works, with a warning.
+	for name, in := range map[string]string{
+		"bad version":   prefix + string(addr) + "?v=x",
+		"zero version":  prefix + string(addr) + "?v=0",
+		"port too big":  prefix + string(addr) + "?v=1&tcp=99999",
+		"bad separator": prefix + string(addr) + "?v=1;tcp=6969",
+	} {
+		got, err := Parse(in)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got.Addr != addr || got.HasPorts || got.Warning == "" {
+			t.Errorf("%s: got %+v, want address only with a warning", name, got)
+		}
+	}
+}
+
+func TestBrokenLinkFallsBackToBareAddress(t *testing.T) {
+	addr := testAddr(t)
+	got, err := Parse("potato://join/ (oops) code: " + string(addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Addr != addr || got.Warning == "" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestParsePorts(t *testing.T) {
+	got, err := ParsePorts(" 6969, 25565 ,")
+	if err != nil || !slices.Equal(got, []uint16{6969, 25565}) {
+		t.Fatalf("ParsePorts = %v, %v", got, err)
+	}
+	for _, bad := range []string{"0", "70000", "abc"} {
+		if _, err := ParsePorts(bad); err == nil {
+			t.Errorf("ParsePorts(%q) succeeded", bad)
+		}
+	}
+	if got, err := ParsePorts(""); err != nil || len(got) != 0 {
+		t.Errorf(`ParsePorts("") = %v, %v`, got, err)
 	}
 }

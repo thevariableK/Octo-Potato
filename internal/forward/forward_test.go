@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -176,7 +177,24 @@ func TestEndToEnd(t *testing.T) {
 	tcpPort := uint16(tcpTarget.Addr().(*net.TCPAddr).Port)
 
 	h := &HostTarget{Addr: loopback, TCPPorts: []uint16{tcpPort}, UDPPorts: []uint16{udpPort}, Logf: t.Logf}
-	s := &tailcat.Server{Region: reg, OnTCP: h.OnTCP, OnUDP: h.OnUDP, Logf: func(string, ...any) {}}
+	s := &tailcat.Server{Region: reg, Logf: func(string, ...any) {}}
+	h.Configure(s)
+	// Count hook calls for unshared ports: the packet filter should stop
+	// them before they ever reach a handler.
+	var strays atomic.Int32
+	onTCP, onUDP := s.OnTCP, s.OnUDP
+	s.OnTCP = func(p uint16) func(net.Conn) {
+		if p != tcpPort {
+			strays.Add(1)
+		}
+		return onTCP(p)
+	}
+	s.OnUDP = func(p uint16) func(tailcat.ConnPacketConn) {
+		if p != udpPort {
+			strays.Add(1)
+		}
+		return onUDP(p)
+	}
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -230,5 +248,24 @@ func TestEndToEnd(t *testing.T) {
 	big := strings.Repeat("z", tailcat.MaxUDPPayload-16)
 	if r := roundTrip(t, listenUDP(t), local.LocalAddr(), big); !strings.HasSuffix(r, big) {
 		t.Fatalf("large datagram mangled (%d bytes back)", len(r))
+	}
+
+	// Unshared ports are dropped by the tunnel's packet filter.
+	dctx, dcancel := context.WithTimeout(ctx, 2*time.Second)
+	defer dcancel()
+	if tc, err := c.DialTCPPort(dctx, tcpPort+1); err == nil {
+		tc.Close()
+		t.Error("dial to unshared TCP port succeeded")
+	}
+	if uc, err := c.DialUDPPort(ctx, udpPort+1); err == nil {
+		uc.Write([]byte("probe"))
+		uc.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := uc.Read(make([]byte, 64)); err == nil {
+			t.Error("unshared UDP port answered")
+		}
+		uc.Close()
+	}
+	if n := strays.Load(); n != 0 {
+		t.Errorf("%d probes to unshared ports reached the handlers; packet filter not applied", n)
 	}
 }

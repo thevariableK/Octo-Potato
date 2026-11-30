@@ -1,18 +1,25 @@
 // Package invite encodes and decodes the join links friends send each other.
 //
 // An invite is a tailcat address wrapped in a potato:// URI so it can be
-// registered as a one-click link handler:
+// registered as a one-click link handler. The query carries the format
+// version and the ports the host shares, so friends never have to match
+// custom ports by hand:
 //
-//	potato://join/tcAAEC...
+//	potato://join/tcAAEC...?v=1&tcp=6969&udp=25565
 //
 // Parse is deliberately forgiving: people paste invites out of chat messages,
-// so it accepts the bare tailcat address, the URI, or either one buried in
-// surrounding text.
+// so it accepts the URI, the bare tailcat address, or either one buried in
+// surrounding text. A bare address carries no ports; callers fall back to
+// their defaults.
 package invite
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/tailscale/tailcat"
@@ -21,25 +28,148 @@ import (
 // Scheme is the URI scheme used for invite links.
 const Scheme = "potato"
 
+// Version is the invite format this build writes and the newest it reads.
+const Version = 1
+
 const prefix = Scheme + "://join/"
 
-// tcToken matches a tailcat address: "tc" followed by unpadded base64url.
-var tcToken = regexp.MustCompile(`\btc[A-Za-z0-9_-]{16,}`)
+// Invite is a parsed join link.
+type Invite struct {
+	Addr tailcat.Addr
+	// Version is the invite format version; 0 for a bare tailcat address.
+	Version int
+	// TCP and UDP are the ports the host shares. HasPorts reports whether
+	// the invite specified them at all.
+	TCP, UDP []uint16
+	HasPorts bool
+	// Warning, if set, describes parts of the invite that were ignored.
+	Warning string
+}
 
-// Format returns the invite link for a tailcat address.
-func Format(addr tailcat.Addr) string {
-	return prefix + string(addr)
+var (
+	// tcToken matches a tailcat address: "tc" followed by unpadded base64url.
+	tcToken = regexp.MustCompile(`\btc[A-Za-z0-9_-]{16,}`)
+	// linkToken matches a potato:// link up to whitespace or common
+	// closing punctuation from chat formatting.
+	linkToken = regexp.MustCompile(regexp.QuoteMeta(prefix) + `[^\s<>"'` + "`" + `]*`)
+)
+
+// Format returns the invite link for a tailcat address and its shared ports.
+func Format(addr tailcat.Addr, tcp, udp []uint16) string {
+	q := "v=" + strconv.Itoa(Version)
+	q += "&tcp=" + joinPorts(tcp)
+	q += "&udp=" + joinPorts(udp)
+	return prefix + string(addr) + "?" + q
+}
+
+func joinPorts(p []uint16) string {
+	s := make([]string, len(p))
+	for i, x := range p {
+		s[i] = strconv.Itoa(int(x))
+	}
+	return strings.Join(s, ",")
+}
+
+// ParsePorts parses a comma-separated port list. Empty input is an empty list.
+func ParsePorts(s string) ([]uint16, error) {
+	var out []uint16
+	for _, f := range strings.Split(s, ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		n, err := strconv.ParseUint(f, 10, 16)
+		if err != nil || n == 0 {
+			return nil, fmt.Errorf("invalid port %q", f)
+		}
+		out = append(out, uint16(n))
+	}
+	return out, nil
 }
 
 // ErrNoInvite is returned when the input contains no tailcat address.
 var ErrNoInvite = errors.New("no invite found: expected potato://join/tc... or a tc... address")
 
-// Parse extracts and validates a tailcat address from s.
-func Parse(s string) (tailcat.Addr, error) {
-	s = strings.TrimSpace(s)
-	if i := strings.Index(s, prefix); i >= 0 {
-		s = s[i+len(prefix):]
+// ErrTooNew is returned for invites written by a newer potato.
+var ErrTooNew = errors.New("this invite needs a newer potato; please update")
+
+// Parse extracts and validates an invite from s.
+//
+// Only a valid address is required. Damaged options (ports mangled by chat
+// formatting, say) don't fail the parse: the invite comes back without
+// ports and with Warning set, so the caller can fall back to defaults. The
+// one hard failure besides a bad address is an invite from a newer version,
+// whose meaning this build can't know.
+func Parse(s string) (Invite, error) {
+	if link := linkToken.FindString(s); link != "" {
+		inv, err := parseLink(link)
+		if err == nil || errors.Is(err, ErrTooNew) {
+			return inv, err
+		}
+		// The link is broken; a valid bare address may still be elsewhere
+		// in the message.
+		if addr, ferr := findAddr(s); ferr == nil {
+			return Invite{Addr: addr, Warning: fmt.Sprintf("ignored a broken link (%v)", err)}, nil
+		}
+		return Invite{}, err
 	}
+	addr, err := findAddr(s)
+	if err != nil {
+		return Invite{}, err
+	}
+	return Invite{Addr: addr}, nil
+}
+
+// trimJunk drops trailing characters that can't be part of a port list or
+// version number, such as "?", "--" or "…" stuck to a link in a message.
+func trimJunk(v string) string {
+	return strings.TrimRightFunc(v, func(r rune) bool {
+		return (r < '0' || r > '9') && r != ','
+	})
+}
+
+func parseLink(link string) (Invite, error) {
+	rest := strings.TrimPrefix(link, prefix)
+	addrPart, query, _ := strings.Cut(rest, "?")
+	addr, err := findAddr(addrPart)
+	if err != nil {
+		return Invite{}, err
+	}
+	inv := Invite{Addr: addr}
+	if query == "" {
+		return inv, nil
+	}
+	// HTML and some mail clients escape "&" in links.
+	query = strings.ReplaceAll(query, "&amp;", "&")
+	q, err := url.ParseQuery(query)
+	if err != nil {
+		inv.Warning = fmt.Sprintf("ignored unreadable invite options (%v)", err)
+		return inv, nil
+	}
+	if raw := q.Get("v"); raw != "" {
+		n, err := strconv.Atoi(trimJunk(raw))
+		if err != nil || n < 1 {
+			inv.Warning = fmt.Sprintf("ignored invalid invite version %q", q.Get("v"))
+			return inv, nil
+		}
+		if n > Version {
+			return Invite{}, fmt.Errorf("%w (invite v%d, this build reads up to v%d)", ErrTooNew, n, Version)
+		}
+		inv.Version = n
+	}
+	if q.Has("tcp") || q.Has("udp") {
+		tcp, terr := ParsePorts(trimJunk(q.Get("tcp")))
+		udp, uerr := ParsePorts(trimJunk(q.Get("udp")))
+		if err := cmp.Or(terr, uerr); err != nil {
+			inv.Warning = fmt.Sprintf("ignored the invite's ports (%v)", err)
+			return inv, nil
+		}
+		inv.TCP, inv.UDP, inv.HasPorts = tcp, udp, true
+	}
+	return inv, nil
+}
+
+func findAddr(s string) (tailcat.Addr, error) {
 	toks := tcToken.FindAllString(s, -1)
 	if len(toks) == 0 {
 		return "", ErrNoInvite
