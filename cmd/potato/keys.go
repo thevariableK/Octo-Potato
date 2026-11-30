@@ -22,12 +22,45 @@ type hostKeys struct {
 	Region *tailcfg.DERPRegion  `json:"region,omitempty"`
 }
 
-func defaultKeyFile() string {
+func defaultKeyFile() string { return configFile("host-key.json") }
+
+func defaultClientKeyFile() string { return configFile("client-key.json") }
+
+func configFile(name string) string {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(dir, "potato", "host-key.json")
+	return filepath.Join(dir, "potato", name)
+}
+
+// clientKey is a friend's persistent identity, so a host's approval sticks
+// across sessions.
+type clientKey struct {
+	Node key.NodePrivate `json:"node"`
+}
+
+// loadOrCreateClientKey returns the identity stored at path, creating it if
+// missing. Unlike the host key there is no backup: losing it only means
+// asking the host to approve the new ID.
+func loadOrCreateClientKey(path string) (key.NodePrivate, error) {
+	b, err := os.ReadFile(path)
+	if err == nil {
+		var k clientKey
+		if err := json.Unmarshal(b, &k); err != nil || k.Node.IsZero() {
+			return key.NodePrivate{}, fmt.Errorf("%s is damaged; delete it to get a new ID (the host will need to approve it)", path)
+		}
+		return k.Node, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return key.NodePrivate{}, fmt.Errorf("reading %s: %w", path, err)
+	}
+	k := clientKey{Node: key.NewNode()}
+	b, err = json.MarshalIndent(k, "", "  ")
+	if err != nil {
+		return key.NodePrivate{}, err
+	}
+	return k.Node, writeFileAtomic(path, b)
 }
 
 func backupPath(path string) string { return path + ".bak" }
@@ -38,7 +71,7 @@ func writeFileAtomic(path string, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".host-key-*.tmp")
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".potato-*.tmp")
 	if err != nil {
 		return err
 	}

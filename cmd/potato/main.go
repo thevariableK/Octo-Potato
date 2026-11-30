@@ -24,7 +24,9 @@ import (
 	"time"
 
 	"github.com/tailscale/tailcat"
+	"tailscale.com/types/key"
 
+	"github.com/thevariableK/literate-octo-potato/internal/access"
 	"github.com/thevariableK/literate-octo-potato/internal/forward"
 	"github.com/thevariableK/literate-octo-potato/internal/invite"
 )
@@ -69,8 +71,8 @@ func main() {
 
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
-  potato host [-tcp 6969] [-udp 25565] [-target 127.0.0.1] [-key-file path] [-new]
-  potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] <invite>
+  potato host [-tcp 6969] [-udp 25565] [-target 127.0.0.1] [-key-file path] [-new] [-open] [-friends path]
+  potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path] <invite>
 `)
 }
 
@@ -119,8 +121,13 @@ func runHost(ctx context.Context, args []string) error {
 	targetFlag := fs.String("target", "127.0.0.1", "address the game server listens on")
 	keyFile := fs.String("key-file", defaultKeyFile(), "where to keep the host identity (empty: new invite every run)")
 	fresh := fs.Bool("new", false, "generate a new identity, invalidating old invites")
+	open := fs.Bool("open", false, "let anyone with the invite in, without approving each friend")
+	friendsFlag := fs.String("friends", "", "where to keep approved and blocked friends (default: next to -key-file)")
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
 	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("host: unexpected argument %q", fs.Arg(0))
+	}
 
 	tcpPorts, err := invite.ParsePorts(*tcpFlag)
 	if err != nil {
@@ -144,8 +151,21 @@ func runHost(ctx context.Context, args []string) error {
 		log.Printf("note: forwarding friends to %v, another machine on your network", target)
 	}
 
+	friendsPath := cmp.Or(*friendsFlag, access.DefaultPath(*keyFile))
+	store, err := access.Load(friendsPath, *open, writeFileAtomic)
+	if err != nil {
+		return err
+	}
+	store.OnPending = func(e access.Entry) {
+		if *open {
+			log.Printf("friend %s connected (open mode; `kick %s` to remove them)", e.Label(), access.ID(e.Key))
+			return
+		}
+		log.Printf("friend %s wants to join. Type `allow %s [name]` to let them in, or `deny %s`.", e.Label(), access.ID(e.Key), access.ID(e.Key))
+	}
+
 	h := &forward.HostTarget{Addr: target, TCPPorts: tcpPorts, UDPPorts: udpPorts, Logf: log.Printf}
-	s := &tailcat.Server{Logf: tunnelLogf(*verbose), UDPIdleTimeout: udpIdle}
+	s := &tailcat.Server{Logf: tunnelLogf(*verbose), UDPIdleTimeout: udpIdle, AllowClient: store.Allow}
 	h.Configure(s)
 
 	var keys hostKeys
@@ -176,8 +196,19 @@ func runHost(ctx context.Context, args []string) error {
 	fmt.Printf("\nHosting TCP %s and UDP %s on %s.\nSend this to your friends:\n\n  %s\n\n",
 		joinPorts(tcpPorts), joinPorts(udpPorts), target, invite.Format(s.TailcatAddr(), tcpPorts, udpPorts))
 	if *keyFile != "" {
-		fmt.Printf("(The invite stays valid across restarts; run with -new to revoke it.)\n\n")
+		fmt.Printf("(The invite stays valid across restarts; run with -new to revoke it.)\n")
 	}
+	if *open {
+		fmt.Printf("Open mode: anyone with the invite gets in. Type `kick <id>` to remove someone.\n")
+	} else {
+		fmt.Printf("Each new friend needs your approval; you'll be asked here.\n")
+	}
+	if friendsPath == "" {
+		fmt.Printf("(No friends file: approvals last until potato exits.)\n")
+	}
+	fmt.Printf("Type `help` for commands.\n\n")
+
+	go runConsole(os.Stdin, os.Stdout, store, s)
 
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
@@ -186,12 +217,12 @@ func runHost(ctx context.Context, args []string) error {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
-			logPeers(s)
+			logPeers(s, store)
 		}
 	}
 }
 
-func logPeers(s *tailcat.Server) {
+func logPeers(s *tailcat.Server, store *access.Store) {
 	st := s.Status()
 	if st == nil {
 		return
@@ -204,7 +235,11 @@ func logPeers(s *tailcat.Server) {
 		if p.CurAddr != "" {
 			path = "direct " + p.CurAddr
 		}
-		log.Printf("peer %s: %s, rx %d tx %d", p.PublicKey.ShortString(), path, p.RxBytes, p.TxBytes)
+		who := access.ID(p.PublicKey)
+		if e, err := store.Lookup(who); err == nil {
+			who = e.Label()
+		}
+		log.Printf("friend %s: %s, rx %d tx %d", who, path, p.RxBytes, p.TxBytes)
 	}
 }
 
@@ -223,6 +258,7 @@ func runJoin(ctx context.Context, args []string) error {
 	udpFlag := fs.String("udp", defaultUDP, "comma-separated UDP ports to forward (default: from the invite)")
 	bindFlag := fs.String("bind", "127.0.0.1", "local address to listen on")
 	expose := fs.Bool("expose", false, "allow a non-loopback -bind, sharing the tunnel with your network")
+	keyFile := fs.String("key-file", defaultClientKeyFile(), "where to keep your ID, so hosts' approvals stick (empty: new ID every run)")
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
 	fs.Parse(args)
 	if fs.NArg() == 0 {
@@ -279,12 +315,21 @@ func runJoin(ctx context.Context, args []string) error {
 	}
 
 	c := &tailcat.Client{Server: inv.Addr, Logf: tunnelLogf(*verbose)}
+	if *keyFile != "" {
+		if c.Key, err = loadOrCreateClientKey(*keyFile); err != nil {
+			return err
+		}
+	} else {
+		c.Key = key.NewNode()
+		log.Printf("no key file; the host will have to approve you again next time")
+	}
 	defer c.Close()
 
-	log.Printf("connecting...")
-	pr, err := c.Ping(ctx)
+	id := access.ID(c.Key.Public())
+	log.Printf("connecting... (your ID is %s)", id)
+	pr, err := waitForHost(ctx, c, id)
 	if err != nil {
-		return fmt.Errorf("could not reach host (is `potato host` running?): %w", err)
+		return err
 	}
 	log.Printf("connected via relay (%v round trip); a direct path is negotiated in the background", pr.Latency.Round(time.Millisecond))
 
@@ -342,6 +387,44 @@ func runJoin(ctx context.Context, args []string) error {
 	wg.Wait()
 	return err
 }
+
+// pinger is the part of tailcat.Client waitForHost needs.
+type pinger interface {
+	Ping(ctx context.Context) (tailcat.PingResult, error)
+}
+
+// waitForHost pings until the host lets us in. The host can't tell us
+// "pending approval" (unapproved clients are silently ignored), and an
+// offline host looks the same, so the hint covers both.
+func waitForHost(ctx context.Context, c pinger, id string) (tailcat.PingResult, error) {
+	for attempt := 0; ; attempt++ {
+		t0 := time.Now()
+		pr, err := c.Ping(ctx)
+		if err == nil {
+			return pr, nil
+		}
+		if ctx.Err() != nil {
+			return pr, ctx.Err()
+		}
+		if attempt == 0 {
+			log.Printf("waiting for the host. If they haven't let you in yet, tell them your ID: %s", id)
+			log.Printf("(they type `allow %s`). Still waiting means the host is offline or hasn't approved you.", id)
+		}
+		// A ping that fails fast (no network, relay unreachable) would
+		// otherwise spin; a normal timeout already took ~10s.
+		if wait := pingRetryFloor - time.Since(t0); wait > 0 {
+			log.Printf("can't reach the relay (%v); retrying", err)
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return pr, ctx.Err()
+			}
+		}
+	}
+}
+
+// pingRetryFloor is the minimum time between ping attempts.
+var pingRetryFloor = 3 * time.Second
 
 func tunnelLogf(verbose bool) func(string, ...any) {
 	if verbose {
