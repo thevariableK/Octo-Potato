@@ -103,6 +103,21 @@ func joinPorts(p []uint16) string {
 	return strings.Join(s, ",")
 }
 
+// pickBackend validates host -backend: it must be one of the shared TCP
+// ports. Zero means the first TCP port (or none if no TCP is shared).
+func pickBackend(flagVal uint, tcp []uint16) (uint16, error) {
+	if flagVal == 0 {
+		if len(tcp) > 0 {
+			return tcp[0], nil
+		}
+		return 0, nil
+	}
+	if flagVal > 65535 || !slices.Contains(tcp, uint16(flagVal)) {
+		return 0, fmt.Errorf("-backend %d isn't one of the shared TCP ports (%s)", flagVal, joinPorts(tcp))
+	}
+	return uint16(flagVal), nil
+}
+
 // checkTarget rejects host -target values that can't be a game server.
 func checkTarget(a netip.Addr) error {
 	switch {
@@ -141,6 +156,7 @@ func runHost(ctx context.Context, args []string) error {
 	open := fs.Bool("open", false, "let anyone with the invite in, without approving each friend")
 	friendsFlag := fs.String("friends", "", "where to keep approved and blocked friends (default: next to -key-file)")
 	copyInvite := fs.Bool("copy", true, "copy the invite to the clipboard")
+	backendFlag := fs.Uint("backend", 0, "which shared TCP port is the game backend the launcher connects to (default: the first -tcp port)")
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
@@ -164,6 +180,10 @@ func runHost(ctx context.Context, args []string) error {
 	}
 	if len(tcpPorts) == 0 && len(udpPorts) == 0 {
 		return errors.New("nothing to share: -tcp and -udp are both empty")
+	}
+	backend, err := pickBackend(*backendFlag, tcpPorts)
+	if err != nil {
+		return err
 	}
 	if !target.IsLoopback() {
 		log.Printf("note: forwarding friends to %v, another machine on your network", target)
@@ -222,7 +242,7 @@ func runHost(ctx context.Context, args []string) error {
 		}
 	}
 
-	link := invite.Format(s.TailcatAddr(), tcpPorts, udpPorts)
+	link := invite.Format(s.TailcatAddr(), tcpPorts, udpPorts, backend)
 	fmt.Printf("\nHosting TCP %s and UDP %s on %s.\nSend this to your friends:\n\n  %s\n\n",
 		joinPorts(tcpPorts), joinPorts(udpPorts), target, link)
 	fmt.Printf("Your host ID is %s; a friend opening the link sees it too.\n", hostID(s.TailcatAddr()))
@@ -366,6 +386,16 @@ func runJoin(ctx context.Context, args []string) error {
 		return err
 	}
 
+	// Bind every local port now, before waiting (perhaps minutes) for the
+	// host's approval: a port already taken, e.g. by a local SPT server,
+	// should fail at once. The forwarders take the sockets over later; on
+	// any earlier return they are closed.
+	res, err := reservePorts(bind, tcpPorts, udpPorts)
+	if err != nil {
+		return err
+	}
+	defer res.closeUnused()
+
 	var ck key.NodePrivate
 	if *keyFile != "" {
 		if ck, err = loadOrCreateClientKey(*keyFile); err != nil {
@@ -432,11 +462,9 @@ func runJoin(ctx context.Context, args []string) error {
 	}()
 	errc := make(chan error, len(tcpPorts)+len(udpPorts))
 
-	for _, p := range tcpPorts {
-		ln, err := net.Listen("tcp", netip.AddrPortFrom(bind, p).String())
-		if err != nil {
-			return fmt.Errorf("listen tcp %d (is something else using it, e.g. a local server?): %w", p, err)
-		}
+	tcpLns, udpConns := res.take()
+	for i, p := range tcpPorts {
+		ln := tcpLns[i]
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -445,11 +473,8 @@ func runJoin(ctx context.Context, args []string) error {
 			}, log.Printf)
 		}()
 	}
-	for _, p := range udpPorts {
-		uc, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(bind, p)))
-		if err != nil {
-			return fmt.Errorf("listen udp %d: %w", p, err)
-		}
+	for i, p := range udpPorts {
+		uc := udpConns[i]
 		u := &forward.UDPForwarder{
 			Conn:        uc,
 			Dial:        func(ctx context.Context) (net.Conn, error) { return sess.DialUDPPort(ctx, p) },
@@ -476,7 +501,7 @@ func runJoin(ctx context.Context, args []string) error {
 		if show.IsUnspecified() {
 			show = netip.MustParseAddr("127.0.0.1")
 		}
-		setupLauncher(ctx, *sptFlag, hostID(inv.Addr), netip.AddrPortFrom(show, tcpPorts[0]))
+		setupLauncher(ctx, *sptFlag, hostID(inv.Addr), netip.AddrPortFrom(show, inv.BackendPort(tcpPorts)))
 	}
 	fmt.Println()
 

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -42,8 +43,24 @@ type Invite struct {
 	// the invite specified them at all.
 	TCP, UDP []uint16
 	HasPorts bool
+	// Backend is the TCP port of the game's backend (what the launcher
+	// connects to), when the host shares more than one TCP port; 0 means
+	// the first TCP port. It is always one of TCP.
+	Backend uint16
 	// Warning, if set, describes parts of the invite that were ignored.
 	Warning string
+}
+
+// BackendPort returns the TCP port the launcher should use among tcp:
+// the invite's Backend if it is in tcp, else tcp's first port (0 if none).
+func (inv Invite) BackendPort(tcp []uint16) uint16 {
+	if inv.Backend != 0 && slices.Contains(tcp, inv.Backend) {
+		return inv.Backend
+	}
+	if len(tcp) > 0 {
+		return tcp[0]
+	}
+	return 0
 }
 
 var (
@@ -54,11 +71,17 @@ var (
 	linkToken = regexp.MustCompile(regexp.QuoteMeta(prefix) + `[^\s<>"'` + "`" + `]*`)
 )
 
-// Format returns the invite link for a tailcat address and its shared ports.
-func Format(addr tailcat.Addr, tcp, udp []uint16) string {
+// Format returns the invite link for a tailcat address and its shared
+// ports. backend names the game backend's TCP port; it is written only
+// when it isn't simply the first TCP port (older potatos ignore it and use
+// the first port).
+func Format(addr tailcat.Addr, tcp, udp []uint16, backend uint16) string {
 	q := "v=" + strconv.Itoa(Version)
 	q += "&tcp=" + joinPorts(tcp)
 	q += "&udp=" + joinPorts(udp)
+	if backend != 0 && len(tcp) > 0 && backend != tcp[0] {
+		q += "&backend=" + strconv.Itoa(int(backend))
+	}
 	return prefix + string(addr) + "?" + q
 }
 
@@ -70,7 +93,9 @@ func joinPorts(p []uint16) string {
 	return strings.Join(s, ",")
 }
 
-// ParsePorts parses a comma-separated port list. Empty input is an empty list.
+// ParsePorts parses a comma-separated port list. Empty input is an empty
+// list. A repeated port is kept once, at its first position (order matters:
+// the first TCP port is the launcher's default backend).
 func ParsePorts(s string) ([]uint16, error) {
 	var out []uint16
 	for _, f := range strings.Split(s, ",") {
@@ -82,7 +107,9 @@ func ParsePorts(s string) ([]uint16, error) {
 		if err != nil || n == 0 {
 			return nil, fmt.Errorf("invalid port %q", f)
 		}
-		out = append(out, uint16(n))
+		if !slices.Contains(out, uint16(n)) {
+			out = append(out, uint16(n))
+		}
 	}
 	return out, nil
 }
@@ -165,6 +192,15 @@ func parseLink(link string) (Invite, error) {
 			return inv, nil
 		}
 		inv.TCP, inv.UDP, inv.HasPorts = tcp, udp, true
+		if raw := q.Get("backend"); raw != "" {
+			n, err := strconv.ParseUint(trimJunk(raw), 10, 16)
+			if err != nil || !slices.Contains(tcp, uint16(n)) {
+				// Not fatal: the first TCP port is the fallback.
+				inv.Warning = fmt.Sprintf("ignored backend port %q: not one of the shared TCP ports", raw)
+			} else {
+				inv.Backend = uint16(n)
+			}
+		}
 	}
 	return inv, nil
 }

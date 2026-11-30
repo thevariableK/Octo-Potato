@@ -23,7 +23,7 @@ func testAddr(t *testing.T) tailcat.Addr {
 
 func TestRoundTrip(t *testing.T) {
 	addr := testAddr(t)
-	link := Format(addr, []uint16{6969}, []uint16{25565, 25566})
+	link := Format(addr, []uint16{6969}, []uint16{25565, 25566}, 0)
 	cases := map[string]string{
 		"link":       link,
 		"whitespace": "  " + link + "\r\n",
@@ -67,7 +67,7 @@ func TestBareAddress(t *testing.T) {
 }
 
 func TestNoUDP(t *testing.T) {
-	got, err := Parse(Format(testAddr(t), []uint16{6969}, nil))
+	got, err := Parse(Format(testAddr(t), []uint16{6969}, nil, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestParseRejects(t *testing.T) {
 // survives, the invite must parse; ports are recovered where possible.
 func TestMangledLinks(t *testing.T) {
 	addr := testAddr(t)
-	link := Format(addr, []uint16{6969}, []uint16{25565})
+	link := Format(addr, []uint16{6969}, []uint16{25565}, 0)
 	ports := map[string]string{
 		"trailing ?":    "can you join " + link + "?",
 		"trailing --":   link + "--see you",
@@ -154,5 +154,47 @@ func TestParsePorts(t *testing.T) {
 	}
 	if got, err := ParsePorts(""); err != nil || len(got) != 0 {
 		t.Errorf(`ParsePorts("") = %v, %v`, got, err)
+	}
+}
+
+func TestParsePortsDedupesKeepingOrder(t *testing.T) {
+	got, err := ParsePorts("7000,6969,7000,6969,25565")
+	if err != nil || !slices.Equal(got, []uint16{7000, 6969, 25565}) {
+		t.Fatalf("ParsePorts = %v, %v", got, err)
+	}
+	// Repeats inside an invite are collapsed the same way.
+	inv, err := Parse(prefix + string(testAddr(t)) + "?v=1&tcp=6969,6969&udp=6969,6969")
+	if err != nil || !slices.Equal(inv.TCP, []uint16{6969}) || !slices.Equal(inv.UDP, []uint16{6969}) {
+		t.Fatalf("invite ports = %v / %v, %v (TCP and UDP may share a number)", inv.TCP, inv.UDP, err)
+	}
+}
+
+func TestBackendPort(t *testing.T) {
+	addr := testAddr(t)
+	// Backend second in the list: written and read back.
+	link := Format(addr, []uint16{8080, 6969}, []uint16{25565}, 6969)
+	if !strings.Contains(link, "backend=6969") {
+		t.Fatalf("backend not in %q", link)
+	}
+	inv, err := Parse(link + ".")
+	if err != nil || inv.Backend != 6969 || inv.BackendPort(inv.TCP) != 6969 {
+		t.Fatalf("parsed %+v, %v", inv, err)
+	}
+	// If the friend overrides -tcp without the backend, fall back to the first.
+	if p := inv.BackendPort([]uint16{9000}); p != 9000 {
+		t.Fatalf("BackendPort fallback = %d", p)
+	}
+	// Backend first: nothing extra in the invite; older invites behave the same.
+	if l := Format(addr, []uint16{6969, 8080}, nil, 6969); strings.Contains(l, "backend") {
+		t.Fatalf("redundant backend in %q", l)
+	}
+	old, _ := Parse(Format(addr, []uint16{8080, 6969}, nil, 0))
+	if old.BackendPort(old.TCP) != 8080 {
+		t.Fatal("invite without backend should use the first TCP port")
+	}
+	// A backend that isn't shared is ignored with a warning, not fatal.
+	bad, err := Parse(prefix + string(addr) + "?v=1&tcp=8080&udp=&backend=6969")
+	if err != nil || bad.Backend != 0 || bad.Warning == "" || bad.BackendPort(bad.TCP) != 8080 {
+		t.Fatalf("bad backend: %+v, %v", bad, err)
 	}
 }

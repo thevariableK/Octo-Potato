@@ -25,7 +25,7 @@ func testInvite(t *testing.T) (string, key.NodePublic) {
 		RegionID:     tailcfg.DERPRegionID(1),
 		PresharedKey: tailcat.NewPresharedKey(),
 	}
-	return invite.Format(ci.Addr(), []uint16{6969}, []uint16{25565}), k
+	return invite.Format(ci.Addr(), []uint16{6969}, []uint16{25565}, 0), k
 }
 
 // stubJoin replaces runJoin and records its arguments. Like a real join,
