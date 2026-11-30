@@ -76,7 +76,12 @@ at your local forwarder, so you just pick it in the launcher. Some details:
 
 - The launcher has to be **closed** while potato does this. It rewrites its
   settings file from memory, so a change made while it runs would be lost.
-  If it's open, potato tells you and you can add the server by hand.
+  On Windows, if it's open, potato waits and adds the server as soon as you
+  close it. On Linux (Proton/Wine) potato can't see the launcher, so it only
+  edits with an explicit `-spt <folder>`; close the launcher first.
+- Each host gets its own entry; older potato entries pointing at the same
+  local address are replaced, since they would now reach the new host. If
+  you rename potato's entry in the launcher, potato keeps your name.
 - Your other settings and servers are kept. Before its first change, potato
   saves your original file as `LauncherSettings.json.potato-backup`.
 - `potato launcher remove` takes potato's servers back out
@@ -84,7 +89,7 @@ at your local forwarder, so you just pick it in the launcher. Some details:
 
 The friend's ID is printed when they connect; it is kept in `client-key.json`
 in their config folder, so a host's approval sticks across sessions. Then pick
-the server in the launcher (see launcher setup below), or add `127.0.0.1:6969`
+the server in the launcher (see launcher setup above), or add `127.0.0.1:6969`
 by hand. Set Fika-Headless's
 Force IP to `127.0.0.1` so every client reaches raids through its own forwarder.
 

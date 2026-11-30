@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/thevariableK/literate-octo-potato/internal/launcher"
 )
@@ -55,60 +57,98 @@ func launcherEntry(hostID string, backend netip.AddrPort) launcher.Server {
 	}
 }
 
+// launcherPoll is how often a join waiting for the launcher to close
+// checks again.
+var launcherPoll = 2 * time.Second
+
 // setupLauncher adds the host to the SPT launcher's server list. It never
-// fails the join: on any problem it says how to add the server by hand.
-// It reports whether the entry is in place.
-func setupLauncher(spec, hostID string, backend netip.AddrPort) bool {
-	manual := fmt.Sprintf("In the launcher, add a server at %s and play.", backend)
+// fails the join: on any problem it says how to add the server by hand. If
+// the launcher is open, it waits in the background (until ctx ends) for it
+// to close and then adds the server, so the friend doesn't have to restart
+// anything. It reports whether the entry was added now; wait, if non-nil,
+// is closed when a background wait finishes.
+func setupLauncher(ctx context.Context, spec, hostID string, backend netip.AddrPort) (added bool, wait <-chan struct{}) {
+	manual := fmt.Sprintf("add a server at %s in the launcher and play.", backend)
 	path, err := findLauncher(spec)
 	if err != nil {
 		log.Printf("launcher setup skipped: %v", err)
-		fmt.Println(manual)
-		return false
+		fmt.Println("To play, " + manual)
+		return false, nil
 	}
 	if path == "" {
 		if spec != "off" {
-			fmt.Println(manual + " (Put potato.exe in your SPT folder, or pass -spt <folder>, and potato adds it for you.)")
+			fmt.Println("To play, " + manual + " (Put potato.exe in your SPT folder, or pass -spt <folder>, and potato adds it for you.)")
 		} else {
-			fmt.Println(manual)
+			fmt.Println("To play, " + manual)
 		}
-		return false
-	}
-	running, err := launcher.Running()
-	if err != nil {
-		log.Printf("couldn't check whether the SPT launcher is running: %v", err)
-	}
-	if running {
-		fmt.Printf("The SPT launcher is open, so potato can't add the server (it would overwrite the change).\n"+
-			"Close the launcher and run this link again, or %s\n", lowerFirst(manual))
-		return false
+		return false, nil
 	}
 	entry := launcherEntry(hostID, backend)
+	if !launcher.CanDetectRunning {
+		// Off Windows the launcher runs under Proton/Wine and can't be seen.
+		// Only edit when explicitly asked, and say what's at stake.
+		if spec == "auto" || spec == "" {
+			fmt.Println("To play, " + manual + " (Pass -spt <folder> to let potato add it; close the launcher first.)")
+			return false, nil
+		}
+		fmt.Println("potato can't tell whether the SPT launcher is open on this system; it must be closed, or it will undo this change.")
+		return applyLauncher(path, entry, manual), nil
+	}
+	running, err := launcherRunning()
+	if err != nil {
+		log.Printf("couldn't check whether the SPT launcher is running (%v); not touching its settings", err)
+		fmt.Println("To play, " + manual)
+		return false, nil
+	}
+	if !running {
+		return applyLauncher(path, entry, manual), nil
+	}
+	fmt.Printf("The SPT launcher is open, so potato can't add the server yet (the launcher would overwrite the change).\n"+
+		"Close the launcher and potato adds it automatically, then open the launcher again. Or %s\n", manual)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(launcherPoll)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			if running, err := launcherRunning(); err != nil || running {
+				continue
+			}
+			applyLauncher(path, entry, manual)
+			return
+		}
+	}()
+	return false, done
+}
+
+// applyLauncher writes entry and reports the result.
+func applyLauncher(path string, entry launcher.Server, manual string) bool {
 	ch, err := launcher.Add(path, entry, false)
 	if err != nil {
 		log.Printf("launcher setup failed: %v", err)
-		fmt.Println(manual)
+		fmt.Println("To play, " + manual)
 		return false
 	}
 	if ch.Backup != "" {
 		log.Printf("saved your original launcher settings to %s", ch.Backup)
 	}
+	if len(ch.Removed) > 0 {
+		log.Printf("removed %d older potato server(s) that pointed at the same address", len(ch.Removed))
+	}
 	switch {
 	case len(ch.Added) > 0:
 		fmt.Printf("Added %q (%s) to the SPT launcher. Open the launcher, pick it, and play.\n", entry.Name, entry.IpAddress)
 	case len(ch.Updated) > 0:
-		fmt.Printf("Updated %q in the SPT launcher to %s. Open the launcher, pick it, and play.\n", entry.Name, entry.IpAddress)
+		fmt.Printf("Updated %q in the SPT launcher to %s. Open the launcher, pick it, and play.\n", ch.Updated[0].Name, entry.IpAddress)
 	default:
-		fmt.Printf("%q is already in the SPT launcher. Open the launcher, pick it, and play.\n", entry.Name)
+		fmt.Printf("This host is already in the SPT launcher (%s). Open the launcher, pick it, and play.\n", entry.IpAddress)
 	}
 	return true
-}
-
-func lowerFirst(s string) string {
-	if s == "" {
-		return s
-	}
-	return string(s[0]|0x20) + s[1:]
 }
 
 // runLauncherCmd implements `potato launcher remove`: take potato's
@@ -118,11 +158,18 @@ func runLauncherCmd(args []string) error {
 	spec := fs.String("spt", "auto", "SPT folder (or SPT_Runtime, or LauncherSettings.json); auto looks next to potato.exe")
 	dry := fs.Bool("dry-run", false, "show what would change without writing")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: potato launcher [-spt folder] [-dry-run] remove")
+		fmt.Fprintln(os.Stderr, "usage: potato launcher remove [-spt folder] [-dry-run]")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
-	if fs.NArg() != 1 || fs.Arg(0) != "remove" {
+	// Accept flags after the subcommand too (`launcher remove -dry-run`).
+	if fs.NArg() > 0 && fs.Arg(0) == "remove" {
+		fs.Parse(fs.Args()[1:])
+		if fs.NArg() != 0 {
+			fs.Usage()
+			return fmt.Errorf("launcher remove: unexpected argument %q", fs.Arg(0))
+		}
+	} else {
 		fs.Usage()
 		return errors.New("launcher: expected `remove`")
 	}
@@ -133,20 +180,26 @@ func runLauncherCmd(args []string) error {
 	if path == "" {
 		return errors.New("SPT launcher settings not found; pass -spt <your SPT folder>")
 	}
-	if running, _ := launcher.Running(); running && !*dry {
-		return errors.New("close the SPT launcher first; it would overwrite the change")
+	if !*dry {
+		if !launcher.CanDetectRunning {
+			fmt.Println("potato can't tell whether the SPT launcher is open on this system; make sure it's closed.")
+		} else if running, err := launcherRunning(); err != nil {
+			return fmt.Errorf("couldn't check whether the SPT launcher is running (%v); close it and try again", err)
+		} else if running {
+			return errors.New("close the SPT launcher first; it would overwrite the change")
+		}
 	}
 	ch, err := launcher.Remove(path, *dry)
 	if err != nil {
 		return err
 	}
-	verb := "Removed"
-	if *dry {
-		verb = "Would remove"
-	}
 	if !ch.Changed() {
 		fmt.Printf("No potato servers in %s.\n", path)
 		return nil
+	}
+	verb := "Removed"
+	if *dry {
+		verb = "Would remove"
 	}
 	fmt.Printf("%s %d potato server(s) from %s.\n", verb, len(ch.Removed), path)
 	if _, err := os.Stat(launcher.BackupPath(path)); err == nil {
@@ -154,3 +207,6 @@ func runLauncherCmd(args []string) error {
 	}
 	return nil
 }
+
+// launcherRunning is launcher.Running, replaceable in tests.
+var launcherRunning = launcher.Running

@@ -87,7 +87,7 @@ func usage() {
   potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path] [-spt folder|off] <invite>
   potato install       make potato:// links open potato (Windows, no admin needed)
   potato uninstall     undo install
-  potato launcher [-spt folder] [-dry-run] remove
+  potato launcher remove [-spt folder] [-dry-run]
                        take potato's servers out of the SPT launcher
 `)
 }
@@ -440,7 +440,7 @@ func runJoin(ctx context.Context, args []string) error {
 		if show.IsUnspecified() {
 			show = netip.MustParseAddr("127.0.0.1")
 		}
-		setupLauncher(*sptFlag, hostID(inv.Addr), netip.AddrPortFrom(show, tcpPorts[0]))
+		setupLauncher(ctx, *sptFlag, hostID(inv.Addr), netip.AddrPortFrom(show, tcpPorts[0]))
 	}
 	fmt.Println()
 

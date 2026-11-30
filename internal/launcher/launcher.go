@@ -25,12 +25,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // IDPrefix marks server entries potato owns.
 const IDPrefix = "potato-"
 
-// ProcessName is the SPT launcher's executable.
+// ProcessName is the SPT/Tushonka launcher's executable. Tushonka kept the
+// name: SPTushonka.Launcher.csproj sets AssemblyName to SPT.Launcher.
 const ProcessName = "SPT.Launcher.exe"
 
 // relPaths are where the settings file sits relative to the folders a user
@@ -144,36 +146,59 @@ func (c Change) Changed() bool {
 	return len(c.Added)+len(c.Updated)+len(c.Removed) > 0
 }
 
-// Add makes sure srv is in the launcher's server list: added if missing,
-// updated in place if an entry with the same ServerId exists. srv.ServerId
-// must start with IDPrefix. With dryRun, nothing is written.
+// Add makes sure srv is in the launcher's server list. An existing entry
+// with the same ServerId keeps its name (the user may have renamed it) and
+// any other fields; only its address is updated. Other potato entries
+// pointing at the same local address are removed: they belong to hosts
+// this forwarder no longer reaches, so picking one would silently connect
+// to srv's host under the wrong name. srv.ServerId must start with
+// IDPrefix. With dryRun, nothing is written.
 func Add(path string, srv Server, dryRun bool) (Change, error) {
 	if !strings.HasPrefix(srv.ServerId, IDPrefix) {
 		return Change{}, fmt.Errorf("launcher.Add: ServerId %q must start with %q", srv.ServerId, IDPrefix)
 	}
+	path, unlock, err := lockSettings(path, dryRun)
+	if err != nil {
+		return Change{}, err
+	}
+	defer unlock()
 	s, raw, err := load(path)
 	if err != nil {
 		return Change{}, err
 	}
 	ch := Change{Path: path}
-	entry, err := json.Marshal(srv)
-	if err != nil {
-		return ch, err
-	}
 	found := false
-	for i, r := range s.servers {
-		if serverID(r) != srv.ServerId {
-			continue
-		}
-		found = true
+	kept := s.servers[:0:0]
+	for _, r := range s.servers {
 		var cur Server
 		json.Unmarshal(r, &cur)
-		if cur != srv {
-			s.servers[i] = entry
-			ch.Updated = append(ch.Updated, srv)
+		switch {
+		case cur.ServerId == srv.ServerId:
+			found = true
+			if cur.IpAddress != srv.IpAddress {
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(r, &fields); err != nil {
+					return ch, err
+				}
+				fields["IpAddress"], _ = json.Marshal(srv.IpAddress)
+				if r, err = json.Marshal(fields); err != nil {
+					return ch, err
+				}
+				cur.IpAddress = srv.IpAddress
+				ch.Updated = append(ch.Updated, cur)
+			}
+		case strings.HasPrefix(cur.ServerId, IDPrefix) && cur.IpAddress == srv.IpAddress:
+			ch.Removed = append(ch.Removed, cur.ServerId)
+			continue
 		}
+		kept = append(kept, r)
 	}
+	s.servers = kept
 	if !found {
+		entry, err := json.Marshal(srv)
+		if err != nil {
+			return ch, err
+		}
 		s.servers = append(s.servers, entry)
 		ch.Added = append(ch.Added, srv)
 	}
@@ -182,6 +207,11 @@ func Add(path string, srv Server, dryRun bool) (Change, error) {
 
 // Remove deletes every entry potato added. With dryRun, nothing is written.
 func Remove(path string, dryRun bool) (Change, error) {
+	path, unlock, err := lockSettings(path, dryRun)
+	if err != nil {
+		return Change{}, err
+	}
+	defer unlock()
 	s, raw, err := load(path)
 	if err != nil {
 		return Change{}, err
@@ -223,12 +253,16 @@ func (s *settings) write(path string, orig []byte, ch *Change, dryRun bool) erro
 	return writeAtomic(path, out)
 }
 
+// writeAtomic replaces path with b, keeping the existing file's mode.
 func writeAtomic(path string, b []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".potato-*.tmp")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
+	if st, err := os.Stat(path); err == nil {
+		tmp.Chmod(st.Mode().Perm())
+	}
 	if _, err := tmp.Write(b); err != nil {
 		tmp.Close()
 		return err
@@ -242,3 +276,41 @@ func writeAtomic(path string, b []byte) error {
 	}
 	return os.Rename(tmp.Name(), path)
 }
+
+// lockSettings resolves symlinks (so the real file is updated, not replaced
+// by a copy) and takes a lock file next to it, so two potato processes
+// editing at once can't lose each other's entries. Stale locks from a
+// crashed process are broken after lockStale.
+func lockSettings(path string, dryRun bool) (string, func(), error) {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	if dryRun {
+		return path, func() {}, nil
+	}
+	lock := path + ".potato-lock"
+	deadline := time.Now().Add(lockWait)
+	for {
+		f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			f.Close()
+			return path, func() { os.Remove(lock) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return path, nil, fmt.Errorf("locking %s: %w", path, err)
+		}
+		if st, serr := os.Stat(lock); serr == nil && time.Since(st.ModTime()) > lockStale {
+			os.Remove(lock)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return path, nil, fmt.Errorf("another potato is editing %s; try again", path)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+const (
+	lockWait  = 5 * time.Second
+	lockStale = 30 * time.Second
+)

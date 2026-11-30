@@ -7,6 +7,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// CanDetectRunning is whether Running can see the launcher here.
+const CanDetectRunning = true
+
 // Running reports whether the SPT launcher is running for any user on this
 // machine. While it runs, edits to its settings would be overwritten.
 func Running() (bool, error) {

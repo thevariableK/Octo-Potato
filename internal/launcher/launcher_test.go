@@ -161,7 +161,7 @@ func TestRemoveOnlyOurs(t *testing.T) {
 	p := writeFixture(t, fixture)
 	Add(p, ours, false)
 	other := ours
-	other.ServerId, other.Name = "potato-ffff000000", "potato: ffff000000"
+	other.ServerId, other.Name, other.IpAddress = "potato-ffff000000", "potato: ffff000000", "127.0.0.2:6969"
 	Add(p, other, false)
 
 	ch, err := Remove(p, false)
