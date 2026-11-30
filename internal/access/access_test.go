@@ -1,0 +1,263 @@
+package access
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"tailscale.com/types/key"
+)
+
+func save(path string, b []byte) error { return os.WriteFile(path, b, 0o600) }
+
+func TestApproveFlow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "friends.json")
+	s, err := Load(path, false, save)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pending atomic.Int32
+	s.OnPending = func(Entry) { pending.Add(1) }
+
+	k := key.NewNode().Public()
+	for range 3 { // clients retry about once a second
+		if s.Allow(k) {
+			t.Fatal("unknown client admitted")
+		}
+	}
+	if n := pending.Load(); n != 1 {
+		t.Fatalf("OnPending called %d times, want once", n)
+	}
+
+	if _, err := s.Approve(ID(k)[:4], "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Allow(k) {
+		t.Fatal("approved client rejected")
+	}
+
+	// Approvals persist; pending entries don't.
+	other := key.NewNode().Public()
+	s.Allow(other)
+	s2, err := Load(path, false, save)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s2.Allow(k) {
+		t.Fatal("approval lost on reload")
+	}
+	if e, err := s2.Lookup("ALICE"); err != nil || e.Key != k {
+		t.Fatalf("lookup by name: %v %v", e, err)
+	}
+	if _, err := s2.Lookup(ID(other)); err == nil {
+		t.Fatal("pending client was persisted")
+	}
+
+	// Block (kick) sticks too.
+	if _, err := s2.Block("alice"); err != nil {
+		t.Fatal(err)
+	}
+	if s2.Allow(k) {
+		t.Fatal("blocked client admitted")
+	}
+	s3, _ := Load(path, true, save) // even in open mode
+	if s3.Allow(k) {
+		t.Fatal("blocked client admitted after reload in open mode")
+	}
+}
+
+func TestOpenMode(t *testing.T) {
+	s, _ := Load("", true, nil)
+	var seen atomic.Int32
+	s.OnPending = func(Entry) { seen.Add(1) }
+	k := key.NewNode().Public()
+	if !s.Allow(k) || !s.Allow(k) {
+		t.Fatal("open mode rejected a newcomer")
+	}
+	if seen.Load() != 1 {
+		t.Fatalf("newcomer reported %d times, want once", seen.Load())
+	}
+	if _, err := s.Block(ID(k)); err != nil {
+		t.Fatal(err)
+	}
+	if s.Allow(k) {
+		t.Fatal("kicked client readmitted in open mode")
+	}
+}
+
+func TestLookupAmbiguous(t *testing.T) {
+	s, _ := Load("", false, nil)
+	for range 40 {
+		s.Allow(key.NewNode().Public())
+	}
+	// Single hex digits must collide among 40 keys.
+	var ambiguous bool
+	for _, p := range "0123456789abcdef" {
+		if _, err := s.Lookup(string(p)); err != nil && strings.Contains(err.Error(), "matches") {
+			ambiguous = true
+		}
+	}
+	if !ambiguous {
+		t.Fatal("expected an ambiguous prefix error")
+	}
+	if _, err := s.Lookup("zz"); err == nil {
+		t.Fatal("lookup of unknown ID succeeded")
+	}
+	if _, err := s.Lookup(" "); err == nil {
+		t.Fatal("empty lookup succeeded")
+	}
+}
+
+func TestSaveFailureRollsBack(t *testing.T) {
+	s, _ := Load(filepath.Join(t.TempDir(), "f.json"), false, func(string, []byte) error { return os.ErrPermission })
+	k := key.NewNode().Public()
+	s.Allow(k)
+	if _, err := s.Approve(ID(k), ""); err == nil {
+		t.Fatal("approve reported success despite save failure")
+	}
+	if s.Allow(k) {
+		t.Fatal("unsaved approval took effect")
+	}
+}
+
+func TestLoadRejectsMissingSave(t *testing.T) {
+	if _, err := Load(filepath.Join(t.TempDir(), "f.json"), false, nil); err == nil {
+		t.Fatal("Load with a path but no save func succeeded")
+	}
+}
+
+func TestNameRules(t *testing.T) {
+	s, _ := Load("", false, nil)
+	a, b := key.NewNode().Public(), key.NewNode().Public()
+	s.Allow(a)
+	s.Allow(b)
+	if _, err := s.Approve(ID(a), "Bob"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Approve(ID(b), "bob"); err == nil {
+		t.Fatal("duplicate name (different case) accepted")
+	}
+	if _, err := s.Approve(ID(b), "be8"); err == nil {
+		t.Fatal("hex-looking name accepted; it would shadow ID prefixes")
+	}
+	if _, err := s.Approve(ID(a), "Bob"); err != nil {
+		t.Fatalf("re-approving with its own name: %v", err)
+	}
+	if e, err := s.Lookup("BOB"); err != nil || e.Key != a {
+		t.Fatalf("name lookup: %v %v", e, err)
+	}
+}
+
+func TestBlockSurvivesSaveFailure(t *testing.T) {
+	var fail atomic.Bool
+	s, _ := Load(filepath.Join(t.TempDir(), "f.json"), false, func(p string, b []byte) error {
+		if fail.Load() {
+			return os.ErrPermission
+		}
+		return os.WriteFile(p, b, 0o600)
+	})
+	k := key.NewNode().Public()
+	s.Allow(k)
+	if _, err := s.Approve(ID(k), ""); err != nil {
+		t.Fatal(err)
+	}
+	fail.Store(true)
+	e, err := s.Block(ID(k))
+	if !errors.Is(err, ErrNotSaved) {
+		t.Fatalf("Block err = %v, want ErrNotSaved", err)
+	}
+	if e.Key != k {
+		t.Fatal("Block didn't return the entry on save failure")
+	}
+	if s.Allow(k) {
+		t.Fatal("block was rolled back after a save failure; kick failed open")
+	}
+}
+
+func TestOpenModeListAndSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f.json")
+	s, _ := Load(path, true, save)
+	visitor, friend := key.NewNode().Public(), key.NewNode().Public()
+	s.Allow(visitor)
+	s.Allow(friend)
+	if _, err := s.Approve(ID(friend), "pal"); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range s.List() {
+		if e.Status != Allowed {
+			t.Errorf("%s listed as %v in open mode, want allowed", e.Label(), e.Status)
+		}
+		if (e.Key == visitor) != e.Transient {
+			t.Errorf("%s transient = %v", e.Label(), e.Transient)
+		}
+	}
+	// Only the explicit approval is saved.
+	s2, _ := Load(path, false, save)
+	if !s2.Allow(friend) || s2.Allow(visitor) {
+		t.Fatal("open-mode visitor was persisted, or approval lost")
+	}
+}
+
+func TestPendingFloodBounded(t *testing.T) {
+	s, _ := Load("", false, nil)
+	clock := time.Unix(1000, 0)
+	s.now = func() time.Time { return clock }
+	var announced atomic.Int32
+	s.OnPending = func(Entry) { announced.Add(1) }
+	friend := key.NewNode().Public()
+	s.Allow(friend)
+	s.Approve(ID(friend), "pal")
+
+	for range 500 {
+		clock = clock.Add(time.Millisecond)
+		s.Allow(key.NewNode().Public())
+	}
+	if n := len(s.List()); n > MaxPending+1 {
+		t.Fatalf("%d entries after a flood, want at most %d", n, MaxPending+1)
+	}
+	if _, err := s.Lookup("pal"); err != nil {
+		t.Fatal("flood evicted an approved friend")
+	}
+	if n := announced.Load(); n > notifyBurst+1 {
+		t.Fatalf("%d announcements during a flood, want at most %d", n, notifyBurst+1)
+	}
+	if s.Suppressed() == 0 {
+		t.Fatal("suppressed announcements not counted")
+	}
+	if s.Suppressed() != 0 {
+		t.Fatal("Suppressed didn't reset")
+	}
+	// After the window passes, announcements resume.
+	clock = clock.Add(2 * notifyWindow)
+	before := announced.Load()
+	s.Allow(key.NewNode().Public())
+	if announced.Load() != before+1 {
+		t.Fatal("announcements didn't resume after the window")
+	}
+}
+
+func TestDefaultPath(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                                    "",
+		filepath.Join("cfg", "host-key.json"): filepath.Join("cfg", "friends.json"),
+		filepath.Join("cfg", "a.json"):        filepath.Join("cfg", "a.friends.json"),
+		filepath.Join("cfg", "b"):             filepath.Join("cfg", "b.friends.json"),
+	} {
+		if got := DefaultPath(in); got != want {
+			t.Errorf("DefaultPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDamagedFileHint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "friends.json")
+	os.WriteFile(path, []byte("{oops"), 0o600)
+	_, err := Load(path, false, save)
+	if err == nil || !strings.Contains(err.Error(), "delete it") {
+		t.Fatalf("err = %v, want a recovery hint", err)
+	}
+}

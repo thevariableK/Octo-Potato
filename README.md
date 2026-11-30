@@ -26,13 +26,32 @@ The invite also carries the shared ports
 (`potato://join/tc...?v=1&tcp=6969&udp=25565`), so friends don't have to
 match custom ports.
 
+**Approving friends.** Anyone can be sent the invite, but each new friend
+waits until you let them in. The host console shows:
+
+```
+friend be83679794 wants to join. Type `allow be83679794 [name]` to let them in, or `deny be83679794`.
+```
+
+Console commands: `list`, `allow <id> [name]`, `deny <id>`, `kick <id>` (cuts
+them off and blocks them; `allow` undoes it), `help`. IDs can be shortened to
+any unique prefix, or replaced by the friend's name (names must be unique and
+can't look like an ID). Approvals are kept in `friends.json` next to the host
+key (`<name>.friends.json` for a custom `-key-file`), so friends only need
+approving once. The console reads from the terminal, so run `potato host` in
+one; without it, only `-open` lets new friends in. Run
+`potato host -open` to skip approval and let in anyone with the invite (you can
+still `kick`).
+
 **Friend:**
 
 ```sh
 potato join "potato://join/tc..."
 ```
 
-Then add the server `127.0.0.1:6969` in the launcher. Set Fika-Headless's
+The friend's ID is printed when they connect; it is kept in `client-key.json`
+in their config folder, so a host's approval sticks across sessions. Then add
+the server `127.0.0.1:6969` in the launcher. Set Fika-Headless's
 Force IP to `127.0.0.1` so every client reaches raids through its own forwarder.
 
 Flags:
