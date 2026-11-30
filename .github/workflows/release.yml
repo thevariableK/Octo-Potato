@@ -14,9 +14,18 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history, to check the tag is on main
+      - name: tag must be on main
+        shell: pwsh
+        run: |
+          git fetch origin main
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { throw "$env:GITHUB_REF_NAME is not on main; tag only merged, field-tested commits" }
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - run: go vet ./...
       - name: test
         env:
           CGO_ENABLED: "1"
@@ -24,7 +33,7 @@ jobs:
       - name: build potato.exe
         env:
           CGO_ENABLED: "0"
-        run: go build -trimpath -ldflags "-s -w" -o dist/potato.exe ./cmd/potato
+        run: go build -trimpath -ldflags "-s -w -X main.version=${{ github.ref_name }}" -o dist/potato.exe ./cmd/potato
       - name: checksum
         shell: pwsh
         # LF line ending, so `sha256sum -c` works on Linux and macOS too.

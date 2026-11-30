@@ -19,9 +19,14 @@ You need two PCs on **different networks**, for example one at home and one at a
 
 **Friend PC:**
 
-1. Put `potato.exe` in the SPT folder and run `potato install` once.
-2. Close the SPT launcher, click the invite, and answer `y`.
+1. Put `potato.exe` in the SPT folder.
+2. Close the SPT launcher. For the test, join from a terminal rather than by clicking the link, so potato logs a UDP summary every minute (step 5 relies on it):
+   ```powershell
+   .\potato.exe join -udp-stats "potato://join/..."
+   ```
 3. Open the launcher, pick `potato: friend <host ID>`, and log in.
+
+Both potato windows start with a `potato <version>` line, and `potato version` prints it too. Use it for the "potato version" row below.
 
 ## Record
 
@@ -30,7 +35,7 @@ Copy this table into the results and fill it in.
 | Item | Value |
 |---|---|
 | Date, testers | |
-| potato version / commit | |
+| potato version (`potato version`) | |
 | SPT/Tushonka version | |
 | Fika plugin / server / headless versions | |
 | Host network type (home router, CGNAT, …) | |
@@ -55,7 +60,8 @@ Note the first step that fails, and copy the relevant lines from both potato win
 3. **Play and extract**, with at least a few minutes in raid.
 4. **Short menu pause.** Wait about 2 minutes in the menus, then join a second raid.
 5. **Long menu pause.** Wait at least **16 minutes** in the menus (potato's UDP idle timeout is 15 minutes on both ends), then join another raid.
-   - This only counts as an idle-expiry test if the UDP flow was quiet throughout. If potato logged UDP traffic during the pause, record it as a "menu resume" result instead.
+   - This only counts as an idle-expiry test if the UDP flow was quiet throughout. With `-udp-stats`, the friend's potato logs every minute: quiet minutes read `udp 25565, last minute: idle (no packets either way)`, and minutes with traffic show `sent N, received M`.
+   - Count it as an expiry test only if every minute of the pause was idle. If any minute shows traffic (e.g. Fika keepalives), record a "menu resume" result instead.
 6. **Relayed path**, if you can get one, for example with one side on a strict NAT or mobile hotspot. Repeat steps 1–3. If you never saw `relayed via …` during play, mark the relayed path **untested**.
 7. **Host restart** (optional). Restart `potato host` between raids. The friend's potato should log `lost` and then `reconnected`, and the next raid should join without restarting anything.
 

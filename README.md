@@ -34,12 +34,18 @@ The first line must equal the first word of the second. Then put `potato.exe`
 in your SPT folder (next to `SPT_Runtime`) and you're set. Windows may warn
 that the file is unrecognized, because it isn't code-signed.
 
-Building from source instead: `go build ./cmd/potato` (Go 1.27+).
+`potato version` prints which build you have (`ci-<commit>` for Actions
+builds, the tag for releases).
 
-Tagging a version (`git tag v0.1.0 && git push --tags`) runs the
-[release workflow](.github/workflows/release.yml), which tests, builds and
-publishes `potato.exe` with its checksum. Tag only builds that passed the
-[field test](docs/field-test.md).
+Building from source instead: `go build ./cmd/potato` (Go 1.27.4 or newer,
+as `go.mod` requires).
+
+To release, tag a commit that is on `main` and passed the
+[field test](docs/field-test.md), and push only that tag:
+`git tag v0.1.0 && git push origin v0.1.0`. The
+[release workflow](.github/workflows/release.yml) checks the commit is on
+`main`, vets, tests, builds a version-stamped `potato.exe`, and publishes it
+with its checksum.
 
 ## Using `potato`
 

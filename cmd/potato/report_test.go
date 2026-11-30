@@ -59,7 +59,7 @@ func TestReportUDPOnlyOnProblems(t *testing.T) {
 	f := &fakeStats{}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	go func() { reportUDP(ctx, 25565, f); close(done) }()
+	go func() { reportUDP(ctx, 25565, f, false); close(done) }()
 
 	f.set(forward.Stats{Sent: 100, Received: 100}) // healthy traffic
 	time.Sleep(70 * time.Millisecond)
@@ -87,5 +87,49 @@ func TestPlainDuration(t *testing.T) {
 		if got := plainDuration(d); got != want {
 			t.Errorf("plainDuration(%v) = %q, want %q", d, got, want)
 		}
+	}
+}
+
+func TestReportUDPAlwaysShowsIdle(t *testing.T) {
+	var out syncBuf
+	log.SetOutput(&out)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	old := udpReportEvery
+	udpReportEvery = 20 * time.Millisecond
+	t.Cleanup(func() { udpReportEvery = old })
+
+	f := &fakeStats{}
+	f.set(forward.Stats{Flows: 1})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { reportUDP(ctx, 25565, f, true); close(done) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(out.String(), "idle") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !strings.Contains(out.String(), "idle (no packets either way); 1 flows open") {
+		t.Fatalf("idle interval not reported: %q", out.String())
+	}
+	f.set(forward.Stats{Sent: 5, Received: 5, Flows: 1})
+	for !strings.Contains(out.String(), "sent 5") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !strings.Contains(out.String(), "sent 5, received 5") {
+		t.Fatalf("healthy interval not reported with -udp-stats: %q", out.String())
+	}
+	cancel()
+	<-done
+}
+
+func TestBuildVersion(t *testing.T) {
+	old := version
+	t.Cleanup(func() { version = old })
+	version = "v1.2.3"
+	if buildVersion() != "v1.2.3" {
+		t.Fatal("stamped version not used")
+	}
+	version = ""
+	if v := buildVersion(); !strings.HasPrefix(v, "dev") {
+		t.Fatalf("local build version = %q", v)
 	}
 }
