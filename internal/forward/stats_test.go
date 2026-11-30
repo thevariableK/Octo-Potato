@@ -85,13 +85,56 @@ func TestDialBackoff(t *testing.T) {
 	if st.DialFailures == 0 || st.BackoffDrops == 0 {
 		t.Fatalf("failures/backoff drops not counted: %+v", st)
 	}
-	if !st.Problems() || !strings.Contains(st.String(), "tunnel retrying") {
+	if !st.Problems() || !strings.Contains(st.String(), "tunnel unavailable") {
 		t.Fatalf("String() = %q", st)
 	}
+	if st.QueueDrops != 0 {
+		t.Fatalf("drops behind failed dials reported as queue full: %+v", st)
+	}
 
-	// Once the tunnel works again, traffic resumes after the backoff.
+	// Force a long backoff, then the tunnel comes back: ResetBackoff (as
+	// join calls on reconnect) must let traffic through at once.
+	u.mu.Lock()
+	u.nextDial = time.Now().Add(time.Hour)
+	u.mu.Unlock()
 	fail.Store(false)
-	roundTrip(t, sock, local.LocalAddr(), "back")
+	u.ResetBackoff()
+	buf := make([]byte, 64)
+	sock.WriteTo([]byte("back"), local.LocalAddr())
+	sock.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := sock.ReadFrom(buf); err != nil {
+		t.Fatalf("traffic still blocked after ResetBackoff: %v", err)
+	}
+}
+
+func TestDropsBehindFailedDialCounted(t *testing.T) {
+	local := listenUDP(t)
+	release := make(chan struct{})
+	u := &UDPForwarder{
+		Conn: local,
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			<-release
+			return nil, errors.New("tunnel down")
+		},
+		Logf: func(string, ...any) {},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go u.Serve(ctx)
+	sock := listenUDP(t)
+	for range 20 {
+		sock.WriteTo([]byte("x"), local.LocalAddr())
+	}
+	time.Sleep(50 * time.Millisecond) // let them queue behind the dial
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for u.Stats().DialDrops == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	st := u.Stats()
+	if st.DialDrops == 0 || st.QueueDrops != 0 {
+		t.Fatalf("stats = %+v; want drops behind the failed dial counted as such", st)
+	}
 }
 
 func TestQueueDropsCounted(t *testing.T) {

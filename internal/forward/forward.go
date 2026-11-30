@@ -224,6 +224,16 @@ func (u *UDPForwarder) Flows() int {
 // Stats returns the forwarder's counters.
 func (u *UDPForwarder) Stats() Stats { return u.stats.snapshot(u.Flows()) }
 
+// ResetBackoff ends any dial backoff, so the next packet opens a flow at
+// once. Call it when the tunnel is known to work again (the session
+// reconnected); otherwise packets would keep being dropped until a backoff
+// of up to dialBackoffMax runs out.
+func (u *UDPForwarder) ResetBackoff() {
+	u.mu.Lock()
+	u.dialFails, u.nextDial = 0, time.Time{}
+	u.mu.Unlock()
+}
+
 // DefaultIdleTimeout is the UDPForwarder idle timeout when none is set.
 const DefaultIdleTimeout = 5 * time.Minute
 
@@ -299,10 +309,14 @@ func (u *UDPForwarder) retireFlow(ctx context.Context, f *udpFlow, requeue bool)
 	for {
 		select {
 		case pkt := <-f.in:
-			if requeue && ctx.Err() == nil {
+			switch {
+			case ctx.Err() != nil:
+				// Shutting down; not a drop worth reporting.
+			case requeue:
 				u.enqueueLocked(ctx, f.src, pkt)
-			} else {
-				u.stats.queueDrops.Add(1)
+			default:
+				// Queued behind a dial that failed.
+				u.stats.dialDrops.Add(1)
 			}
 		default:
 			return
@@ -323,7 +337,7 @@ func (u *UDPForwarder) runFlow(ctx context.Context, f *udpFlow) {
 		fails := u.dialFails
 		u.mu.Unlock()
 		if fails == 1 || fails%10 == 0 {
-			u.Logf("udp %v: tunnel dial for %v: %v (retrying in %v)", u.Conn.LocalAddr(), f.src, err, backoff)
+			u.Logf("udp %v: tunnel dial for %v: %v (new flows paused for %v)", u.Conn.LocalAddr(), f.src, err, backoff)
 		}
 		// Don't requeue: a failing dial would just spin up another.
 		u.retireFlow(ctx, f, false)

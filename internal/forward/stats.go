@@ -20,9 +20,11 @@ type Stats struct {
 	// QueueDrops were dropped because a flow's queue was full (its tunnel
 	// flow was still being set up, or the tunnel was slower than the game).
 	QueueDrops uint64
-	// BackoffDrops were dropped while waiting to retry after tunnel dials
-	// kept failing.
+	// BackoffDrops were dropped while new flows were paused after tunnel
+	// dials kept failing.
 	BackoffDrops uint64
+	// DialDrops were queued behind a tunnel dial that then failed.
+	DialDrops uint64
 	// DialFailures counts tunnel flows that couldn't be opened.
 	DialFailures uint64
 	// FlowsStarted counts tunnel flows opened; Flows is how many are open.
@@ -31,7 +33,7 @@ type Stats struct {
 }
 
 // Dropped is the total number of datagrams dropped.
-func (s Stats) Dropped() uint64 { return s.Oversize + s.QueueDrops + s.BackoffDrops }
+func (s Stats) Dropped() uint64 { return s.Oversize + s.QueueDrops + s.BackoffDrops + s.DialDrops }
 
 // Sub returns the change from earlier to s (Flows is s's).
 func (s Stats) Sub(earlier Stats) Stats {
@@ -43,6 +45,7 @@ func (s Stats) Sub(earlier Stats) Stats {
 		Oversize:      s.Oversize - earlier.Oversize,
 		QueueDrops:    s.QueueDrops - earlier.QueueDrops,
 		BackoffDrops:  s.BackoffDrops - earlier.BackoffDrops,
+		DialDrops:     s.DialDrops - earlier.DialDrops,
 		DialFailures:  s.DialFailures - earlier.DialFailures,
 		FlowsStarted:  s.FlowsStarted - earlier.FlowsStarted,
 		Flows:         s.Flows,
@@ -62,7 +65,7 @@ func (s Stats) String() string {
 		for _, c := range []struct {
 			n    uint64
 			name string
-		}{{s.Oversize, "too big"}, {s.QueueDrops, "queue full"}, {s.BackoffDrops, "tunnel retrying"}} {
+		}{{s.Oversize, "too big"}, {s.QueueDrops, "queue full"}, {s.DialDrops + s.BackoffDrops, "tunnel unavailable"}} {
 			if c.n > 0 {
 				why = append(why, fmt.Sprintf("%d %s", c.n, c.name))
 			}
@@ -78,6 +81,7 @@ func (s Stats) String() string {
 type counters struct {
 	sent, received, sentBytes, receivedBytes         atomic.Uint64
 	oversize, queueDrops, backoffDrops, dialFailures atomic.Uint64
+	dialDrops                                        atomic.Uint64
 	flowsStarted                                     atomic.Uint64
 }
 
@@ -90,6 +94,7 @@ func (c *counters) snapshot(flows int) Stats {
 		Oversize:      c.oversize.Load(),
 		QueueDrops:    c.queueDrops.Load(),
 		BackoffDrops:  c.backoffDrops.Load(),
+		DialDrops:     c.dialDrops.Load(),
 		DialFailures:  c.dialFailures.Load(),
 		FlowsStarted:  c.flowsStarted.Load(),
 		Flows:         flows,

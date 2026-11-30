@@ -77,3 +77,15 @@ func TestReportUDPOnlyOnProblems(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestPlainDuration(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		time.Minute:      "minute",
+		5 * time.Minute:  "5 minutes",
+		30 * time.Second: "30s",
+	} {
+		if got := plainDuration(d); got != want {
+			t.Errorf("plainDuration(%v) = %q, want %q", d, got, want)
+		}
+	}
+}

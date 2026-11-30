@@ -117,8 +117,8 @@ when you forward ports the invite doesn't list.
 Larger ones would vanish inside it, so potato drops them itself, counts them,
 and warns. Fika's default packet size (1024) fits. While joined, potato logs a
 UDP summary for any minute in which packets were dropped (too big, queue
-full, tunnel retrying) or tunnel connections failed; quiet minutes log
-nothing.
+full, tunnel unavailable) or tunnel connections failed; quiet minutes log
+nothing. The host logs oversized packets from its game server every 30s.
 
 ## Status
 
