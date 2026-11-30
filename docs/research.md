@@ -1,10 +1,12 @@
 # Research: seamless friend-hosted game servers
 
-_Research date: 2026-11-29. First target: SPT/Tushonka + Fika (co-op Escape from Tarkov)._
+_Research date: 2026-11-29._
 
 ## Goal
 
 A friend hosts, sends **one message** (link or code), and the others are in the game. Better still, everything happens in game. No port forwarding, no accounts, no admin rights or VPN drivers for the people joining.
+
+The tool is meant for small friend-group servers of any game that uses TCP and/or UDP. This research uses **SPT/Tushonka + Fika** (co-op Escape from Tarkov) as the first, deliberately hard test case: its raid host advertises its own address, it uses both TCP and UDP, and its launcher has its own server list. Sections 1 and 5 are specific to it. The transport survey (2–3) and the core design (4) apply to any game.
 
 ---
 

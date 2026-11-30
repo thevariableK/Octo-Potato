@@ -1,6 +1,8 @@
 # Field test: a Fika raid over potato
 
-The automated tests show the tunnel forwards TCP and UDP and that approval, reconnects and launcher setup work. They don't show that **friends can actually play a raid** across two home networks. This checklist does, and its results go in the README as a compatibility note. See [project-review.md](project-review.md#run-a-raid-across-two-home-networks).
+This is the checklist for potato's **first test target**, SPT/Tushonka with Fika. Other games get their own field test when they're tried. The same shape works for them: two networks, play a session, idle, play again, and record the path and drops.
+
+The automated tests show the tunnel forwards TCP and UDP and that approval, reconnects and launcher setup work. They don't show that **friends can actually play a raid** across two home networks. This checklist does, and its results go in the README's compatibility table. See [project-review.md](project-review.md#run-a-raid-across-two-home-networks).
 
 ## Setup
 

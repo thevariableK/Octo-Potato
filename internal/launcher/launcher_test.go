@@ -33,7 +33,7 @@ const fixture = `{
   "ClearCacheOnLaunch": false,
   "AutoConnectLastProfile": true,
   "PreferredProfile": { "ServerId": "1764460000", "ProfileId": "abc123" },
-  "LastUsernames": { "1764460000": "kash" },
+  "LastUsernames": { "1764460000": "player1" },
   "ExcludeFromCleanup": [],
   "Language": "en",
   "LinuxSettings": { "WinePrefix": "" },
