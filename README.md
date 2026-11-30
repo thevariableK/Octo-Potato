@@ -43,11 +43,31 @@ one; without it, only `-open` lets new friends in. Run
 `potato host -open` to skip approval and let in anyone with the invite (you can
 still `kick`).
 
+On Windows the invite is copied to your clipboard (`-copy=false` turns that
+off). Treat it like a password: anyone who has it can ask to join, or, with
+`-open`, simply join. The banner also shows your **host ID**; friends see the
+same ID before joining.
+
 **Friend:**
+
+One-time setup on Windows, no admin needed:
+
+```sh
+potato install         # potato:// links now open potato
+```
+
+After that, clicking an invite link (in Discord, say) opens potato. It shows
+the host ID and the ports it will open, asks `Join? [y/N]` (type `y`; a web
+page can open links too, so the default is no), and connects. If something goes
+wrong, the window stays open so you can read why. Without `install`, or on
+other systems, paste the invite instead:
 
 ```sh
 potato join "potato://join/tc..."
 ```
+
+`potato uninstall` removes the link handler. If you move `potato.exe`, run
+`potato install` again.
 
 The friend's ID is printed when they connect; it is kept in `client-key.json`
 in their config folder, so a host's approval sticks across sessions. Then add
