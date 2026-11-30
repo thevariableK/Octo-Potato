@@ -83,7 +83,7 @@ func main() {
 
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
-  potato host [-tcp 6969] [-udp 25565] [-target 127.0.0.1] [-key-file path] [-new] [-open] [-friends path]
+  potato host [-tcp 6969] [-udp 25565] [-target 127.0.0.1] [-key-file path] [-new|-restore] [-open] [-friends path]
   potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path] [-spt folder|off] <invite>
   potato install       make potato:// links open potato (Windows, no admin needed)
   potato uninstall     undo install
@@ -137,6 +137,7 @@ func runHost(ctx context.Context, args []string) error {
 	targetFlag := fs.String("target", "127.0.0.1", "address the game server listens on")
 	keyFile := fs.String("key-file", defaultKeyFile(), "where to keep the host identity (empty: new invite every run)")
 	fresh := fs.Bool("new", false, "generate a new identity, invalidating old invites")
+	restore := fs.Bool("restore", false, "use the backup identity when the key file is missing (keeps the current invite)")
 	open := fs.Bool("open", false, "let anyone with the invite in, without approving each friend")
 	friendsFlag := fs.String("friends", "", "where to keep approved and blocked friends (default: next to -key-file)")
 	copyInvite := fs.Bool("copy", true, "copy the invite to the clipboard")
@@ -185,9 +186,20 @@ func runHost(ctx context.Context, args []string) error {
 	s := &tailcat.Server{Logf: tunnelLogf(*verbose), UDPIdleTimeout: udpIdle, AllowClient: store.Allow}
 	h.Configure(s)
 
+	mode := keysLoad
+	switch {
+	case *fresh && *restore:
+		return errors.New("host: -new and -restore can't be combined")
+	case *restore && *keyFile == "":
+		return errors.New("host: -restore needs a key file to restore (-key-file is empty)")
+	case *fresh:
+		mode = keysNew
+	case *restore:
+		mode = keysRestore
+	}
 	var keys hostKeys
 	if *keyFile != "" {
-		keys, err = loadOrCreateKeys(*keyFile, *fresh)
+		keys, err = loadOrCreateKeys(*keyFile, mode)
 		if err != nil {
 			return err
 		}
