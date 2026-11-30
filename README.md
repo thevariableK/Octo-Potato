@@ -105,8 +105,15 @@ reconnects on its own when the host is back. Keep potato running; new game
 connections go through the fresh tunnel without restarting anything.
 
 Flags:
-- `-tcp` / `-udp` take comma-separated port lists. On `join` they override the
-  ports in the invite.
+- `-tcp` / `-udp` take comma-separated port lists. A repeated port counts
+  once, and TCP and UDP may share a number. On `join` they override the ports
+  in the invite.
+- `-backend` (host) says which shared TCP port is the game backend the
+  launcher connects to. By default it is the **first** `-tcp` port, so put
+  the backend first or pass e.g. `-tcp 8080,6969 -backend 6969`. The invite
+  carries it, and `join` points the launcher entry at it.
+- `join` binds all its local ports before waiting for the host, so a port
+  that's already taken (a local SPT server, say) is reported right away.
 - `-bind` (join) picks the local address. Anything other than loopback also
   needs `-expose`, since it lets other machines on your network use the tunnel.
 - `-target` (host) is where the game server listens.
