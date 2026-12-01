@@ -1,6 +1,6 @@
 # Plan: app profiles, per-share guest lists and app-linked sessions
 
-_Status: revised proposal (rev 2). It's based on "Supporting more games and applications" in [project-review.md](../project-review.md#supporting-more-games-and-applications), and revised after the reviews on PR #13. [Changes since rev 1](#changes-since-rev-1) are listed at the end._
+_Status: revised proposal (rev 3). It's based on "Supporting more games and applications" in [project-review.md](../project-review.md#supporting-more-games-and-applications), and revised after the reviews on PR #13. [Changes since rev 2](#changes-since-rev-2) and [since rev 1](#changes-since-rev-1) are listed at the end._
 
 ## Why
 
@@ -16,7 +16,7 @@ Separately, approvals belong to the single host identity (`host-key.json` plus `
 
 1. **The host picks once** what they're sharing, by name for known apps or by ports for anything else, in the CLI and in the desktop companion.
 2. **The friend opens the invite**, sees the app and the host ID, presses Join, and gets **one action in the app's own terms**.
-3. **Each guest list belongs to exactly one share, and each share to exactly one app.** Approving a friend for one never admits them to another.
+3. **Each guest list belongs to exactly one share, and each share to exactly one service.** Approving a friend for one never admits them to another.
 4. **One tunnel implementation and one profile resolver**, shared by the CLI and the companion (PR #10).
 5. **Nothing that works today breaks** without notice: existing invites, existing key files, and older potatos reading new invites.
 6. **App-linked sessions**, for one directly launched game, are a deliverable of this plan rather than an open-ended "later".
@@ -30,68 +30,113 @@ Separately, approvals belong to the single host identity (`host-key.json` plus `
 
 ## Decisions
 
-From the open questions in rev 1, settled in review:
+Settled in review:
 
 | # | Question | Decision |
 |---|---|---|
 | D1 | When does `potato host` with no app or ports stop defaulting to Fika? | **Only after the app-selection flow ships** in both the CLI (`-app`) and the companion. Until then it keeps working, with a notice. |
 | D2 | Does `-app fika` adopt the legacy key automatically? | **No. Adoption is always explicit** (`potato share adopt`). |
 | D3 | Per-share client keys for friends? | **No. Friends keep one client ID** for now. |
-| D4 | How does the companion consume profiles? | **It imports `internal/apps`** for the catalog rules, and asks the running CLI for its effective share and endpoints through structured events (PR 4). |
+| D4 | How does the companion consume profiles? | **It imports `internal/apps`** for the catalog rules, and asks the running CLI for its effective share and endpoints through structured events (PR 4). It checks that the CLI is the same version. |
 | D5 | Where do profile contributions live? | **In this repo**, as reviewed catalog files. |
+| D6 | Can a share switch to a different app? | **No. A different app means a new share.** `-reset-guests` from rev 2 is dropped; `potato share remove` frees a name. |
+| D7 | Is the `-events json` stream versioned? | **Yes, from the start**, and it opens with a hello event. |
 
 ## Design
 
-### 1. Shares, each bound to one app (PR 1)
+### 1. Shares, each bound to one service (PR 1, adoption in PR 1b)
 
-A **share** is a named, saved hosting setup: host key, friends file (approvals **and** blocks), and a `share.json` that records the **app** it was created for (`custom` until PR 2) and its last ports. Restarting the same share keeps its invite and guest list. A different share starts with an empty guest list.
+A **share** is a named, saved hosting setup: host key, friends file (approvals **and** blocks), and a `share.json` that records what it shares. Restarting the same share keeps its invite and guest list. A different share starts with an empty guest list.
 
 **Layout** (under the potato config folder):
 
 ```
 potato/
   host-key.json, .bak, friends.json     # legacy files (today's layout)
-  shares/<name>/host-key.json, .bak, friends.json, share.json
+  share.json, host.lock                 # new: the legacy files' record and lock
+  shares/<name>/host-key.json, .bak, friends.json, share.json, host.lock
 ```
 
 **Names:**
-- Allowed: `[a-z0-9][a-z0-9_-]{0,31}` (lowercase ASCII, so comparisons are case-insensitive everywhere).
+- Allowed: `[a-z0-9][a-z0-9_-]{0,31}`.
+- Uppercase is **rejected, not lowercased**: `-share Friends` fails with "share names are lowercase; did you mean `friends`?".
 - Rejected: Windows reserved device names (`con`, `prn`, `aux`, `nul`, `com1`–`com9`, `lpt1`–`lpt9`), and anything with a dot, path separator or `..`.
 - It's validated before any file is touched.
 
 **Selecting a share:**
-- `potato host -share <name>` picks the share. `-key-file` and `-friends` still override the paths for scripted setups.
-- With no `-share` and no `-app`, the **legacy files** are used exactly as today, so existing invites and approvals keep working.
-- After PR 2, `-app <id>` with no `-share` uses `shares/<id>/`.
+- `potato host -share <name>` picks the share.
+- **With no `-share` and no `-app`, the legacy files are used**, exactly as today. This includes manual mode (`potato host -tcp 7777 -udp 7777`), so existing manual hosts keep their invite and approvals.
+- After PR 2, `-app <id>` with no `-share` uses `shares/<id>/` for a **named** app. `-app custom` with no `-share` is the same as manual mode: the legacy files.
+- **`-share` and `-app` can't be combined with `-key-file` or `-friends`.** Raw paths remain the scripted mode with today's behaviour, where the host manages the files and therefore the guest list. Otherwise two shares could point at one friends file.
 
-**A share belongs to one app:**
-- **Same app, new ports:** if `share.json` names an app and the host starts that share with the same app but different ports, the ports are updated and the guest list kept.
-- **Different app:** starting the share with a different app is **refused** with a choice:
-  - **New share:** `-share <other>` creates a separate share with its own guest list.
-  - **`-reset-guests`:** keeps the share's name and invite identity but clears its friends file. The old file is kept as `friends.json.<old-app>.bak` for the record. A new invite is *not* forced: approvals are what gate access, and they're cleared.
-- **Tests:** same app with new ports keeps the guests; a different app without the flag is refused and touches no files; `-reset-guests` clears approvals **and** blocks; a friend approved under Factorio is refused after `-reset-guests` to Jellyfin.
+**What `share.json` records:** the **app** and the **ports last shared**. In PR 1 the app is always `custom`, meaning "no named app". The legacy files get the same record, written on their first start after the upgrade.
 
-**`potato share adopt <name>`** turns the legacy files into a named share, copying the identity, recovery files and guest list.
-- Steps:
-  1. Copy `host-key.json`, `.bak` and `friends.json` into `shares/.adopting-<name>/` (using the key file protocol's atomic writes).
-  2. Write `share.json` there (app `fika` if the legacy setup was Fika's defaults, else `custom`).
-  3. Rename `shares/.adopting-<name>/` to `shares/<name>/`. This is the commit point.
-  4. Write `host-key.json.adopted` beside the legacy files, naming the share.
-  5. Remove the legacy files (the key, its `.bak`, staging and friends file).
-- **The marker stays.** From step 4, plain `potato host` no longer mints a new identity: it refuses and says "your host identity moved to share `<name>`; use `-share <name>`".
-- **Resuming:** running `potato share adopt <name>` again, or any `potato host` start, finishes an interrupted adoption:
-  - a `.adopting-<name>` directory without the target means step 3 hasn't happened: it's discarded and adoption restarts from step 1;
-  - a target share that holds the **same identity** as the legacy files means the commit happened: steps 4–5 are finished;
-  - a target share that holds a **different identity** is refused, with no files touched.
-- **Invariant, tested by injecting a crash after each step:** after recovery, exactly one place owns the original identity, invite, approvals and blocks. Either the legacy files (before the commit), or the share (after it). Never both, never neither.
-- **Copy or move?** Copy, then remove after the commit. The legacy files are never left as a second live copy of the identity.
+**The service rule.** A share's service is its app, or its ports when the app is `custom`. On each start potato compares the request with the record:
+
+| Recorded | Requested | Result |
+|---|---|---|
+| Named app | Same app, different ports | Allowed. Guests kept. The host is told that invites sent earlier list the old ports. |
+| Named app | A different app, or manual ports | **Refused.** Use another `-share`. |
+| `custom` | Ports all within the recorded set | Allowed. Guests kept. |
+| `custom` | A port the record doesn't list | **Refused if the share has approved friends**, with their count. The host chooses another `-share`, or passes `-keep-guests` to confirm the same friends should reach the new port. With no approved friends it's allowed. |
+| `custom` | A named app (PR 2) | Allowed once, binding the share to that app, if the app's ports pass the row above. This lets shares made before PR 2 become `-app fika`. |
+| No record yet | Anything | Allowed, and recorded. Covers the first start after the upgrade. |
+
+- The rule applies to the legacy files too. `potato host` on Fika's defaults followed by `potato host -tcp 8080` is refused when friends are approved, until `-keep-guests` or a named share is used. **This is a behaviour change**, called out in the release notes.
+- A refusal touches no files.
+
+**One process per share.** Nothing locks the key or friends files today, so two `potato host` runs on one identity each rewrite `friends.json` from memory and erase each other's approvals. Shares make several hosts at once the normal case.
+- `potato host` takes an OS-level lock on `host.lock` (`LockFileEx` / `flock`) for the life of the process. It's released by the OS on a crash, so there is no stale-lock timeout.
+- A second start of a running share is refused: "share `<name>` is already running". Different shares run side by side.
+- `potato share adopt` and `potato share remove` take the same lock, so a running host can't write old approvals back.
+
+**`potato shares`** lists saved shares: name, app, ports, host ID, number of approved friends, and whether it's running. It only reads: it doesn't call `loadOrCreateKeys`, which repairs backups and removes staging files.
+
+**`potato share remove <name>`** deletes a share's directory after the host types the name to confirm. It's refused while the share is running. Its invites stop working.
 
 **Pending approvals** stay runtime-only, as today. They aren't adopted or carried across restarts; friends retry automatically.
 
-**Also in PR 1:**
-- Each share gets the existing key protocol (staging, backup, `-restore`, `-new`) unchanged, on its own directory.
-- `potato shares` lists saved shares: name, app, ports, host ID, number of approved friends.
-- **Tests:** a friend approved in share A is refused by share B; restarting a share keeps its invite and guests; the legacy layout is untouched without `-share`; name validation; the `-key-file`/`-friends` overrides; the adoption crash points above; plain `potato host` after adoption is refused with the share's name.
+**Also in PR 1:** each share gets the existing key protocol (staging, backup, `-restore`, `-new`) unchanged, on its own directory.
+
+**Tests:**
+- a friend approved in share A is refused by share B;
+- restarting a share keeps its invite and guests;
+- every row of the service rule, including: after a friend is approved for custom TCP 8096, starting the share on TCP 22 is refused, and starts only with `-keep-guests`;
+- the legacy layout is untouched without `-share`, apart from the new record and lock;
+- name validation, including uppercase;
+- `-share` with `-key-file` or `-friends` is refused;
+- a second start of a running share is refused, and a different share starts;
+- `potato shares` changes no file, including beside a half-finished key rotation.
+
+#### `potato share adopt <name>` (PR 1b)
+
+It turns the default legacy files into a named share, keeping the identity, invite, approvals and blocks. It's a separate PR: it's the riskiest crash-safety code and nothing else depends on it.
+
+- **What's adopted:** the identity, the friends file, and the legacy `share.json` record if there is one. The app isn't guessed: the legacy key file records no ports (`hostKeys` holds only node, PSK and region). Without a record, the share's first start records its ports. After PR 2, `-app <id>` on the adopt command binds the share at once.
+- **Scope:** the default legacy files only. A key at a custom `-key-file` path stays in scripted mode.
+
+**Steps:**
+1. Take the legacy lock. Refuse if `shares/<name>/` exists.
+2. **Load the legacy identity through the key protocol** (`loadOrCreateKeys`, load mode, never creating one). This finishes or discards an interrupted rotation first, and stops with today's `-restore` / `-new` message if the primary is missing. Bytes are never copied from a `.bak` or `.new` file.
+3. Write the **intent file** `host-key.json.adopting`, naming the target share.
+4. Build `shares/.adopting-<name>/`: write the key with `commitKeys`, copy `friends.json`, write `share.json`.
+5. Rename `shares/.adopting-<name>/` to `shares/<name>/`. **This is the commit point.** If the rename fails because another program has a new file open (antivirus), retry briefly, then fail with the legacy files still authoritative.
+6. Rename the intent file to `host-key.json.adopted`.
+7. Remove the legacy key, its `.bak`, any staging file, the friends file and the legacy record.
+
+**Recovery**, run by `potato share adopt` and by any `potato host` start on the legacy files. Every case is decided by the intent file and whether the target exists:
+
+| On disk | Meaning | Action |
+|---|---|---|
+| `.adopting`, no target share | Crashed before the commit | Roll back: delete the staging directory and the intent file. The legacy files stay in charge. |
+| `.adopting`, target share exists | Crashed after the commit | Finish steps 6–7. |
+| `.adopted` | Adopted | Finish step 7 if legacy files remain. Plain `potato host` is refused: "your host identity moved to share `<name>`; use `-share <name>`". |
+| Target share exists, no intent file | The name is taken by an unrelated share | `adopt` is refused. No files touched. |
+
+- The `.adopted` check applies to the default key path however it's reached, including `-key-file <default path>`.
+- **Going back:** `potato host -new` without `-share` creates a fresh legacy identity and removes the marker.
+- **Invariant, tested by injecting a crash after each step:** after recovery, exactly one place owns the original identity, invite, approvals and blocks. Either the legacy files (before the commit) or the share (after it). Never both, never neither.
+- **More tests:** adoption with a staging file present; adoption when the primary is missing and a backup exists (refused with the `-restore` / `-new` message); plain `potato host` after adoption is refused with the share's name; `-new` clears the marker.
 
 ### 2. App profiles and invite outcomes (PR 2)
 
@@ -111,43 +156,61 @@ potato/
 }
 ```
 
+- **IDs** match `[a-z0-9][a-z0-9-]{0,31}`.
 - **Action types**, a fixed set resolved locally (never code or URLs from the invite):
   - `copy-address`;
-  - `open-url` (always `http://127.0.0.1:<port><path>`, with the path from the catalog);
+  - `open-url` (a loopback URL built from the catalog's path; see [the join action](#the-join-action));
   - `spt-launcher`.
 - **`status`:** `candidate` until a cross-network field test passes, then `tested` with the record linked.
 - **Initial entries:** `jellyfin` (TCP 8096, open in the browser), `factorio` (UDP 34197, copy the address), `fika` (TCP 6969 primary, UDP 25565, SPT launcher plus the host's Force IP step), and `custom` (manual ports, copy the address).
 
-**Resolver** (`internal/apps`): turns an app ID plus host overrides into the concrete endpoints. The **omitted protocol resolves to empty**, for profiles and for manual mode alike.
+**Resolver** (`internal/apps`): turns an app ID plus host overrides into the concrete endpoints.
+- The **omitted protocol resolves to empty**, for profiles and for manual mode alike.
+- **Overrides are positional.** `-tcp` replaces the profile's TCP endpoints in catalog order, and `-udp` its UDP endpoints. An override must give exactly as many ports as the profile has endpoints of that protocol. `-app jellyfin -tcp 9000` moves Jellyfin's one TCP endpoint; `-app jellyfin -tcp 9000,9001` is an error that points to manual mode.
 
 **Host:**
 - `potato host -app <id> [-tcp …] [-udp …]`: flags override the profile's ports.
-- **Manual mode:** `-tcp`/`-udp` without `-app` now means `-app custom`, and the omitted protocol shares **nothing**. `-tcp 8080` alone no longer also shares UDP 25565. This is a behaviour change, called out in the release notes and logged when it applies.
+- **Manual mode:** `-tcp`/`-udp` without `-app` means `-app custom`, and the omitted protocol shares **nothing**. `-tcp 8080` alone no longer also shares UDP 25565. This is a behaviour change, called out in the release notes and logged when it applies.
 - **The legacy default** (D1): with no `-app`, `-tcp` or `-udp`, potato keeps sharing Fika's ports on the legacy files, and logs "assuming the Fika defaults; choose an app with `-app` (see `potato apps`)". It's removed only once the companion's app picker ships (PR 4).
+- **A check for TCP profiles:** at start, potato tries each shared TCP port on the target and warns "nothing is listening on 127.0.0.1:8096 yet; start Jellyfin". It's a warning only, and reaches the person who can fix it before a friend joins. UDP isn't probed.
 - **`potato apps`** lists the catalog.
 
-**Invite:** it stays `v=1` with the concrete ports, plus `&app=<id>`. **New shares always send `app=`**, including `app=custom` for manual shares. A profile never adds ports the invite doesn't list.
+**Invite:** it stays `v=1` with the concrete ports, plus `app=<id>`.
+- **New shares always send `app=`**, including `app=custom` for manual shares.
+- `app=` goes **right after `v=`**: `potato://join/tc…?v=1&app=factorio&tcp=&udp=34197`. The last field stays a port list, which the parser already cleans of trailing chat punctuation.
+- A profile never adds ports the invite doesn't list.
+
+**`app=` is untrusted text.** A web page can start `potato link`, and the value is shown in the confirmation prompt.
+- On parse, trailing characters outside the ID charset are trimmed. What's left must match the ID pattern.
+- A value that doesn't match is treated as unknown and **never printed**. Only IDs that pass the pattern are echoed.
+
+**Fitting the invite's ports to the profile.** The friend's potato maps the invite's TCP and UDP lists onto the profile's endpoints positionally, the same way overrides work. If the counts per protocol don't match the profile, the invite is handled as `custom`.
 
 **What the friend's potato does with each kind of invite:**
 
 | Invite | Shown to the friend | Action when ready | SPT launcher setup |
 |---|---|---|---|
-| `app=<known id>` | App name; "not yet field-tested" note if `candidate` | The profile's action | Only for `app=fika` |
+| `app=<known id>`, ports fit | App name; "not yet field-tested" note if `candidate` | The profile's action | Only for `app=fika` |
+| `app=<known id>`, ports don't fit | App name, "with custom ports" | Copy the address | **Never** |
 | `app=custom` | "Custom app" with its ports | Copy the address | **Never** |
 | `app=<unknown id>` | "An app this potato doesn't know (`<id>`); update potato for a better experience" | Copy the address | **Never** |
+| `app=` that isn't a valid ID | "An app this potato doesn't know" | Copy the address | **Never** |
 | Legacy v1 link without `app=` | Ports only, as today | Copy the address | **As today**, if an SPT folder is found or `-spt` is given |
 | Bare `tc…` address (no ports) | Default ports, as today | Copy the address | **As today** |
 
 - `-spt <folder>` still forces launcher setup for any invite, and `-spt off` disables it.
 - **Older potatos** ignore `app=`, so they may still try SPT setup for a TCP invite. That's documented, with the advice to update.
 
-**The join action** runs after the tunnel is ready:
+#### The join action
+
+It runs after the tunnel is ready.
 - **`copy-address`:** prints the address and the instructions, and copies it on Windows.
 - **`open-url`:**
   - from a clicked link (`potato link`), it opens the browser **only after the friend has confirmed Join**;
-  - it opens only the loopback URL the local catalog builds, never anything from the invite;
-  - the confirmation prompt says beforehand that it will open "Jellyfin in your browser";
+  - it opens only the loopback URL the local catalog builds, never anything from the invite. The URL is assembled with `url.URL`, not string concatenation, and catalog paths must start with a single `/`;
+  - the confirmation prompt says beforehand that it will open "Jellyfin in your browser, **as a page served by this host**";
   - `potato join` prints the URL, and `-open-app` opens it.
+  - **Browser state:** cookies aren't isolated by port, so a page at `http://127.0.0.1:<port>` shares cookies with everything else the friend uses on `127.0.0.1`, and two hosts sharing the same app share saved logins. See [open question 1](#remaining-open-questions) for a per-host address.
 - **`spt-launcher`:** today's launcher setup.
 
 **Failure messages** name the step and the person who can fix it:
@@ -156,22 +219,25 @@ potato/
 - a tunnel that's up but an app that doesn't answer (TCP apps only): the host's start-the-server instructions.
 
 **Tests:**
-- Resolver: the omitted protocol is empty for profiles and manual mode; overrides work.
+- Resolver: the omitted protocol is empty for profiles and manual mode; positional overrides; a wrong override count is an error.
 - Every row of the invite table above.
+- `app=` parsing: trailing `.` and `)` are trimmed; a value with a newline or an escape character is never printed by `link`; `app=` sits before the port lists in every formatted invite.
 - Joining a non-Fika TCP share on a machine with SPT installed leaves `LauncherSettings.json` byte-identical.
-- Catalog schema validation for every entry: unique IDs, a known action type, the primary in the endpoints, loopback-only URL paths.
+- Catalog schema validation for every entry: unique IDs matching the pattern, a known action type, the primary in the endpoints, well-formed URL paths.
 - `link` shows the app and the browser note.
-- The manual-mode change is logged.
+- The manual-mode change is logged. The TCP check warns for a closed port and stays quiet for an open one.
+- A `custom` share from PR 1 binds to `-app fika` when its ports match.
 
 ### 3. App-linked sessions: one directly launched Factorio (PR 3)
 
 **Scope:** the friend's side, one game, **launched directly by potato**.
 - The friend configures the game's executable once: `potato apps set-exe factorio <path>`. It's stored in the friend's config folder and never carried in an invite.
-- After the tunnel is ready, `potato join -launch` (and the companion's **Launch Factorio**) starts that executable.
+- After the tunnel is ready, `potato join -launch` (and the companion's **Launch Factorio**) starts that executable. A clicked link never launches it without the friend's confirmation.
 - **Copy address** stays available for people who start the game themselves.
 
 **Lifetime rules:**
 - The game exits normally or crashes: **only that friend's join ends**. Reconnect attempts are cancelled and the listeners released. The host and other friends keep playing.
+- **The process exits within a few seconds of launch:** it's treated as a handoff to another process (Steam builds often relaunch through Steam). The tunnel stays up, the link is dropped, and potato says "connected until you disconnect".
 - Manual **Disconnect** ends the tunnel and **leaves the game running**.
 - The network drops while the game is open: the existing reconnect behaviour applies, and the session stays linked to the game.
 - Launching fails: the reserved ports are released, with an option to **Retry**.
@@ -179,30 +245,42 @@ potato/
 **Mechanism:**
 - One cancellation path is shared by game exit and manual disconnect.
 - Each launch gets a **session token**. An exit notification carries the token of the session that launched the process, and only cancels that session. **A late exit signal from an old process can't end a newer join.**
+- On Windows the game is started in its own process group and outside any job object that kills children, so it survives potato's console window closing and a companion crash.
 
-**Tests**, using a small helper program that exits normally, crashes, or stays running, so they don't wait for field tests:
+**Tests**, using a small helper program that exits normally, crashes, exits at once, or stays running, so they don't wait for field tests:
 - normal exit ends the join;
 - a crash ends the join;
+- an exit within the handoff window keeps the tunnel and drops the link;
 - manual disconnect leaves the helper running;
 - disconnect then immediate rejoin, followed by the *old* helper exiting, leaves the new join intact;
-- two friends where one's helper exits leaves the other unaffected;
-- a network loss while the helper runs reconnects and keeps the link.
+- a network loss while the helper runs reconnects and keeps the link;
+- on Windows, closing potato's console leaves the helper running.
 
-**Then:** verify with the real Factorio launch on Windows. **Dedicated-server lifetime on the host** ("share while this server is running") is a separate host-side case, scheduled after this ships.
+**Then:** verify with the real Factorio launch on Windows. **Check first whether the Steam build relaunches through Steam** when its executable is started directly; if it does, the Steam case is "connected until you disconnect" until launcher handoff ships. **Dedicated-server lifetime on the host** ("share while this server is running") is a separate host-side case, scheduled after this ships.
 
 ### 4. Desktop companion milestone (PR 4, with PR #10)
 
 The companion is the "app selection flow" D1 waits for.
 
 - **Profiles:** it imports `internal/apps` (D4).
-- **Live state:** it reads the running CLI's state through **structured events**. This is a new `-events json` flag on `potato host` and `potato join` that prints one JSON object per line: share and app, effective endpoints, host ID, pending/approved/denied, ready, lost and reconnected.
-  - It replaces scraping log text. #10's reviews found that scraping fragile: the parse for named friends was wrong, and approvals vanished before the CLI confirmed them.
-- **End-to-end check:**
-  1. On the host machine: pick Factorio in the companion, start the share, restart it, and confirm the same invite and guest list.
-  2. On a friend's machine: open the invite and preview the host ID, app and ports.
-  3. Join, approve on the host, and get **Copy address** (or **Launch Factorio** with PR 3).
-  4. Repeat with Jellyfin (**Open Jellyfin**) and with a legacy Fika invite (**Add to SPT Launcher**).
-- **Then** the legacy no-flag Fika default can start printing a removal date (D1).
+- **Live state:** it reads the running CLI's state through **structured events**, a new `-events json` flag on `potato host` and `potato join`. This replaces scraping log text, which #10's reviews found fragile.
+
+**The event stream:**
+- **One JSON object per line on stdout, and nothing else on stdout.** The banner, console replies and logs go to stderr when `-events json` is set.
+- **Every event carries `"v":1`** (D7).
+- **It opens with a hello event:** schema version, potato version and the catalog's app IDs. The companion can fall back to a `potato.exe` on `PATH`, which may be older than itself. If the versions differ, it refuses to start the share and says which file to update, rather than showing a profile the CLI would resolve differently.
+- **State events:** share and app, effective endpoints, host ID, ready, lost and reconnected.
+- **Friends are sent as a full list**, at start and after every change, and again whenever the CLI suppressed announcements. Pending requests are announced at most five per minute (`internal/access`), so single "pending" events alone would miss people.
+- **Every stdin command gets an acknowledgement event**, including failures: an approval that couldn't be saved, an unknown or ambiguous ID. The companion keeps a friend's Allow/Deny row until the acknowledgement arrives. This fixes the "approval vanished before the CLI confirmed it" finding on #10.
+
+**End-to-end check:**
+1. On the host machine: pick Factorio in the companion, start the share, restart it, and confirm the same invite and guest list.
+2. On a friend's machine: open the invite and preview the host ID, app and ports.
+3. Join, approve on the host, and get **Copy address** (or **Launch Factorio** with PR 3).
+4. Repeat with Jellyfin (**Open Jellyfin**) and with a legacy Fika invite (**Add to SPT Launcher**).
+5. Start the companion beside an older `potato.exe` and confirm the version message.
+
+**Then** the legacy no-flag Fika default can start printing a removal date (D1).
 
 ### Later
 
@@ -211,27 +289,47 @@ The companion is the "app selection flow" D1 waits for.
 - Browser-session auto-disconnect, which needs a dedicated viewing window.
 - Local-to-remote port mapping.
 - Transport work for LAN discovery and negotiated endpoints.
+- Telling a joined friend the host's current ports over the tunnel, so an old invite can't leave them forwarding stale ports.
 
 ## Delivery
 
 | Step | Scope | Done when |
 |---|---|---|
-| PR 1 | Shares bound to an app, name rules, `-reset-guests`, resumable `potato share adopt`, `potato shares` | Tests in §1 pass; legacy behaviour unchanged without `-share` |
-| PR 2 | Catalog and resolver, `-app`, manual mode without leftover defaults, `app=` on every new invite, the invite outcome table, join actions, `potato apps` | Tests in §2 pass; README "Which games work" generated from or checked against the catalog |
-| PR 3 | Directly launched Factorio session, session-token cancellation | Helper-process tests in §3 pass; the real Factorio launch is verified on Windows |
+| PR 1 | Shares, name rules, the service rule and `-keep-guests`, the per-share lock, `potato shares`, `potato share remove` | Tests in §1 pass; legacy behaviour unchanged without `-share`, apart from the service rule |
+| PR 1b | Resumable `potato share adopt` | The crash-point tests pass |
+| PR 2 | Catalog and resolver, `-app`, manual mode without leftover defaults, `app=` on every new invite, the invite outcome table, join actions, the TCP check, `potato apps` | Tests in §2 pass; README "Which games work" generated from or checked against the catalog |
+| PR 3 | Directly launched Factorio session, session-token cancellation, the handoff rule | Helper-process tests in §3 pass; the real Factorio launch is verified on Windows |
 | PR 4 | Companion uses `internal/apps` and `-events json`; end-to-end check | The §4 check passes on two machines |
 | Field tests | Jellyfin (playback and seeking, with a custom host port), Factorio (load, play, rejoin, UDP size counters during map transfer), Fika (existing checklist), and a non-Fika TCP share on a PC with SPT installed | Results in the compatibility table; profiles promoted to `tested` |
 
-PRs 1 and 2 don't depend on #10. PR 4 follows #10's review fixes.
+PRs 1, 1b and 2 don't depend on #10. PR 1b and PR 2 each need only PR 1. PR 4 follows #10's review fixes.
 
 ## Remaining open questions
 
-1. **`-reset-guests`:** should switching a share's app also force a new invite identity, for hosts who already posted the old invite widely? Proposal: no. Approvals are cleared, and `-new` remains available.
-2. **Short `-events json` schema:** version it from the start (`{"v":1,…}`)? Proposal: yes.
+1. **A per-host address for `open-url`.** Opening `http://<app>-<hostid>.localhost:<port>/` instead of `http://127.0.0.1:<port>/` would give each host its own cookie and storage scope. Browsers resolve `*.localhost` to loopback without DNS. Proposal: adopt it if a check passes on Chrome, Edge, Firefox and Safari, and Jellyfin's web client works under that host name; otherwise keep `127.0.0.1` with the confirmation wording above.
+2. **Should scripted mode get the service rule?** A key at a custom `-key-file` path has no record and no guard. Proposal: no. Those hosts manage their own files, and the README says so.
+
+## Changes since rev 2
+
+From the third review on #13:
+
+- **Manual mode stays on the legacy files**, and the §1/§2 contradiction about where `-tcp 7777` lives is resolved. [item 1]
+- **The service rule:** a `custom` share, and the legacy files, record their ports. Sharing a new port with approved friends needs `-keep-guests`. [item 1]
+- **`-share` and `-app` can't be combined with `-key-file` or `-friends`.** [item 2]
+- **Adoption** no longer guesses the app, loads the identity through the key protocol, writes an intent file first, has a recovery table, and has a way back. It moved to PR 1b. [item 3, smaller points]
+- **A per-share lock**, and `potato shares` shows what's running. [item 4]
+- **`app=` is treated as untrusted:** an ID charset, never echoed when invalid, and placed before the port lists. [item 5]
+- **Positional port mapping** between invites, overrides and profile endpoints, with a "ports don't fit" row. [item 6]
+- **A `custom` share can be bound once to a named app**, so shares made before PR 2 aren't stuck. [item 7]
+- **`-reset-guests` is dropped** (D6), and `potato share remove` added. This closes rev 2's first open question. [item 8]
+- **The event stream** is versioned (D7), opens with a hello and a version check, owns stdout, sends friends as a full list, and acknowledges commands. This closes rev 2's second open question. [item 9]
+- **The handoff rule** for a game that exits at once, and process isolation on Windows. [item 10]
+- **`open-url`:** the confirmation says the page is served by the host, and a per-host address is an open question. [item 11]
+- **Smaller:** a host-side TCP check, a read-only `potato shares`, uppercase share names rejected.
 
 ## Changes since rev 1
 
-- **Shares are bound to one app:** switching apps needs a new share or `-reset-guests`. [Review on #13, item 1]
+- **Shares are bound to one app:** switching apps needs a new share or `-reset-guests`. [Review on #13, item 1] _(Rev 3 drops `-reset-guests`.)_
 - **Adoption** is an explicit `potato share adopt`, copies and then commits, resumes after interruption, and leaves a marker so plain `potato host` can't mint a new identity afterwards. [#13 items 2 and D2; Devin: move or copy]
 - **App-linked sessions** have a concrete deliverable: one directly launched Factorio, with session tokens and helper-process tests. [#13 item 3]
 - **A desktop milestone** (PR 4) with an end-to-end check and structured CLI events. [#13 item 4; #10 reviews]
