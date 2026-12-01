@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/thevariableK/literate-octo-potato/internal/access"
 	"github.com/thevariableK/literate-octo-potato/internal/invite"
@@ -115,10 +116,12 @@ type hostSetup struct {
 	store       *access.Store
 	keys        hostKeys
 	lock        *fileLock
-	// resend is set when the ports changed since the last start: old
-	// invites carry the earlier ones.
-	resend bool
+	recordPath  string // "" in scripted mode
 }
+
+// resend reports whether the ports changed since friends were last shown
+// an invite: old invites carry the earlier ones.
+func (h *hostSetup) resend() bool { return h.rec.InviteStale }
 
 func (h *hostSetup) Release() { h.lock.Release() }
 
@@ -132,6 +135,51 @@ func approvedCount(s *access.Store) int {
 	return n
 }
 
+// lockFor returns the lock that guards the identity in keyFile, and how to
+// name that identity to people. It depends only on the key file, so every
+// way of starting the same identity takes the same lock.
+func lockFor(keyFile string) (path, who string) {
+	switch {
+	case keyFile == "":
+		return "", ""
+	case isDefaultKeyFile(keyFile):
+		return legacyLockPath(), "the default host identity"
+	case shareOf(keyFile) != "":
+		return shareLockPath(shareOf(keyFile)), fmt.Sprintf("share %q", shareOf(keyFile))
+	}
+	return keyFile + ".lock", keyFile
+}
+
+// lockRetries and lockRetryWait let a start ride out `potato shares`,
+// which holds a lock for a moment to see whether a host is running.
+var (
+	lockRetries   = 20
+	lockRetryWait = 25 * time.Millisecond
+)
+
+// takeLock takes the lock at path, reporting a running host as share-busy.
+func takeLock(path, who string) (*fileLock, error) {
+	for i := 0; ; i++ {
+		l, err := tryLock(path)
+		switch {
+		case err == nil:
+			return l, nil
+		case !errors.Is(err, errLocked):
+			return nil, fmt.Errorf("locking %s: %w", path, err)
+		case i >= lockRetries:
+			return nil, &codedError{Code: "share-busy", Msg: fmt.Sprintf("another potato is already using %s; stop it first", who)}
+		}
+		time.Sleep(lockRetryWait)
+	}
+}
+
+// defaultRecord is what plain `potato host` shared before records existed.
+func defaultRecord() serviceRecord {
+	tcp, _ := invite.ParsePorts(defaultTCP)
+	udp, _ := invite.ParsePorts(defaultUDP)
+	return newRecord(appCustom, netip.MustParseAddr("127.0.0.1"), tcp, udp, tcp[0])
+}
+
 // prepareHost takes the identity's lock, loads its guest list and service
 // record, decides whether the requested service may be shared with the
 // existing audience, loads the keys and records the service. Nothing is
@@ -141,7 +189,6 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 		o.set = map[string]bool{}
 	}
 	hs := &hostSetup{share: o.share}
-	var recordPath, lockPath, who string
 	legacy := false
 	switch {
 	case o.share != "":
@@ -157,34 +204,23 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 		dir := shareDir(o.share)
 		hs.keyFile = filepath.Join(dir, "host-key.json")
 		hs.friendsPath = filepath.Join(dir, "friends.json")
-		recordPath = filepath.Join(dir, "share.json")
-		lockPath = shareLockPath(o.share)
-		who = fmt.Sprintf("share %q", o.share)
+		hs.recordPath = filepath.Join(dir, "share.json")
 	default:
 		hs.keyFile = o.keyFile
 		hs.friendsPath = cmp.Or(o.friends, access.DefaultPath(o.keyFile))
-		switch {
-		case isDefaultKeyFile(o.keyFile) && !o.set["friends"]:
+		if isDefaultKeyFile(o.keyFile) && !o.set["friends"] {
 			legacy = true
-			recordPath = filepath.Join(filepath.Dir(o.keyFile), "share.json")
-			lockPath = legacyLockPath()
-			who = "the default host identity"
-		case o.keyFile != "":
-			lockPath = o.keyFile + ".lock"
-			who = o.keyFile
+			hs.recordPath = filepath.Join(filepath.Dir(o.keyFile), "share.json")
 		}
-		if o.keepGuests && recordPath == "" {
+		if o.keepGuests && hs.recordPath == "" {
 			return nil, errors.New("host: -keep-guests applies to saved shares; with -key-file or -friends you manage the guest list yourself")
 		}
 	}
 
-	if lockPath != "" {
-		l, lerr := tryLock(lockPath)
-		if errors.Is(lerr, errLocked) {
-			return nil, &codedError{Code: "share-busy", Msg: fmt.Sprintf("another potato host is already running %s; stop it first", who)}
-		}
+	if lockPath, who := lockFor(hs.keyFile); lockPath != "" {
+		l, lerr := takeLock(lockPath, who)
 		if lerr != nil {
-			return nil, fmt.Errorf("locking %s: %w", lockPath, lerr)
+			return nil, lerr
 		}
 		hs.lock = l
 		defer func() {
@@ -201,8 +237,8 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 
 	var prev serviceRecord
 	havePrev := false
-	if recordPath != "" {
-		prev, err = readRecord(recordPath)
+	if hs.recordPath != "" {
+		prev, err = readRecord(hs.recordPath)
 		switch {
 		case err == nil:
 			havePrev = true
@@ -217,11 +253,15 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if recordPath != "" {
-		guests := approvedCount(hs.store)
-		baseline := legacy && !havePrev && !o.set["tcp"] && !o.set["udp"] && hs.rec.Target.IsLoopback()
+	if hs.recordPath != "" {
+		// In open mode, whoever holds the current invite is audience too;
+		// nobody does yet for a brand-new identity or after -new.
+		k := hs.keyFile
+		existingInvite := o.mode != keysNew && (fileExists(k) || fileExists(backupPath(k)) || fileExists(stagingPath(k)))
+		a := audience{guests: approvedCount(hs.store), open: o.open && existingInvite}
+		baseline := legacy && !havePrev && hs.rec.equal(defaultRecord())
 		if !baseline {
-			if err := checkAudience(prev, havePrev, hs.rec, guests, o.open, o.keepGuests, o.share); err != nil {
+			if err := checkAudience(prev, havePrev, hs.rec, a, o.keepGuests, o.share); err != nil {
 				return nil, err
 			}
 		}
@@ -233,16 +273,35 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 		}
 	}
 
-	if recordPath != "" && !(havePrev && prev.equal(hs.rec)) {
-		if err := saveRecord(recordPath, hs.rec); err != nil {
-			return nil, fmt.Errorf("saving what this host shares to %s: %w. Nothing was shared", recordPath, err)
-		}
-		if !havePrev && legacy {
-			log.Printf("recorded what this host shares (%s on %v) in %s; later starts that reach approved friends with more will ask first", hs.rec.portList(), hs.rec.Target, recordPath)
+	if hs.recordPath != "" {
+		// Remember that friends need a new invite until one is shown, so a
+		// start that fails after this point still reminds the host next time.
+		hs.rec.InviteStale = havePrev && (portsChanged(prev, hs.rec) || prev.InviteStale)
+		if !havePrev || !prev.equal(hs.rec) || prev.InviteStale != hs.rec.InviteStale {
+			if err := saveRecord(hs.recordPath, hs.rec); err != nil {
+				return nil, fmt.Errorf("saving what this host shares to %s: %w. Nothing was shared", hs.recordPath, err)
+			}
+			if !havePrev && legacy {
+				log.Printf("recorded what this host shares (%s on %v) in %s; later starts that reach approved friends with more will ask first", hs.rec.portList(), hs.rec.Target, hs.recordPath)
+			}
 		}
 	}
-	hs.resend = havePrev && portsChanged(prev, hs.rec)
 	return hs, nil
+}
+
+// InviteShown records that the host has seen the current invite, clearing
+// the reminder to resend it.
+func (h *hostSetup) InviteShown() {
+	if h.recordPath == "" || !h.rec.InviteStale {
+		return
+	}
+	r := h.rec
+	r.InviteStale = false
+	if err := saveRecord(h.recordPath, r); err != nil {
+		log.Printf("warning: couldn't update %s (%v); the next start repeats the reminder to resend the invite", h.recordPath, err)
+		return
+	}
+	h.rec = r
 }
 
 // requested is the service this start asks for. With replay, the saved
@@ -292,40 +351,58 @@ func (o hostOpts) requested(prev serviceRecord, replay bool) (serviceRecord, err
 	return newRecord(app, target, tcp, udp, backend), nil
 }
 
+// audience is who a share already reaches: approved friends, and in open
+// mode anyone holding the current invite.
+type audience struct {
+	guests int
+	open   bool
+}
+
+func (a audience) empty() bool { return a.guests == 0 && !a.open }
+
+func (a audience) String() string {
+	friends := fmt.Sprintf("%d approved friends", a.guests)
+	if a.guests == 1 {
+		friends = "1 approved friend"
+	}
+	switch {
+	case a.open && a.guests > 0:
+		return friends + " and anyone with the invite (open mode)"
+	case a.open:
+		return "anyone with the invite (open mode)"
+	}
+	return friends
+}
+
 // checkAudience refuses to reach an existing audience with something new
-// unless the host says so (-keep-guests). The audience is the approved
-// friends, or anyone with the invite in open mode.
-func checkAudience(prev serviceRecord, havePrev bool, next serviceRecord, guests int, open, keep bool, share string) error {
+// unless the host says so (-keep-guests).
+func checkAudience(prev serviceRecord, havePrev bool, next serviceRecord, a audience, keep bool, share string) error {
 	elsewhere := "or use `-share <name>` for a separate identity and guest list"
 	if share != "" {
 		elsewhere = "or use a different -share name for a separate identity and guest list"
 	}
-	audience := fmt.Sprintf("%d approved friends", guests)
-	if open {
-		audience = "anyone with the invite (open mode)"
-		if guests > 0 {
-			audience = fmt.Sprintf("%d approved friends and anyone with the invite (open mode)", guests)
-		}
+	if a.empty() {
+		return nil
 	}
 	if !havePrev {
-		if guests == 0 || keep {
+		if keep {
 			return nil
 		}
 		return &codedError{Code: "audience-change", Msg: fmt.Sprintf(
 			"there's no record of what this host shared before, and %s would reach %s on %v. Add -keep-guests to share that with them, %s",
-			audience, next.portList(), next.Target, elsewhere)}
+			a, next.portList(), next.Target, elsewhere)}
 	}
 	c := compareRecords(prev, next)
-	if !c.any() || (guests == 0 && !open) {
+	if !c.any() {
 		return nil
 	}
 	if keep {
-		log.Printf("keeping %s for the changed share: %s", audience, c)
+		log.Printf("keeping %s for the changed share: %s", a, c)
 		return nil
 	}
 	return &codedError{Code: "audience-change", Msg: fmt.Sprintf(
 		"this start would %s, and %s would reach it. Add -keep-guests to keep them, %s",
-		c, audience, elsewhere)}
+		c, a, elsewhere)}
 }
 
 // runSharesCmd lists saved shares and whether each is running. It only
@@ -412,17 +489,25 @@ func removeShare(name, confirm string, in io.Reader, out io.Writer) error {
 		return errors.New("share remove: no config folder found")
 	}
 	dir := shareDir(name)
-	l, err := tryLock(shareLockPath(name))
-	if errors.Is(err, errLocked) {
-		return &codedError{Code: "share-busy", Msg: fmt.Sprintf("share %q is running; stop its potato host first", name)}
+	exists := func() error {
+		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("there's no share %q; `potato shares` lists them", name)
+		} else if err != nil {
+			return err
+		}
+		return nil
 	}
+	// Check before creating a lock file for a mistyped name, and again
+	// under the lock.
+	if err := exists(); err != nil {
+		return err
+	}
+	l, err := takeLock(shareLockPath(name), fmt.Sprintf("share %q", name))
 	if err != nil {
 		return err
 	}
 	defer l.Release()
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("there's no share %q; `potato shares` lists them", name)
-	} else if err != nil {
+	if err := exists(); err != nil {
 		return err
 	}
 	if confirm == "" {

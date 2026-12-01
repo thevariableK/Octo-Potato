@@ -37,6 +37,9 @@ type serviceRecord struct {
 	// Primary is the TCP port a game's launcher connects to (the invite's
 	// backend), if any.
 	Primary *endpoint `json:"primary,omitempty"`
+	// InviteStale is set while the ports differ from the last invite the
+	// host was shown, so the reminder to resend it survives a failed start.
+	InviteStale bool `json:"invite_stale,omitempty"`
 }
 
 func newRecord(app string, target netip.Addr, tcp, udp []uint16, backend uint16) serviceRecord {

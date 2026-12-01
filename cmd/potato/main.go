@@ -262,9 +262,10 @@ func runHost(ctx context.Context, args []string) error {
 	}
 	fmt.Printf("\nHosting TCP %s and UDP %s on %s%s.\nSend this to your friends:\n\n  %s\n\n",
 		joinPorts(tcpPorts), joinPorts(udpPorts), target, shareName, link)
-	if hs.resend {
-		fmt.Printf("The ports changed since the last start: send friends this new invite, since old ones carry the earlier ports.\n")
+	if hs.resend() {
+		fmt.Printf("The ports changed since your last invite: send friends this new one, since old ones carry the earlier ports.\n")
 	}
+	hs.InviteShown()
 	fmt.Printf("Your host ID is %s; a friend opening the link sees it too.\n", hostID(s.TailcatAddr()))
 	if *open {
 		fmt.Printf("Share the invite privately: with -open, anyone who has it can join.\n")

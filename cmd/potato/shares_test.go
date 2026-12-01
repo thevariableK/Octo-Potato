@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"tailscale.com/types/key"
 
@@ -133,7 +134,7 @@ func TestNamedShareRestartsSavedSettings(t *testing.T) {
 	if hs.keys.Node.Public() != id {
 		t.Error("identity changed across restarts")
 	}
-	if hs.resend {
+	if hs.resend() {
 		t.Error("asked to resend an unchanged invite")
 	}
 }
@@ -193,8 +194,8 @@ func TestAudienceChanges(t *testing.T) {
 
 	// Narrowing needs no decision, but the invite should be resent.
 	hs = start(t, shareOpts("game", map[string]string{"udp": ""}))
-	if !hs.resend || hs.rec.portList() != "tcp 7777" {
-		t.Errorf("narrowed: resend=%v ports=%s", hs.resend, hs.rec.portList())
+	if !hs.resend() || hs.rec.portList() != "tcp 7777" {
+		t.Errorf("narrowed: resend=%v ports=%s", hs.resend(), hs.rec.portList())
 	}
 	hs.Release()
 
@@ -422,5 +423,117 @@ func TestRecoveryHintNamesTheShare(t *testing.T) {
 	}
 	if got := hostCmd(defaultKeyFile(), "-new"); got != "`potato host -new`" {
 		t.Errorf("default hint = %s", got)
+	}
+}
+
+func TestOneLockPerIdentity(t *testing.T) {
+	useConfigDir(t)
+	legacy := start(t, shareOpts("", nil))
+	// Scripted mode on the default key is still the default identity.
+	_, err := prepareHost(shareOpts("", map[string]string{"friends": filepath.Join(t.TempDir(), "f.json")}))
+	wantCode(t, err, "share-busy")
+	legacy.Release()
+
+	game := start(t, shareOpts("game", nil))
+	_, err = prepareHost(shareOpts("", map[string]string{"key-file": filepath.Join(shareDir("game"), "host-key.json")}))
+	wantCode(t, err, "share-busy")
+	game.Release()
+}
+
+func TestLockRetriesBriefly(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x.lock")
+	l, err := tryLock(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(3 * lockRetryWait)
+		l.Release() // like `potato shares` probing for a moment
+	}()
+	l2, err := takeLock(p, "x")
+	if err != nil {
+		t.Fatalf("a brief holder made the start fail: %v", err)
+	}
+	l2.Release()
+}
+
+func TestLegacyBaselineIsTheDefaultService(t *testing.T) {
+	for name, flags := range map[string]map[string]string{
+		"explicit defaults": {"tcp": defaultTCP, "udp": defaultUDP, "target": "127.0.0.1"},
+		"no flags":          nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			useConfigDir(t)
+			hs := start(t, shareOpts("", nil))
+			addGuest(t, hs)
+			hs.Release()
+			os.Remove(filepath.Join(configDir(), "share.json"))
+			start(t, shareOpts("", flags)).Release()
+		})
+	}
+	useConfigDir(t)
+	hs := start(t, shareOpts("", nil))
+	addGuest(t, hs)
+	hs.Release()
+	os.Remove(filepath.Join(configDir(), "share.json"))
+	_, err := prepareHost(shareOpts("", map[string]string{"target": "127.0.0.2"}))
+	wantCode(t, err, "audience-change")
+}
+
+func TestOpenShareWithoutRecord(t *testing.T) {
+	useConfigDir(t)
+	o := shareOpts("pub", nil)
+	o.open = true
+	start(t, o).Release() // brand new: nobody has the invite yet
+	os.Remove(filepath.Join(shareDir("pub"), "share.json"))
+	o = shareOpts("pub", map[string]string{"target": "10.0.0.5"})
+	o.open = true
+	_, err := prepareHost(o)
+	wantCode(t, err, "audience-change")
+	if !strings.Contains(err.Error(), "anyone with the invite") {
+		t.Errorf("error doesn't name the open audience: %v", err)
+	}
+	o.mode = keysNew // a new invite has no holders yet
+	start(t, o).Release()
+}
+
+func TestResendReminderSurvivesFailedStart(t *testing.T) {
+	useConfigDir(t)
+	start(t, shareOpts("game", nil)).Release()
+	hs := start(t, shareOpts("game", map[string]string{"udp": ""}))
+	hs.Release() // the tunnel never started: no invite shown
+	hs = start(t, shareOpts("game", nil))
+	if !hs.resend() {
+		t.Fatal("the reminder to resend was lost")
+	}
+	hs.InviteShown()
+	hs.Release()
+	hs = start(t, shareOpts("game", nil))
+	defer hs.Release()
+	if hs.resend() {
+		t.Error("reminder repeated after the invite was shown")
+	}
+}
+
+func TestRemoveMissingShareCreatesNothing(t *testing.T) {
+	useConfigDir(t)
+	if err := removeShare("typo", "typo", nil, &bytes.Buffer{}); err == nil {
+		t.Fatal("removed a missing share")
+	}
+	if _, err := os.Stat(shareLockPath("typo")); !os.IsNotExist(err) {
+		t.Error("a lock file was created for a missing share")
+	}
+}
+
+func TestAudienceWording(t *testing.T) {
+	for a, want := range map[audience]string{
+		{guests: 1}:             "1 approved friend",
+		{guests: 2}:             "2 approved friends",
+		{open: true}:            "anyone with the invite (open mode)",
+		{guests: 1, open: true}: "1 approved friend and anyone with the invite (open mode)",
+	} {
+		if got := a.String(); got != want {
+			t.Errorf("%+v = %q, want %q", a, got, want)
+		}
 	}
 }
