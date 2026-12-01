@@ -302,12 +302,33 @@ The companion is the "app selection flow" D1 waits for.
 | PR 4 | Companion uses `internal/apps` and `-events json`; end-to-end check | The §4 check passes on two machines |
 | Field tests | Jellyfin (playback and seeking, with a custom host port), Factorio (load, play, rejoin, UDP size counters during map transfer), Fika (existing checklist), and a non-Fika TCP share on a PC with SPT installed | Results in the compatibility table; profiles promoted to `tested` |
 
+| Docs | An upgrade note for existing hosts (what changes, when to adopt, what `-keep-guests` means); what a field-test record must contain for a profile to move from `candidate` to `tested` | Shipped with PR 1 and PR 2 respectively |
+
 PRs 1, 1b and 2 don't depend on #10. PR 1b and PR 2 each need only PR 1. PR 4 follows #10's review fixes.
+
+## To verify before PR 2
+
+The plan assumes these facts. Each is a short check, and a "no" changes the design, so they come before the code that depends on them.
+
+| Check | Why it matters | If it fails |
+|---|---|---|
+| **Does Factorio's Steam build relaunch through Steam** when its executable is started directly? | PR 3 needs a process whose exit means "the game closed". | Steam users only get "connected until you disconnect". Pick a different pilot game for PR 3, or move launcher handoff forward. |
+| **Does Jellyfin's web client play and seek through the tunnel** at `127.0.0.1:8096`, and under a `*.localhost` name? | It's the only `open-url` profile, and the test for open question 1. | Jellyfin stays `copy-address` or leaves the first catalog. |
+| **Do Chrome, Edge, Firefox and Safari resolve `*.localhost` to loopback** when the listener is on `127.0.0.1` only? | Open question 1. | Keep `127.0.0.1`. |
+| **Can two `potato host` processes with different identities run at once** on one machine and one relay? | Shares make this the normal case; potato has only ever run one tunnel server per machine. | A blocker for hosting two shares together. It would need fixing in the tunnel layer before PR 1 is useful. |
+| **Does a Factorio map transfer fit the tunnel's UDP size limit?** Check the host's oversize-drop counter while a friend joins a large save. | A failure removes Factorio from the catalog. It's also in the field tests, but is cheap to learn now. | Choose another UDP profile for the first catalog and for PR 3. |
+| **Does the share lock hold on a synced or network config folder** (OneDrive-redirected `AppData`, a network home)? | The per-share lock is what protects `friends.json`. | Fall back to refusing to start when the lock can't be taken, with a message naming the folder. |
 
 ## Remaining open questions
 
 1. **A per-host address for `open-url`.** Opening `http://<app>-<hostid>.localhost:<port>/` instead of `http://127.0.0.1:<port>/` would give each host its own cookie and storage scope. Browsers resolve `*.localhost` to loopback without DNS. Proposal: adopt it if a check passes on Chrome, Edge, Firefox and Safari, and Jellyfin's web client works under that host name; otherwise keep `127.0.0.1` with the confirmation wording above.
 2. **Should scripted mode get the service rule?** A key at a custom `-key-file` path has no record and no guard. Proposal: no. Those hosts manage their own files, and the README says so.
+3. **Which ports does a restart use?** After `-share media -app jellyfin -tcp 9000`, a later `-share media` with no port flags could use the recorded 9000 or the catalog's 8096. The same arises if a catalog entry's default port changes in a later release. Proposal: **the record wins**, since the invite already sent lists those ports. `potato host` logs "using TCP 9000 from last time", and `-tcp 8096` moves it back. It follows that `-share <name>` alone restarts a saved share without repeating `-app`.
+4. **Machine-readable output outside a running host.** The companion must list shares and apps, and show why a start was refused (the service rule, the lock, the adoption marker). Proposal: `potato shares -json` and `potato apps -json`; and under `-events json`, a refusal is one error event with a stable code (`share-running`, `needs-keep-guests`, `app-mismatch`, `adopted`) before a non-zero exit.
+5. **Two joins that need the same local port.** A friend with invites from two hosts' Jellyfin can't join both, because the local port equals the host's. Profiles make this collision far more likely than it is today. Proposal: keep port mapping out of this plan, make the busy-port message name the other potato join that holds the port, and move local-to-remote port mapping to the top of [Later](#later).
+6. **Host-wide names and blocks.** Guest lists are per share, so a friend kicked from one share can still ask to join another, and the host names the same person again in every share. Proposal: not in this plan. If it's added later, share **names and blocks** across shares but never approvals.
+7. **`-open` and the service rule.** The rule counts approved friends, but an open share admits anyone with the invite. Proposal: the rule ignores `-open`. It protects saved approvals; open mode's protection is the invite itself, as today. The start banner already says anyone with the invite gets in.
+8. **The handoff window in PR 3.** A game that crashes on startup looks the same as a launcher handing off. Proposal: 10 seconds, and potato says which it assumed: "Factorio closed right after starting. If it handed off to a launcher, you're still connected; otherwise press Disconnect."
 
 ## Changes since rev 2
 
@@ -326,6 +347,12 @@ From the third review on #13:
 - **The handoff rule** for a game that exits at once, and process isolation on Windows. [item 10]
 - **`open-url`:** the confirmation says the page is served by the host, and a per-host address is an open question. [item 11]
 - **Smaller:** a host-side TCP check, a read-only `potato shares`, uppercase share names rejected.
+
+Added after rev 3 was posted:
+
+- **[To verify before PR 2](#to-verify-before-pr-2):** six checks the design depends on.
+- **Open questions 3–8**, each with a proposal.
+- **A docs row** in the delivery table.
 
 ## Changes since rev 1
 
