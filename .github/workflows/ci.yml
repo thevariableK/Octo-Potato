@@ -18,6 +18,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # test-privacy.sh builds a Windows binary to scan, and binary scans
+      # need Python 3; pin both rather than relying on the runner image.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
       - name: exercise privacy checks with synthetic data
         run: bash scripts/test-privacy.sh
       - name: no binaries, large files or personal details
