@@ -37,9 +37,9 @@ type serviceRecord struct {
 	// Primary is the TCP port a game's launcher connects to (the invite's
 	// backend), if any.
 	Primary *endpoint `json:"primary,omitempty"`
-	// InviteStale is set while the ports differ from the last invite the
-	// host was shown, so the reminder to resend it survives a failed start.
-	InviteStale bool `json:"invite_stale,omitempty"`
+	// LastInvite holds the ports of the last invite the host was shown,
+	// while they differ from Ports: friends still hold that one.
+	LastInvite *invitePorts `json:"last_invite,omitempty"`
 }
 
 func newRecord(app string, target netip.Addr, tcp, udp []uint16, backend uint16) serviceRecord {
@@ -218,6 +218,26 @@ func compareRecords(prev, next serviceRecord) audienceChange {
 	return c
 }
 
-func portsChanged(prev, next serviceRecord) bool {
-	return !slices.Equal(prev.Ports, next.Ports) || prev.backend() != next.backend()
+// invitePorts is the part of a record an invite carries.
+type invitePorts struct {
+	Ports   []endpoint `json:"ports"`
+	Primary *endpoint  `json:"primary,omitempty"`
+}
+
+func (r serviceRecord) invitePorts() *invitePorts {
+	return &invitePorts{Ports: slices.Clone(r.Ports), Primary: r.Primary}
+}
+
+func (p *invitePorts) equal(o *invitePorts) bool {
+	if p == nil || o == nil {
+		return p == o
+	}
+	var pp, op endpoint
+	if p.Primary != nil {
+		pp = *p.Primary
+	}
+	if o.Primary != nil {
+		op = *o.Primary
+	}
+	return slices.Equal(p.Ports, o.Ports) && pp == op
 }

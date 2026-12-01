@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -535,5 +536,71 @@ func TestAudienceWording(t *testing.T) {
 		if got := a.String(); got != want {
 			t.Errorf("%+v = %q, want %q", a, got, want)
 		}
+	}
+}
+
+func TestRelativeKeyFileFindsTheSameLock(t *testing.T) {
+	useConfigDir(t)
+	legacy := start(t, shareOpts("", nil))
+	defer legacy.Release()
+	game := start(t, shareOpts("game", nil))
+	defer game.Release()
+	t.Chdir(configDir())
+	for _, kf := range []string{"host-key.json", filepath.Join("shares", "game", "host-key.json")} {
+		_, err := prepareHost(shareOpts("", map[string]string{"key-file": kf}))
+		wantCode(t, err, "share-busy")
+	}
+}
+
+func TestExplicitDefaultKeyFileIsScripted(t *testing.T) {
+	useConfigDir(t)
+	hs := start(t, shareOpts("", nil))
+	addGuest(t, hs)
+	hs.Release()
+	rec := filepath.Join(configDir(), "share.json")
+	os.Remove(rec)
+	start(t, shareOpts("", map[string]string{"key-file": defaultKeyFile(), "tcp": "7777"})).Release()
+	if _, err := os.Stat(rec); !os.IsNotExist(err) {
+		t.Error("an explicit -key-file wrote the service record")
+	}
+}
+
+func TestScriptedModeStartsWhenItCantLock(t *testing.T) {
+	useConfigDir(t)
+	kf := filepath.Join(t.TempDir(), "k.json")
+	os.Mkdir(kf+".lock", 0o700) // the lock file can't be created
+	hs := start(t, shareOpts("", map[string]string{"key-file": kf}))
+	hs.Release()
+	if hs.keys.Node.IsZero() {
+		t.Error("no identity")
+	}
+}
+
+func TestReturningToShownPortsNeedsNoReminder(t *testing.T) {
+	useConfigDir(t)
+	hs := start(t, shareOpts("game", nil))
+	hs.InviteShown()
+	hs.Release()
+	start(t, shareOpts("game", map[string]string{"tcp": "6969,7000"})).Release() // failed start
+	hs = start(t, shareOpts("game", map[string]string{"tcp": "6969"}))
+	defer hs.Release()
+	if hs.resend() {
+		t.Error("reminded to resend an invite friends already hold")
+	}
+}
+
+func TestRemovePromptDoesntHoldTheLock(t *testing.T) {
+	useConfigDir(t)
+	start(t, shareOpts("game", nil)).Release()
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- removeShare("game", "", pr, io.Discard) }()
+	time.Sleep(100 * time.Millisecond) // the prompt is waiting
+	if busy, _ := isLocked(shareLockPath("game")); busy {
+		t.Error("share reported running while the removal prompt waits")
+	}
+	pw.Write([]byte("game\n"))
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

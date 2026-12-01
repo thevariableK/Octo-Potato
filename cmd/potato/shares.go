@@ -68,7 +68,15 @@ func shareDir(name string) string      { return filepath.Join(sharesDir(), name)
 func shareLockPath(name string) string { return filepath.Join(configDir(), "locks", name+".lock") }
 func legacyLockPath() string           { return filepath.Join(configDir(), "host.lock") }
 
+// samePath reports whether a and b name the same file, however each was
+// spelled (relative or absolute, and on Windows in any case).
 func samePath(a, b string) bool {
+	if aa, err := filepath.Abs(a); err == nil {
+		a = aa
+	}
+	if bb, err := filepath.Abs(b); err == nil {
+		b = bb
+	}
 	a, b = filepath.Clean(a), filepath.Clean(b)
 	if runtime.GOOS == "windows" {
 		return strings.EqualFold(a, b)
@@ -121,7 +129,7 @@ type hostSetup struct {
 
 // resend reports whether the ports changed since friends were last shown
 // an invite: old invites carry the earlier ones.
-func (h *hostSetup) resend() bool { return h.rec.InviteStale }
+func (h *hostSetup) resend() bool { return h.rec.LastInvite != nil }
 
 func (h *hostSetup) Release() { h.lock.Release() }
 
@@ -208,7 +216,7 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 	default:
 		hs.keyFile = o.keyFile
 		hs.friendsPath = cmp.Or(o.friends, access.DefaultPath(o.keyFile))
-		if isDefaultKeyFile(o.keyFile) && !o.set["friends"] {
+		if isDefaultKeyFile(o.keyFile) && !o.set["key-file"] && !o.set["friends"] {
 			legacy = true
 			hs.recordPath = filepath.Join(filepath.Dir(o.keyFile), "share.json")
 		}
@@ -219,15 +227,22 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 
 	if lockPath, who := lockFor(hs.keyFile); lockPath != "" {
 		l, lerr := takeLock(lockPath, who)
-		if lerr != nil {
+		scripted := lockPath == hs.keyFile+".lock"
+		switch {
+		case lerr != nil && scripted && errorCode(lerr) == "":
+			// A script's key may sit in a folder potato can't write to;
+			// that worked before locks existed, so keep it working.
+			log.Printf("warning: %v; starting without protection against a second potato using %s", lerr, hs.keyFile)
+		case lerr != nil:
 			return nil, lerr
+		default:
+			hs.lock = l
+			defer func() {
+				if err != nil {
+					l.Release()
+				}
+			}()
 		}
-		hs.lock = l
-		defer func() {
-			if err != nil {
-				l.Release()
-			}
-		}()
 	}
 
 	hs.store, err = access.Load(hs.friendsPath, o.open, writeFileAtomic)
@@ -274,10 +289,19 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 	}
 
 	if hs.recordPath != "" {
-		// Remember that friends need a new invite until one is shown, so a
-		// start that fails after this point still reminds the host next time.
-		hs.rec.InviteStale = havePrev && (portsChanged(prev, hs.rec) || prev.InviteStale)
-		if !havePrev || !prev.equal(hs.rec) || prev.InviteStale != hs.rec.InviteStale {
+		// Keep the ports of the last invite the host was shown until a new
+		// one is, so a start that fails after this point still reminds the
+		// host next time, and returning to the old ports needs no reminder.
+		if havePrev {
+			shown := prev.LastInvite
+			if shown == nil {
+				shown = prev.invitePorts()
+			}
+			if !shown.equal(hs.rec.invitePorts()) {
+				hs.rec.LastInvite = shown
+			}
+		}
+		if !havePrev || !prev.equal(hs.rec) || !prev.LastInvite.equal(hs.rec.LastInvite) {
 			if err := saveRecord(hs.recordPath, hs.rec); err != nil {
 				return nil, fmt.Errorf("saving what this host shares to %s: %w. Nothing was shared", hs.recordPath, err)
 			}
@@ -292,11 +316,11 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 // InviteShown records that the host has seen the current invite, clearing
 // the reminder to resend it.
 func (h *hostSetup) InviteShown() {
-	if h.recordPath == "" || !h.rec.InviteStale {
+	if h.recordPath == "" || h.rec.LastInvite == nil {
 		return
 	}
 	r := h.rec
-	r.InviteStale = false
+	r.LastInvite = nil
 	if err := saveRecord(h.recordPath, r); err != nil {
 		log.Printf("warning: couldn't update %s (%v); the next start repeats the reminder to resend the invite", h.recordPath, err)
 		return
@@ -497,18 +521,15 @@ func removeShare(name, confirm string, in io.Reader, out io.Writer) error {
 		}
 		return nil
 	}
-	// Check before creating a lock file for a mistyped name, and again
-	// under the lock.
+	busy := &codedError{Code: "share-busy", Msg: fmt.Sprintf("share %q is running; stop its potato host first", name)}
+	// Check before prompting (and before creating a lock file for a
+	// mistyped name), then again under the lock: the prompt doesn't hold
+	// it, so the share isn't reported running while the user types.
 	if err := exists(); err != nil {
 		return err
 	}
-	l, err := takeLock(shareLockPath(name), fmt.Sprintf("share %q", name))
-	if err != nil {
-		return err
-	}
-	defer l.Release()
-	if err := exists(); err != nil {
-		return err
+	if running, _ := isLocked(shareLockPath(name)); running {
+		return busy
 	}
 	if confirm == "" {
 		fmt.Fprintf(out, "Removing share %q deletes its identity and guest list: its invites stop working for good.\nType the share's name to confirm: ", name)
@@ -517,6 +538,17 @@ func removeShare(name, confirm string, in io.Reader, out io.Writer) error {
 	}
 	if confirm != name {
 		return fmt.Errorf("share %q not removed: the confirmation didn't match", name)
+	}
+	l, err := takeLock(shareLockPath(name), fmt.Sprintf("share %q", name))
+	if errorCode(err) == "share-busy" {
+		return busy
+	}
+	if err != nil {
+		return err
+	}
+	defer l.Release()
+	if err := exists(); err != nil {
+		return err
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("removing %s: %w", dir, err)
