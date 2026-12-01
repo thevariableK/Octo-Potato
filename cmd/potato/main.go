@@ -27,10 +27,10 @@ import (
 	"github.com/tailscale/tailcat"
 	"tailscale.com/types/key"
 
-	"github.com/thevariableK/literate-octo-potato/internal/access"
-	"github.com/thevariableK/literate-octo-potato/internal/forward"
-	"github.com/thevariableK/literate-octo-potato/internal/invite"
-	"github.com/thevariableK/literate-octo-potato/internal/session"
+	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/forward"
+	"github.com/thevariableK/Octo-Potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/session"
 )
 
 const (

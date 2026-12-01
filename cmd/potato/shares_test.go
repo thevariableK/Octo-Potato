@@ -12,7 +12,7 @@ import (
 
 	"tailscale.com/types/key"
 
-	"github.com/thevariableK/literate-octo-potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/access"
 )
 
 // useConfigDir points potato's config folder at a fresh temp folder.

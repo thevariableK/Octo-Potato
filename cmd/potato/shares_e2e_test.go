@@ -9,7 +9,7 @@ import (
 	"tailscale.com/tstest/integration"
 	"tailscale.com/types/key"
 
-	"github.com/thevariableK/literate-octo-potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/access"
 )
 
 // TestSharesKeepSeparateGuestLists runs two shares at once against the same

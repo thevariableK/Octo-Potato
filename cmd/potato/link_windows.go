@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/thevariableK/literate-octo-potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/invite"
 )
 
 // linkKeyPath is where per-user URL handlers live. HKCU needs no admin

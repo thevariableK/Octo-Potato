@@ -1,4 +1,4 @@
-module github.com/thevariableK/literate-octo-potato
+module github.com/thevariableK/Octo-Potato
 
 go 1.27.4
 

@@ -11,8 +11,8 @@ import (
 
 	"github.com/tailscale/tailcat"
 
-	"github.com/thevariableK/literate-octo-potato/internal/access"
-	"github.com/thevariableK/literate-octo-potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/invite"
 )
 
 // hostID is the short ID of the host's key in an invite. The host's banner

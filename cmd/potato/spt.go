@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/thevariableK/literate-octo-potato/internal/launcher"
+	"github.com/thevariableK/Octo-Potato/internal/launcher"
 )
 
 // sptCandidates are the folders searched for the SPT launcher's settings

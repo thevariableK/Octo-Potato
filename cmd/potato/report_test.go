@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/thevariableK/literate-octo-potato/internal/forward"
+	"github.com/thevariableK/Octo-Potato/internal/forward"
 )
 
 type fakeStats struct {
