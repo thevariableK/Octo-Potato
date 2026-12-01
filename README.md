@@ -95,6 +95,37 @@ approving once. The console reads from the terminal, so run `potato host` in
 one; without it, only `-open` lets new friends in. `potato host -open` skips
 approval and lets in anyone with the invite (you can still `kick`).
 
+**Saved shares.** To host more than one thing, or to restart without retyping
+ports, give the share a name:
+
+```sh
+potato host -share mygame -tcp 7777 -udp 7777   # first start saves the settings
+potato host -share mygame                       # later starts repeat them
+potato shares                                   # list shares, and which are running
+potato share remove mygame                      # asks you to type the name again
+```
+
+Each share has its own identity (so its own invite) and its own guest list in
+`shares/<name>/` in your config folder: approving a friend for one share
+doesn't let them into another. Names are 1-32 lowercase letters, digits, `-`
+or `_`. Flags on a later start change just those settings. Narrowing the ports
+is always fine (potato reminds you to resend the invite). Pointing approved
+friends at a new `-target`, or at ports they couldn't reach before, needs
+`-keep-guests`; otherwise use a new share name. The same applies to an `-open`
+share even with no saved approvals. Only one potato can run a given share (or
+the default identity) at a time.
+
+**Upgrading from an earlier potato.** Plain `potato host` keeps using
+`host-key.json` and `friends.json` as before, so your invite and approvals
+carry over. It now also saves what it shares in `share.json` next to them and
+compares later starts against it, but never replays it: plain `potato host`
+still means the default ports, and flags state the whole port set. The first
+start after upgrading records the defaults without asking. If that first start
+uses other ports or another `-target` and you have approved friends, potato
+asks for `-keep-guests` first. `-key-file`/`-friends` remain for scripts: they
+skip the record and you manage the guest list yourself; they can't be combined
+with `-share`.
+
 ## Joining
 
 One-time setup on Windows, no admin needed:

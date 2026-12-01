@@ -75,6 +75,10 @@ func main() {
 		return
 	case "launcher":
 		err = runLauncherCmd(os.Args[2:])
+	case "shares":
+		err = runSharesCmd(os.Args[2:], os.Stdout)
+	case "share":
+		err = runShareCmd(os.Args[2:], os.Stdin, os.Stdout)
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -92,8 +96,13 @@ func main() {
 
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
-  potato host [-tcp 6969] [-udp 25565] [-backend port] [-target 127.0.0.1]
-            [-key-file path] [-new|-restore] [-open] [-friends path] [-copy=false]
+  potato host [-share name] [-tcp 6969] [-udp 25565] [-backend port] [-target 127.0.0.1]
+            [-new|-restore] [-open] [-keep-guests] [-copy=false]
+  potato host -key-file path [-friends path] ...
+                       scripted mode: you manage the identity and guest list
+  potato shares        list saved shares and whether each is running
+  potato share remove [-confirm name] <name>
+                       delete a stopped share (its invites stop working)
   potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path]
             [-spt folder|off] [-udp-stats] <invite>
   potato link <potato://invite>
@@ -169,7 +178,9 @@ func runHost(ctx context.Context, args []string) error {
 	tcpFlag := fs.String("tcp", defaultTCP, "comma-separated TCP ports to share")
 	udpFlag := fs.String("udp", defaultUDP, "comma-separated UDP ports to share")
 	targetFlag := fs.String("target", "127.0.0.1", "address the game server listens on")
-	keyFile := fs.String("key-file", defaultKeyFile(), "where to keep the host identity (empty: new invite every run)")
+	shareFlag := fs.String("share", "", "a saved share: its own identity, guest list and settings, reused on the next start")
+	keepGuests := fs.Bool("keep-guests", false, "let approved friends (or open mode) reach a changed target or added ports")
+	keyFile := fs.String("key-file", defaultKeyFile(), "where to keep the host identity (empty: new invite every run); you manage the guest list yourself")
 	fresh := fs.Bool("new", false, "generate a new identity, invalidating old invites")
 	restore := fs.Bool("restore", false, "use the backup identity when the key file is missing (keeps the current invite)")
 	open := fs.Bool("open", false, "let anyone with the invite in, without approving each friend")
@@ -181,38 +192,36 @@ func runHost(ctx context.Context, args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("host: unexpected argument %q", fs.Arg(0))
 	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
-	tcpPorts, err := invite.ParsePorts(*tcpFlag)
+	mode := keysLoad
+	switch {
+	case *fresh && *restore:
+		return errors.New("host: -new and -restore can't be combined")
+	case *restore && *keyFile == "" && *shareFlag == "":
+		return errors.New("host: -restore needs a key file to restore (-key-file is empty)")
+	case *fresh:
+		mode = keysNew
+	case *restore:
+		mode = keysRestore
+	}
+	hs, err := prepareHost(hostOpts{
+		tcp: *tcpFlag, udp: *udpFlag, target: *targetFlag, backend: *backendFlag, set: set,
+		keyFile: *keyFile, friends: *friendsFlag, share: *shareFlag,
+		open: *open, keepGuests: *keepGuests, mode: mode,
+	})
 	if err != nil {
 		return err
 	}
-	udpPorts, err := invite.ParsePorts(*udpFlag)
-	if err != nil {
-		return err
-	}
-	target, err := netip.ParseAddr(*targetFlag)
-	if err != nil {
-		return fmt.Errorf("-target: %w", err)
-	}
-	if err := checkTarget(target); err != nil {
-		return err
-	}
-	if len(tcpPorts) == 0 && len(udpPorts) == 0 {
-		return errors.New("nothing to share: -tcp and -udp are both empty")
-	}
-	backend, err := pickBackend(*backendFlag, tcpPorts)
-	if err != nil {
-		return err
-	}
+	defer hs.Release()
+	tcpPorts, udpPorts := hs.rec.ports("tcp"), hs.rec.ports("udp")
+	target, backend := hs.rec.Target, hs.rec.backend()
 	if !target.IsLoopback() {
 		log.Printf("note: forwarding friends to %v, another machine on your network", target)
 	}
 
-	friendsPath := cmp.Or(*friendsFlag, access.DefaultPath(*keyFile))
-	store, err := access.Load(friendsPath, *open, writeFileAtomic)
-	if err != nil {
-		return err
-	}
+	friendsPath, store := hs.friendsPath, hs.store
 	store.OnPending = func(e access.Entry) {
 		if *open {
 			log.Printf("friend %s connected (open mode; `kick %s` to remove them)", e.Label(), access.ID(e.Key))
@@ -225,23 +234,8 @@ func runHost(ctx context.Context, args []string) error {
 	s := &tailcat.Server{Logf: tunnelLogf(*verbose), UDPIdleTimeout: udpIdle, AllowClient: store.Allow}
 	h.Configure(s)
 
-	mode := keysLoad
-	switch {
-	case *fresh && *restore:
-		return errors.New("host: -new and -restore can't be combined")
-	case *restore && *keyFile == "":
-		return errors.New("host: -restore needs a key file to restore (-key-file is empty)")
-	case *fresh:
-		mode = keysNew
-	case *restore:
-		mode = keysRestore
-	}
-	var keys hostKeys
-	if *keyFile != "" {
-		keys, err = loadOrCreateKeys(*keyFile, mode)
-		if err != nil {
-			return err
-		}
+	keys, keyPath := hs.keys, hs.keyFile
+	if keyPath != "" {
 		s.Key, s.PresharedKey = keys.Node, keys.PSK
 		s.Region = keys.Region
 	} else {
@@ -252,18 +246,25 @@ func runHost(ctx context.Context, args []string) error {
 	}
 	defer s.Close()
 
-	if *keyFile != "" && keys.Region == nil {
+	if keyPath != "" && keys.Region == nil {
 		if ci, err := tailcat.ParseAddr(s.TailcatAddr()); err == nil && len(ci.Region) == 1 {
 			keys.Region = ci.Region[0]
-			if err := saveKeys(*keyFile, keys); err != nil {
-				log.Printf("warning: could not pin relay region in %s: %v", *keyFile, err)
+			if err := saveKeys(keyPath, keys); err != nil {
+				log.Printf("warning: could not pin relay region in %s: %v", keyPath, err)
 			}
 		}
 	}
 
 	link := invite.Format(s.TailcatAddr(), tcpPorts, udpPorts, backend)
-	fmt.Printf("\nHosting TCP %s and UDP %s on %s.\nSend this to your friends:\n\n  %s\n\n",
-		joinPorts(tcpPorts), joinPorts(udpPorts), target, link)
+	shareName := ""
+	if hs.share != "" {
+		shareName = fmt.Sprintf(" (share %q)", hs.share)
+	}
+	fmt.Printf("\nHosting TCP %s and UDP %s on %s%s.\nSend this to your friends:\n\n  %s\n\n",
+		joinPorts(tcpPorts), joinPorts(udpPorts), target, shareName, link)
+	if hs.resend {
+		fmt.Printf("The ports changed since the last start: send friends this new invite, since old ones carry the earlier ports.\n")
+	}
 	fmt.Printf("Your host ID is %s; a friend opening the link sees it too.\n", hostID(s.TailcatAddr()))
 	if *open {
 		fmt.Printf("Share the invite privately: with -open, anyone who has it can join.\n")
@@ -277,7 +278,10 @@ func runHost(ctx context.Context, args []string) error {
 			log.Printf("couldn't copy the invite to the clipboard: %v", err)
 		}
 	}
-	if *keyFile != "" {
+	switch {
+	case hs.share != "":
+		fmt.Printf("(The invite stays valid across restarts. `potato host -share %s` starts this share again; add -new to revoke the invite.)\n", hs.share)
+	case keyPath != "":
 		fmt.Printf("(The invite stays valid across restarts; run with -new to revoke it.)\n")
 	}
 	if *open {

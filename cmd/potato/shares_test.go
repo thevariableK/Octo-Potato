@@ -1,0 +1,426 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"tailscale.com/types/key"
+
+	"github.com/thevariableK/literate-octo-potato/internal/access"
+)
+
+// useConfigDir points potato's config folder at a fresh temp folder.
+func useConfigDir(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	t.Setenv("APPDATA", d)         // Windows
+	t.Setenv("XDG_CONFIG_HOME", d) // Linux
+	t.Setenv("HOME", d)            // macOS: ~/Library/Application Support
+	if configDir() == "" || !strings.HasPrefix(configDir(), d) {
+		t.Skipf("can't redirect the config folder here (%q)", configDir())
+	}
+	return configDir()
+}
+
+// shareOpts is `potato host -share name` plus the given flags.
+func shareOpts(name string, flags map[string]string) hostOpts {
+	o := hostOpts{tcp: defaultTCP, udp: defaultUDP, target: "127.0.0.1", share: name, set: map[string]bool{}}
+	if name == "" {
+		o.keyFile = defaultKeyFile()
+	}
+	for k, v := range flags {
+		o.set[k] = true
+		switch k {
+		case "tcp":
+			o.tcp = v
+		case "udp":
+			o.udp = v
+		case "target":
+			o.target = v
+		case "key-file":
+			o.keyFile = v
+		case "friends":
+			o.friends = v
+		}
+	}
+	return o
+}
+
+func start(t *testing.T, o hostOpts) *hostSetup {
+	t.Helper()
+	hs, err := prepareHost(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hs
+}
+
+// addGuest approves a new friend on a running host.
+func addGuest(t *testing.T, hs *hostSetup) {
+	t.Helper()
+	k := key.NewNode().Public()
+	hs.store.Allow(k)
+	if _, err := hs.store.Approve(access.ID(k), ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantCode(t *testing.T, err error, code string) {
+	t.Helper()
+	if got := errorCode(err); got != code {
+		t.Fatalf("err = %v (code %q), want code %q", err, got, code)
+	}
+}
+
+func TestShareNames(t *testing.T) {
+	for _, ok := range []string{"a", "fika", "my-game_2", "0", "com", "com10", "lpt", strings.Repeat("a", 32)} {
+		if err := checkShareName(ok); err != nil {
+			t.Errorf("%q rejected: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "Fika", "-a", "_a", "a.b", "a/b", `a\b`, "..", "con", "nul", "com1", "lpt9", "a b", strings.Repeat("a", 33)} {
+		if err := checkShareName(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestLockIsExclusive(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "locks", "x.lock")
+	if busy, err := isLocked(p); err != nil || busy {
+		t.Fatalf("missing lock: busy=%v err=%v", busy, err)
+	}
+	l, err := tryLock(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tryLock(p); !errors.Is(err, errLocked) {
+		t.Fatalf("second lock: %v", err)
+	}
+	if busy, _ := isLocked(p); !busy {
+		t.Error("isLocked doesn't see the held lock")
+	}
+	l.Release()
+	l.Release()
+	if busy, _ := isLocked(p); busy {
+		t.Error("lock still held after Release")
+	}
+	l2, err := tryLock(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2.Release()
+}
+
+func TestNamedShareRestartsSavedSettings(t *testing.T) {
+	useConfigDir(t)
+	hs := start(t, shareOpts("game", map[string]string{"tcp": "7777", "udp": "7778,7779", "target": "127.0.0.2"}))
+	id := hs.keys.Node.Public()
+	hs.Release()
+
+	hs = start(t, shareOpts("game", nil))
+	defer hs.Release()
+	if got := hs.rec.portList(); got != "tcp 7777, udp 7778, udp 7779" {
+		t.Errorf("ports = %s", got)
+	}
+	if hs.rec.Target.String() != "127.0.0.2" || hs.rec.backend() != 7777 || hs.rec.App != appCustom {
+		t.Errorf("record = %+v", hs.rec)
+	}
+	if hs.keys.Node.Public() != id {
+		t.Error("identity changed across restarts")
+	}
+	if hs.resend {
+		t.Error("asked to resend an unchanged invite")
+	}
+}
+
+func TestSharesAreIndependent(t *testing.T) {
+	useConfigDir(t)
+	a := start(t, shareOpts("a", nil))
+	defer a.Release()
+	b := start(t, shareOpts("b", nil)) // runs alongside a
+	defer b.Release()
+	if a.keys.Node.Public() == b.keys.Node.Public() {
+		t.Error("two shares got the same identity")
+	}
+	addGuest(t, a)
+	if approvedCount(b.store) != 0 {
+		t.Error("an approval on one share reached the other")
+	}
+	if a.friendsPath == b.friendsPath || a.keyFile == defaultKeyFile() {
+		t.Errorf("paths: %s %s %s", a.friendsPath, b.friendsPath, a.keyFile)
+	}
+}
+
+func TestConcurrentStartRefused(t *testing.T) {
+	useConfigDir(t)
+	hs := start(t, shareOpts("game", nil))
+	_, err := prepareHost(shareOpts("game", nil))
+	wantCode(t, err, "share-busy")
+	legacy := start(t, shareOpts("", nil)) // a different identity isn't affected
+	_, err = prepareHost(shareOpts("", nil))
+	wantCode(t, err, "share-busy")
+	legacy.Release()
+	hs.Release()
+	start(t, shareOpts("game", nil)).Release()
+}
+
+func TestAudienceChanges(t *testing.T) {
+	useConfigDir(t)
+	hs := start(t, shareOpts("game", map[string]string{"tcp": "7777", "udp": "7778"}))
+	addGuest(t, hs)
+	hs.Release()
+
+	for name, flags := range map[string]map[string]string{
+		"target only":   {"target": "192.168.1.20"},
+		"protocol only": {"tcp": "7777,8080"},
+		"new udp port":  {"udp": "7778,7779"},
+	} {
+		_, err := prepareHost(shareOpts("game", flags))
+		wantCode(t, err, "audience-change")
+		if !strings.Contains(err.Error(), "-keep-guests") {
+			t.Errorf("%s: error doesn't say how to proceed: %v", name, err)
+		}
+	}
+	rec, _ := readRecord(filepath.Join(shareDir("game"), "share.json"))
+	if rec.portList() != "tcp 7777, udp 7778" || rec.Target.String() != "127.0.0.1" {
+		t.Fatalf("a refused start changed the record: %+v", rec)
+	}
+
+	// Narrowing needs no decision, but the invite should be resent.
+	hs = start(t, shareOpts("game", map[string]string{"udp": ""}))
+	if !hs.resend || hs.rec.portList() != "tcp 7777" {
+		t.Errorf("narrowed: resend=%v ports=%s", hs.resend, hs.rec.portList())
+	}
+	hs.Release()
+
+	o := shareOpts("game", map[string]string{"udp": "7778", "target": "192.168.1.20"})
+	o.keepGuests = true
+	hs = start(t, o)
+	hs.Release()
+	rec, _ = readRecord(filepath.Join(shareDir("game"), "share.json"))
+	if rec.portList() != "tcp 7777, udp 7778" || rec.Target.String() != "192.168.1.20" {
+		t.Errorf("-keep-guests didn't record the change: %+v", rec)
+	}
+}
+
+func TestOpenShareNeedsDecisionWithoutGuests(t *testing.T) {
+	useConfigDir(t)
+	start(t, shareOpts("lan", nil)).Release()
+	o := shareOpts("lan", map[string]string{"target": "10.0.0.9"})
+	start(t, o).Release() // no guests, not open: nobody to protect
+	o = shareOpts("lan", map[string]string{"target": "10.0.0.8"})
+	o.open = true
+	_, err := prepareHost(o)
+	wantCode(t, err, "audience-change")
+}
+
+func TestLegacyFirstUpgrade(t *testing.T) {
+	useConfigDir(t)
+	// A host from before records existed, with an approved friend.
+	hs := start(t, shareOpts("", nil))
+	addGuest(t, hs)
+	id := hs.keys.Node.Public()
+	hs.Release()
+	rec := filepath.Join(configDir(), "share.json")
+	os.Remove(rec)
+
+	// Manual ports on an unrecorded identity with guests: ask first.
+	_, err := prepareHost(shareOpts("", map[string]string{"tcp": "7777"}))
+	wantCode(t, err, "audience-change")
+	if _, err := os.Stat(rec); !os.IsNotExist(err) {
+		t.Fatal("a refused start wrote a record")
+	}
+
+	// The plain default is recorded as the baseline and goes ahead.
+	hs = start(t, shareOpts("", nil))
+	if hs.keys.Node.Public() != id || approvedCount(hs.store) != 1 {
+		t.Error("upgrade lost the identity or guest list")
+	}
+	hs.Release()
+	r, err := readRecord(rec)
+	if err != nil || r.portList() != "tcp 6969, udp 25565" {
+		t.Fatalf("baseline = %+v, %v", r, err)
+	}
+
+	// The legacy record is compared, never replayed: flags state it all.
+	_, err = prepareHost(shareOpts("", map[string]string{"tcp": "7777"}))
+	wantCode(t, err, "audience-change")
+	o := shareOpts("", map[string]string{"tcp": "7777"})
+	o.keepGuests = true
+	start(t, o).Release()
+	hs = start(t, shareOpts("", map[string]string{"tcp": ""}))
+	if hs.rec.portList() != "udp 25565" {
+		t.Errorf("legacy start replayed the record: %s", hs.rec.portList())
+	}
+	hs.Release()
+}
+
+func TestBadRecords(t *testing.T) {
+	useConfigDir(t)
+	start(t, shareOpts("game", nil)).Release()
+	p := filepath.Join(shareDir("game"), "share.json")
+	for body, code := range map[string]string{
+		`{"version": 1, "app": "custom", "target": "127.0.0.1", "ports": [`:                                                                      "record-invalid",
+		`{"version": 1, "app": "custom", "target": "127.0.0.1", "ports": []}`:                                                                    "record-invalid",
+		`{"version": 1, "app": "custom", "target": "0.0.0.0", "ports": [{"proto": "tcp", "port": 1}]}`:                                           "record-invalid",
+		`{"version": 1, "app": "custom", "target": "127.0.0.1", "ports": [{"proto": "sctp", "port": 1}]}`:                                        "record-invalid",
+		`{"version": 2, "app": "custom", "target": "127.0.0.1", "ports": [{"proto": "tcp", "port": 1}]}`:                                         "record-too-new",
+		`{"version": 1, "app": "custom", "target": "127.0.0.1", "ports": [{"proto": "udp", "port": 1}], "primary": {"proto": "udp", "port": 1}}`: "record-invalid",
+	} {
+		os.WriteFile(p, []byte(body), 0o600)
+		_, err := prepareHost(shareOpts("game", nil))
+		wantCode(t, err, code)
+		if b, _ := os.ReadFile(p); string(b) != body {
+			t.Errorf("%s: record was rewritten", code)
+		}
+	}
+	// The lock was released on each failure, and deleting the record lets
+	// the share record itself again.
+	os.Remove(p)
+	start(t, shareOpts("game", map[string]string{"tcp": "1"})).Release()
+}
+
+func TestFailedRecordWriteSharesNothing(t *testing.T) {
+	useConfigDir(t)
+	start(t, shareOpts("game", nil)).Release()
+	p := filepath.Join(shareDir("game"), "share.json")
+	before, _ := os.ReadFile(p)
+
+	old := saveRecord
+	saveRecord = func(string, serviceRecord) error { return errors.New("disk full") }
+	_, err := prepareHost(shareOpts("game", map[string]string{"udp": ""}))
+	saveRecord = old
+	if err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("err = %v", err)
+	}
+	if after, _ := os.ReadFile(p); !bytes.Equal(before, after) {
+		t.Error("the previous record isn't authoritative after a failed write")
+	}
+	hs := start(t, shareOpts("game", nil))
+	defer hs.Release()
+	if hs.rec.portList() != "tcp 6969, udp 25565" {
+		t.Errorf("record after failed write: %s", hs.rec.portList())
+	}
+}
+
+func TestShareFlagConflicts(t *testing.T) {
+	useConfigDir(t)
+	for _, f := range []string{"key-file", "friends"} {
+		if _, err := prepareHost(shareOpts("game", map[string]string{f: filepath.Join(t.TempDir(), "x.json")})); err == nil {
+			t.Errorf("-share with -%s accepted", f)
+		}
+	}
+	o := shareOpts("", map[string]string{"key-file": filepath.Join(t.TempDir(), "k.json")})
+	o.keepGuests = true
+	if _, err := prepareHost(o); err == nil {
+		t.Error("-keep-guests accepted in scripted mode")
+	}
+	if _, err := prepareHost(shareOpts("Game", nil)); err == nil {
+		t.Error("uppercase share name accepted")
+	}
+}
+
+func TestScriptedModeKeepsNoRecord(t *testing.T) {
+	useConfigDir(t)
+	kf := filepath.Join(t.TempDir(), "k.json")
+	hs := start(t, shareOpts("", map[string]string{"key-file": kf, "tcp": "7777"}))
+	addGuest(t, hs)
+	if _, err := prepareHost(shareOpts("", map[string]string{"key-file": kf})); errorCode(err) != "share-busy" {
+		t.Errorf("second scripted start: %v", err)
+	}
+	hs.Release()
+	start(t, shareOpts("", map[string]string{"key-file": kf, "target": "10.0.0.2"})).Release()
+	if _, err := os.Stat(filepath.Join(filepath.Dir(kf), "share.json")); !os.IsNotExist(err) {
+		t.Error("scripted mode wrote a service record")
+	}
+}
+
+func TestSharesListIsReadOnly(t *testing.T) {
+	useConfigDir(t)
+	start(t, shareOpts("", nil)).Release()
+	start(t, shareOpts("idle", map[string]string{"tcp": "7777", "udp": ""})).Release()
+	running := start(t, shareOpts("busy", nil))
+	defer running.Release()
+	addGuest(t, running)
+	os.MkdirAll(shareDir("fresh"), 0o700) // created, never recorded
+
+	// A rotation in progress on "idle" must be left exactly as it is.
+	staging := stagingPath(filepath.Join(shareDir("idle"), "host-key.json"))
+	os.WriteFile(staging, []byte("staged"), 0o600)
+	os.WriteFile(filepath.Join(shareDir("idle"), "share.json"), []byte("{"), 0o600)
+
+	var out bytes.Buffer
+	if err := runSharesCmd(nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	for _, want := range []string{
+		"(default)", "busy", "running", "idle", "stopped", "record-invalid", "fresh", "not recorded yet",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("listing missing %q:\n%s", want, text)
+		}
+	}
+	lines := strings.Split(text, "\n")
+	for _, l := range lines {
+		if strings.HasPrefix(l, "busy ") && !strings.HasSuffix(strings.TrimSpace(l), " 1") {
+			t.Errorf("busy row should count 1 friend: %q", l)
+		}
+	}
+	if b, _ := os.ReadFile(staging); string(b) != "staged" {
+		t.Error("listing touched a rotation in progress")
+	}
+	if _, err := os.Stat(shareLockPath("fresh")); !os.IsNotExist(err) {
+		t.Error("listing created a lock file")
+	}
+}
+
+func TestShareRemove(t *testing.T) {
+	useConfigDir(t)
+	hs := start(t, shareOpts("game", nil))
+	id := hs.keys.Node.Public()
+
+	err := removeShare("game", "game", nil, &bytes.Buffer{})
+	wantCode(t, err, "share-busy")
+	hs.Release()
+
+	if err := removeShare("game", "", strings.NewReader("gmae\n"), &bytes.Buffer{}); err == nil {
+		t.Fatal("removed with a wrong confirmation")
+	}
+	if err := removeShare("nope", "nope", nil, &bytes.Buffer{}); err == nil {
+		t.Error("removed a share that doesn't exist")
+	}
+	var out bytes.Buffer
+	if err := removeShare("game", "", strings.NewReader("game\r\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(shareDir("game")); !os.IsNotExist(err) {
+		t.Fatal("share folder still there")
+	}
+	if _, err := os.Stat(shareLockPath("game")); err != nil {
+		t.Error("the stable lock file was removed with the share")
+	}
+
+	// The same name starts over with a new identity and no guests.
+	hs = start(t, shareOpts("game", nil))
+	defer hs.Release()
+	if hs.keys.Node.Public() == id || approvedCount(hs.store) != 0 {
+		t.Error("recreated share reused the old identity or guests")
+	}
+}
+
+func TestRecoveryHintNamesTheShare(t *testing.T) {
+	useConfigDir(t)
+	got := hostCmd(filepath.Join(shareDir("game"), "host-key.json"), "-restore")
+	if got != "`potato host -share game -restore`" {
+		t.Errorf("hint = %s", got)
+	}
+	if got := hostCmd(defaultKeyFile(), "-new"); got != "`potato host -new`" {
+		t.Errorf("default hint = %s", got)
+	}
+}

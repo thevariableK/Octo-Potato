@@ -26,11 +26,11 @@ func defaultKeyFile() string { return configFile("host-key.json") }
 func defaultClientKeyFile() string { return configFile("client-key.json") }
 
 func configFile(name string) string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
+	dir := configDir()
+	if dir == "" {
 		return ""
 	}
-	return filepath.Join(dir, "potato", name)
+	return filepath.Join(dir, name)
 }
 
 // clientKey is a friend's persistent identity, so a host's approval sticks

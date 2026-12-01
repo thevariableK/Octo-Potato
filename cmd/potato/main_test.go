@@ -34,6 +34,10 @@ func TestUsageDocumentsCurrentInterface(t *testing.T) {
 		"confirm a clicked invite",
 		"potato join -udp-stats",
 		"detailed field-test logging",
+		"[-share name]",
+		"[-keep-guests]",
+		"potato shares",
+		"potato share remove [-confirm name] <name>",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("usage missing %q:\n%s", want, text)
