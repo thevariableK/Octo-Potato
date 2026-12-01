@@ -8,21 +8,20 @@
 #                                          commit in A..B, including files a
 #                                          later commit deleted again (CI)
 #   scripts/check-repo.sh --all            every file in HEAD's history
+#   scripts/check-repo.sh --package FILE...  exact files to publish
 #
 # Private strings (an email address, a username) can be listed one regex
 # per line in .git/info/private-patterns (never committed) or in the
 # PRIVATE_PATTERNS environment variable (a CI secret). Matches are
-# reported by line number only, since CI logs are public.
+# reported without printing matched bytes or filenames, since CI logs are public.
 set -euo pipefail
 export LC_ALL=C # bytes, not characters: only NUL bytes make a file binary
 
 max_bytes=$((512 * 1024))
 # Binary files allowed by extension (still subject to the size limit).
 allowed_binary='\.(png|ico|jpg|jpeg|gif|webp|woff2?)$'
-# Absolute paths into someone's home folder: C:\Users\name, C:/Users/name,
-# /home/name/, /Users/name/. Placeholders like C:\Users\<you> don't match.
+# Match Windows, Linux and macOS home-directory paths.
 personal_path='[A-Za-z]:(\\\\|\\|/)+Users(\\\\|\\|/)+[A-Za-z0-9._-]+|/home/[a-z_][a-z0-9_.-]*/|/Users/[A-Za-z0-9._-]+/'
-self='scripts/check-repo.sh'
 
 die() {
 	echo "check-repo: $1" >&2
@@ -36,7 +35,12 @@ trap 'rm -rf "$tmp"' EXIT
 
 # Write "sha path" lines for the files to check to $tmp/list. Any git
 # failure ends the script: an empty list must never pass by accident.
-case "${1:-}" in
+mode=${1:-}
+case "$mode" in
+--package)
+	shift
+	[ "$#" -gt 0 ] || die "no package files supplied"
+	;;
 --staged)
 	git_ diff --cached --name-only --diff-filter=ACMR -z >"$tmp/names"
 	while IFS= read -r -d '' p; do
@@ -61,22 +65,23 @@ case "${1:-}" in
 	exit 2
 	;;
 esac
-git cat-file --batch-check='%(objectname) %(objecttype) %(objectsize) %(rest)' <"$tmp/list" >"$tmp/checked"
 
 patterns=()
 add_patterns() { # tolerate CRLF and a missing final newline
 	local line
 	while IFS= read -r line || [ -n "$line" ]; do
 		line=${line%$'\r'}
-		[ -n "$line" ] && [ "${line#\#}" = "$line" ] || continue
+		[[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
 		rc=0
 		grep -E -- "$line" </dev/null >/dev/null 2>&1 || rc=$?
 		[ "$rc" -le 1 ] || die "invalid private pattern (line $((${#patterns[@]} + 1)) of the list); fix it so it can be checked"
 		patterns+=("$line")
 	done
 }
-pfile="$(git rev-parse --git-dir)/info/private-patterns"
-[ -f "$pfile" ] && add_patterns <"$pfile"
+if [ "$mode" != --package ]; then
+	pfile="$(git rev-parse --git-dir)/info/private-patterns"
+	[ ! -f "$pfile" ] || add_patterns <"$pfile"
+fi
 [ -n "${PRIVATE_PATTERNS:-}" ] && add_patterns <<<"$PRIVATE_PATTERNS"
 
 fail=0
@@ -85,31 +90,74 @@ problem() {
 	fail=1
 }
 
+# Use the same case-insensitive POSIX ERE rules on source and packaged bytes.
+# grep -a treats NULs as data. Never send matching content to stdout/stderr.
+printf '%s\n' "$personal_path" >"$tmp/rules"
+: >"$tmp/private"
+if [ "${#patterns[@]}" -gt 0 ]; then
+	printf '%s\n' "${patterns[@]}" >"$tmp/private"
+	cat "$tmp/private" >>"$tmp/rules"
+fi
+scan_bytes() {
+	local rc=0
+	grep -aiEq -f "$3" -- "$1" || rc=$?
+	case "$rc" in
+	0) problem "$2 contains a home path or private pattern" ;;
+	1) ;;
+	*) die "unable to scan $2" ;;
+	esac
+}
+
+scan_wide() {
+	# Windows binaries can contain UTF-16LE strings at either byte alignment.
+	# Preserve malformed surrounding bytes as separators between valid strings.
+	python -c '
+import sys
+data = sys.stdin.buffer.read()
+for offset in (0, 1):
+    text = data[offset:].decode("utf-16-le", "replace")
+    sys.stdout.buffer.write(text.encode("utf-8") + b"\n")
+' <"$1" >"$tmp/wide"
+	scan_bytes "$tmp/wide" "$2" "$3"
+}
+
+if [ "$mode" = --package ]; then
+	[ "${#patterns[@]}" -gt 0 ] || die "publishing requires configured PRIVATE_PATTERNS"
+	i=0
+	for file in "$@"; do
+		i=$((i + 1))
+		[ -f "$file" ] && [ -s "$file" ] && [ ! -L "$file" ] || die "missing or invalid package file #$i"
+		scan_bytes "$file" "package file #$i" "$tmp/rules"
+		scan_wide "$file" "package file #$i" "$tmp/rules"
+	done
+	exit "$fail"
+fi
+
+git cat-file --batch-check='%(objectname) %(objecttype) %(objectsize) %(rest)' <"$tmp/list" >"$tmp/checked"
 blob="$tmp/blob"
 while read -r sha type size path; do
 	[ "$type" = blob ] || continue # trees, submodules
 	if [ "$size" -gt "$max_bytes" ]; then
-		problem "$path is $size bytes (limit $max_bytes). Large files don't belong in this repo."
+		problem "blob $sha is $size bytes (limit $max_bytes)"
+		continue
 	fi
 	[ "$size" -gt 0 ] || continue
 	git cat-file blob "$sha" >"$blob"
-	if ! grep -qI '' "$blob"; then
-		if ! [[ "$path" =~ $allowed_binary ]]; then
-			problem "$path is a binary file (build output?). Remove it, or add its extension to allowed_binary in $self if it really belongs."
+	rules="$tmp/rules"
+	# These two historical checker blobs contain example home paths. Retain
+	# private-pattern coverage there and scan every future revision normally.
+	case "$sha" in
+	6bd184bd118175f255c1fee81aaaefb4d79b1908|5eb68bdf14b928cf82827d8aed5d0480903c9cd6) rules="$tmp/private" ;;
+	esac
+	scan_bytes "$blob" "blob $sha" "$rules"
+	if [[ "$path" =~ $allowed_binary ]]; then
+		scan_wide "$blob" "blob $sha" "$rules"
+	else
+		tr -d '\000' <"$blob" >"$tmp/without-nul"
+		if ! cmp -s "$blob" "$tmp/without-nul"; then
+			problem "blob $sha is a binary file (build output?)"
 		fi
-		continue
 	fi
-	[ "$path" = "$self" ] && continue
-	if grep -qE -- "$personal_path" "$blob"; then
-		problem "$path contains a path into a home folder; use a placeholder like C:\\Users\\<you>:"
-		grep -nE -- "$personal_path" "$blob" | head -n 3 | sed 's/^/    line /' >&2 || true
-	fi
-	for pat in "${patterns[@]+"${patterns[@]}"}"; do
-		if grep -qiE -- "$pat" "$blob"; then
-			lines=$(grep -niE -- "$pat" "$blob" | cut -d: -f1 | head -n 3 | paste -sd, -) || true
-			problem "$path matches a private pattern (line $lines)."
-		fi
-	done
 done <"$tmp/checked"
 
 if [ "$fail" -ne 0 ]; then
