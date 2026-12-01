@@ -80,10 +80,32 @@ Test immediate exit, crash, manual disconnect/rejoin, a stale exit notification 
 
 Use the same catalog resolver in both programs. Before any host/join startup, issue a side-effect-free capabilities query for CLI build, event schema, and catalog revision. Package matching binaries; report which executable needs updating when incompatible. Provide read-only `apps -json` and `shares -json` for discovery.
 
-With `-events json`, stdout carries newline-delimited versioned events; human logs use stderr. Confirm compatibility again in the live hello. Supply effective share/target/endpoints, host ID, private invite for the Copy button, readiness, connection loss and reconnect events. Emit full guest snapshots on startup and after changes, including suppressed pending notifications. Correlate each input command with an acknowledgement ID and outcome. Emit a stable error code for startup refusals; EOF before ready surfaces a startup failure. Drain output through the last acknowledgement. Keep private invites out of diagnostic logs.
+With `-events json`, stdout carries newline-delimited versioned events; human logs use stderr. Confirm compatibility again in the live hello. Supply effective share/target/endpoints, host ID, private invite for the Copy button, readiness, connection loss and reconnect events. Emit full guest snapshots on startup and after changes, including suppressed pending notifications. Correlate each input command with an acknowledgement ID and outcome. Emit a stable error code for startup refusals; EOF before ready surfaces a startup failure. Drain output through the last acknowledgement. Keep private invites out of diagnostic logs: in this mode the CLI omits the invite from its stderr banner, because the companion copies every stderr line into its visible log.
 
-Test old, missing and incompatible development binaries before any share files change; refusal immediately after hello; approval persistence failure; final acknowledgement just before exit; and snapshot recovery after suppressed notifications. The two-machine acceptance test runs app selection, saved-share restart, invite preview, approval, the correct join action, disconnect and retry. Include an untagged Fika invite and a machine with SPT installed that joins Jellyfin.
+**Companion changes** ([PR #10](https://github.com/thevariableK/literate-octo-potato/pull/10) as reviewed at `0848093`). Its host and join screens assume Fika's ports, target and backend throughout, so this milestone reworks both screens.
+
+- **Sessions.** The companion tracks one host process and one join. Replace them with a list of sessions keyed by share for hosts and by host ID for joins, each with its own state, stop control and log scope.
+- **Shares and refusals.** List saved shares from `shares -json` and offer restart, remove and adopt. Map each startup error code to a specific prompt. For an audience decision, show the service and the guests who would keep access, and restart with `-keep-guests` only after the host confirms.
+- **One invite preview.** `potato link`, `potato join` and the companion all present an invite. Produce the preview (validated app ID, host ID, effective endpoints, warnings, damaged-link handling) in one function beside the resolver, and render it in all three.
+- **One link registration.** The CLI and the companion each carry their own `potato://` registry code and don't recognize each other's entry. Share one package that checks ownership before removal and deletes recursively.
+- **Host commands.** Allow, deny and kick buttons send structured commands with acknowledgement IDs. Keep the free-text console box as an advanced control whose lines get the same IDs and acknowledgements.
+- **Settings.** The companion's settings save writes only the theme and would erase any field added later. The companion owns `settings.json` and preserves unknown fields; the CLI owns app configuration such as the game executable, in its own file.
+- **Order.** #10's process-lifetime, registry and invite-field fixes don't depend on the event stream and can land first. Its log-parsing fixes are replaced by events and can be skipped.
+
+Keep the companion's process-runner seam and use recorded event streams as fixtures. Keep single-instance link handoff, which only fills in the Join screen.
+
+Test old, missing and incompatible development binaries before any share files change; refusal immediately after hello; approval persistence failure; final acknowledgement just before exit; and snapshot recovery after suppressed notifications. Test two shares hosted at once with a pending friend on each, an audience prompt that is declined, a theme change that preserves other settings, and that the invite never appears in the visible log. The two-machine acceptance test runs app selection, saved-share restart, invite preview, approval, the correct join action, disconnect and retry. Include an untagged Fika invite and a machine with SPT installed that joins Jellyfin.
 
 ## Release evidence and follow-ups
 
 Record Potato and application builds, client platform, custom settings, network path, the actual user task completed, and any limitation. Promote only tested combinations. Run concurrent-host and lock checks before PR 1, browser routing and Jellyfin permissions before automatic browser opening, and Factorio map transfer and launch-route checks before promising one-click game support. Local port remapping, host-wide names or blocks, and discovery or migrating-host transports are separate work. Existing legacy keys and approvals stay usable through the documented upgrade and explicit adoption paths.
+
+**Companion features for later.** None is needed for the milestones above.
+
+- **Notifications for pending friends**, as a Windows toast or tray badge. Requests are visible only inside the window today.
+- **Minimize to tray** while shares keep running.
+- **A friends view per share:** named, allowed and blocked friends with kick, built from the guest snapshots.
+- **Connection quality:** direct or relay path, traffic and UDP drop counters. The CLI already logs these; they would become optional events.
+- **Field-test export:** save a session's log with invites redacted, for the compatibility records.
+- **Remove potato's servers from the SPT launcher**, as a button over the existing `potato launcher remove`.
+- **A companion for other platforms.** The current build is Windows-only.
