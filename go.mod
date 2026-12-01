@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	github.com/tailscale/tailcat v0.8.0
+	github.com/wailsapp/wails/v3 v3.1.0
 	golang.org/x/sys v0.50.0
 	tailscale.com v1.105.0-pre.0.20261118173401-6a92f86aceb2
 )
@@ -41,6 +42,7 @@ require (
 	github.com/dgryski/go-metro v0.0.0-20250106013310-edb8663e5e33 // indirect
 	github.com/digitalocean/go-smbios v0.0.0-20180907143718-390a4f403a8e // indirect
 	github.com/djherbis/times v1.6.0 // indirect
+	github.com/ebitengine/purego v0.11.1 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.3 // indirect
 	github.com/gaissmai/bart v0.29.0 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260820222146-c27c302e5fc3 // indirect
