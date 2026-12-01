@@ -16,7 +16,7 @@ import (
 	"tailscale.com/tstest/integration"
 	"tailscale.com/types/key"
 
-	"github.com/thevariableK/literate-octo-potato/internal/forward"
+	"github.com/thevariableK/Octo-Potato/internal/forward"
 )
 
 // fakeHost is shared by fake clients: whether it answers, and how.

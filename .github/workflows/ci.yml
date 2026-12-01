@@ -9,6 +9,32 @@ permissions:
   contents: read
 
 jobs:
+  # This repository is public: refuse any commit in the push or PR that adds
+  # a binary, a large file or personal details, even if a later commit
+  # deletes it again (it would stay in history). See scripts/check-repo.sh.
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: no binaries, large files or personal details
+        env:
+          # Optional secret: private strings to refuse, one regex per line.
+          PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -z "$PRIVATE_PATTERNS" ]; then
+            # Secrets aren't passed to pull requests from forks.
+            echo "::warning::PRIVATE_PATTERNS isn't available to this run, so private strings weren't checked; review the changes for personal details by hand."
+          fi
+          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            bash scripts/check-repo.sh --range "$BASE..$HEAD_SHA"
+          else
+            bash scripts/check-repo.sh --all
+          fi
+
   test:
     strategy:
       fail-fast: false

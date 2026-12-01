@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/thevariableK/literate-octo-potato/internal/launcher"
+	"github.com/thevariableK/Octo-Potato/internal/launcher"
 )
 
 func sptFolder(t *testing.T) (dir, settings string) {

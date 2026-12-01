@@ -13,8 +13,8 @@ import (
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 
-	"github.com/thevariableK/literate-octo-potato/internal/access"
-	"github.com/thevariableK/literate-octo-potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/invite"
 )
 
 func testInvite(t *testing.T) (string, key.NodePublic) {

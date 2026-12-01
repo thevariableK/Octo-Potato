@@ -1,4 +1,4 @@
-# literate-octo-potato
+# Octo-Potato
 TailCat backed multiplayer gaming
 
 Host a small game server and let friends join with a single invite link: no port
@@ -22,9 +22,9 @@ You don't need Go. You need `potato.exe`:
 
 - **Releases** (recommended, once a field-tested version is tagged): download
   `potato.exe` and `potato.exe.sha256` from the
-  [Releases page](https://github.com/thevariableK/literate-octo-potato/releases).
+  [Releases page](https://github.com/thevariableK/Octo-Potato/releases).
 - **Latest build** (not field-tested yet): on the
-  [Actions page](https://github.com/thevariableK/literate-octo-potato/actions/workflows/ci.yml),
+  [Actions page](https://github.com/thevariableK/Octo-Potato/actions/workflows/ci.yml),
   open the newest successful run on `main`, download the
   `potato-windows-amd64` artifact (you must be signed in to GitHub), and
   extract `potato.exe` and `potato.exe.sha256` from the zip.
@@ -259,6 +259,14 @@ checklist for the first one (Fika), and results go in the compatibility
 table above. Open questions are listed in
 [docs/research.md](docs/research.md#5-open-questions--things-to-test-early);
 the latest review is [docs/project-review.md](docs/project-review.md).
+
+## Contributing
+
+This repository is public, so CI refuses any change that adds a binary, a large file or a path into someone's home folder, even in an intermediate commit. Run the same check before each commit with:
+
+```sh
+git config core.hooksPath .githooks
+```
 
 ## License
 

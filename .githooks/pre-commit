@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuse commits that add binaries, large files or personal details.
+# Enable with: git config core.hooksPath .githooks
+exec bash "$(git rev-parse --show-toplevel)/scripts/check-repo.sh" --staged

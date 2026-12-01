@@ -18,8 +18,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/thevariableK/literate-octo-potato/internal/access"
-	"github.com/thevariableK/literate-octo-potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/invite"
 )
 
 // A named share (potato host -share <name>) keeps its own host identity,
