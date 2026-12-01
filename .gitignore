@@ -3,3 +3,7 @@
 
 # Local scratch (e.g. review notes)
 /Temp/
+
+# Binaries from 'go build' for other platforms (no .exe suffix)
+/potato
+/potato-ui
