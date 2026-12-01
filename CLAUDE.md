@@ -14,7 +14,9 @@ This repository is public. Nothing local may reach it: no binaries or build outp
 - Write build output outside the repository: `go build -o <temp dir>/potato.exe ./cmd/potato`. A plain `go build ./cmd/potato` drops a `potato` or `potato.exe` binary in the working tree.
 - For cross-platform checks, use `GOOS=linux go vet ./...` instead of building.
 - Subagents and reviewers must not leave files in the working tree. After they finish, check `git status`.
-- Release and CI builds use `-trimpath`, so binaries don't embed local paths.
+- Release and CI builds use `-trimpath` to remove compiler source paths. The publication check scans the executable and checksum for home paths and private patterns in raw bytes and UTF-16LE at either alignment. Binary scans need Python 3 (`python3` or `python`).
+- Configure the repository Actions secret `PRIVATE_PATTERNS` with the actual private identifiers to reject (case-insensitive POSIX extended regexes, one per line). Blank and comment lines are ignored. Main-branch artifacts and tagged releases require at least one valid pattern. PRs test the build and scanner without uploading binaries. Tag a commit containing these gates to publish through them.
+- Run `bash scripts/test-privacy.sh` to exercise the scanner with synthetic data. In CI, scanner messages identify only Git blobs or package file numbers; the pre-commit hook also names the file. To find a blob from a CI message, use `git rev-list --objects --all | grep <sha>` (committed) or `git ls-files -s | grep <sha>` (staged). Configure the pre-commit hook and a local private-pattern file before committing: public CI runs after the push.
 
 ## Workflow
 
