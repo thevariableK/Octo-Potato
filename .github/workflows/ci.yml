@@ -18,6 +18,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # test-privacy.sh builds a Windows binary to scan, and binary scans
+      # need Python 3; pin both rather than relying on the runner image.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: exercise privacy checks with synthetic data
+        run: bash scripts/test-privacy.sh
       - name: no binaries, large files or personal details
         env:
           # Optional secret: private strings to refuse, one regex per line.
@@ -57,7 +67,7 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
-    needs: test
+    needs: [hygiene, test]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -73,7 +83,17 @@ jobs:
         run: |
           $hash = (Get-FileHash dist/potato.exe -Algorithm SHA256).Hash.ToLower()
           [IO.File]::WriteAllText("$PWD/dist/potato.exe.sha256", "$hash  potato.exe`n")
+      - name: check exact files before publishing
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+        run: bash scripts/check-repo.sh --package dist/potato.exe dist/potato.exe.sha256
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
         with:
           name: potato-windows-amd64
-          path: dist/
+          if-no-files-found: error
+          path: |
+            dist/potato.exe
+            dist/potato.exe.sha256

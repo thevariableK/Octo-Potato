@@ -33,13 +33,18 @@ jobs:
       - name: build potato.exe
         env:
           CGO_ENABLED: "0"
-        run: go build -trimpath -ldflags "-s -w -X main.version=${{ github.ref_name }}" -o dist/potato.exe ./cmd/potato
+        run: go build -trimpath -ldflags "-s -w -X main.version=$env:GITHUB_REF_NAME" -o dist/potato.exe ./cmd/potato
       - name: checksum
         shell: pwsh
         # LF line ending, so `sha256sum -c` works on Linux and macOS too.
         run: |
           $hash = (Get-FileHash dist/potato.exe -Algorithm SHA256).Hash.ToLower()
           [IO.File]::WriteAllText("$PWD/dist/potato.exe.sha256", "$hash  potato.exe`n")
+      - name: check exact files before publishing
+        shell: bash
+        env:
+          PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+        run: bash scripts/check-repo.sh --package dist/potato.exe dist/potato.exe.sha256
       - name: publish release
         env:
           GH_TOKEN: ${{ github.token }}
