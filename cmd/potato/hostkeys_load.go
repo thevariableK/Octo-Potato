@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 )
 
-// hostCmd is the command a user should run to recover, including
-// -key-file when they use a non-default key file.
+// hostCmd is the command a user should run to recover, including -share
+// or -key-file when they don't use the default identity.
 func hostCmd(path, flag string) string {
 	c := "potato host " + flag
-	if path != defaultKeyFile() {
+	if name := shareOf(path); name != "" {
+		c = "potato host -share " + name + " " + flag
+	} else if !isDefaultKeyFile(path) {
 		c += fmt.Sprintf(" -key-file %q", path)
 	}
 	return "`" + c + "`"
