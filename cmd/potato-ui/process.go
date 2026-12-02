@@ -1,12 +1,14 @@
 package main
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os/exec"
+	"strings"
 	"sync"
+	"time"
 )
 
 // HostProcess is a running potato host process.
@@ -33,10 +35,52 @@ type CLIProcessRunner struct {
 	Path string
 }
 
+// maxLineBytes bounds one output line. A longer line is delivered in pieces
+// instead of being buffered without limit.
+const maxLineBytes = 64 * 1024
+
+// lineWriter splits what a child process writes into lines. The exec package
+// copies each of the child's output streams through it, and Wait returns only
+// after that copying has finished, so no trailing output is lost.
+type lineWriter struct {
+	mu     sync.Mutex
+	buf    []byte
+	onLine func(string)
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 || i > maxLineBytes {
+			if len(w.buf) < maxLineBytes {
+				break
+			}
+			w.onLine(string(w.buf[:maxLineBytes]))
+			w.buf = w.buf[maxLineBytes:]
+			continue
+		}
+		w.onLine(strings.TrimRight(string(w.buf[:i]), "\r"))
+		w.buf = w.buf[i+1:]
+	}
+	return len(p), nil
+}
+
+// flush delivers a final line that had no newline.
+func (w *lineWriter) flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.buf) > 0 {
+		w.onLine(strings.TrimRight(string(w.buf), "\r"))
+		w.buf = nil
+	}
+}
+
 type cliProcess struct {
 	stdin  io.WriteCloser
 	waitCh chan error
-	once   sync.Once
 }
 
 func (p *cliProcess) Wait() error {
@@ -53,16 +97,17 @@ func (p *cliProcess) Send(command string) error {
 
 func startCLI(ctx context.Context, path string, args []string, interactive bool, onLine func(string)) (*cliProcess, error) {
 	cmd := exec.CommandContext(ctx, path, args...)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
+	hideConsole(cmd)
+	// After the process is killed, don't wait forever on output pipes that
+	// something it started may still hold open.
+	cmd.WaitDelay = 2 * time.Second
+	stdout := &lineWriter{onLine: onLine}
+	stderr := &lineWriter{onLine: onLine}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	var stdin io.WriteCloser
 	if interactive {
+		var err error
 		stdin, err = cmd.StdinPipe()
 		if err != nil {
 			return nil, err
@@ -72,21 +117,11 @@ func startCLI(ctx context.Context, path string, args []string, interactive bool,
 		return nil, err
 	}
 	p := &cliProcess{stdin: stdin, waitCh: make(chan error, 1)}
-	scan := func(r io.Reader) {
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 4096), 1024*1024)
-		for sc.Scan() {
-			onLine(sc.Text())
-		}
-	}
-	go scan(stdout)
-	go scan(stderr)
 	go func() {
 		err := cmd.Wait()
-		if stdin != nil {
-			stdin.Close()
-		}
-		p.once.Do(func() { p.waitCh <- err })
+		stdout.flush()
+		stderr.flush()
+		p.waitCh <- err
 	}()
 	return p, nil
 }

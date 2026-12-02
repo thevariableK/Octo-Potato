@@ -100,3 +100,33 @@ func TestDefaultPath(t *testing.T) {
 		t.Fatalf("DefaultPath = %q", path)
 	}
 }
+
+func TestSaveKeepsUnknownFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"theme":"dark","later":{"a":1}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(path, Settings{Theme: ThemeEmber}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"later"`) || !strings.Contains(string(b), `"a": 1`) {
+		t.Fatalf("unknown field lost: %s", b)
+	}
+	got, err := Load(path)
+	if err != nil || got.Theme != ThemeEmber {
+		t.Fatalf("Load = %+v, %v", got, err)
+	}
+}
+
+func TestEmptyPath(t *testing.T) {
+	if _, err := Load(""); err == nil {
+		t.Fatal("Load with no path succeeded")
+	}
+	if err := Save("", Default()); err == nil {
+		t.Fatal("Save with no path succeeded")
+	}
+}

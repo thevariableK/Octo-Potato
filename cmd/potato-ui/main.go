@@ -37,7 +37,7 @@ func (r protocolRegistrar) Register() error {
 }
 
 func (r protocolRegistrar) Unregister() error {
-	return protocol.Unregister(invitepkg.Scheme)
+	return protocol.Unregister(invitepkg.Scheme, r.exe)
 }
 
 func (r protocolRegistrar) Registered() (bool, error) {

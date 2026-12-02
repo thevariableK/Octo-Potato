@@ -36,7 +36,7 @@ func TestUnsupportedPlatformBehavior(t *testing.T) {
 	if _, err := Registered("potato-test", `C:\potato-ui.exe`); err == nil {
 		t.Fatal("Registered succeeded on unsupported platform")
 	}
-	if err := Unregister("potato-test"); err == nil {
+	if err := Unregister("potato-test", `C:\potato-ui.exe`); err == nil {
 		t.Fatal("Unregister succeeded on unsupported platform")
 	}
 }

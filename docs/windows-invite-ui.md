@@ -11,7 +11,7 @@ Make Potato invites feel one-click without hiding risk or weakening the CLI's tr
 - the CLI remains the single implementation of host identity persistence and recovery, friend approval persistence, tunnel health and reconnection, launcher setup, safe bind/target validation, and UDP hardening;
 - the UI owns presentation, confirmation-first invite handling, theme persistence, clipboard actions, and process lifecycle;
 - host approval commands are sent to the child process standard input, using the same command language as the CLI console;
-- closing the UI cancels child processes through context cancellation.
+- closing the UI stops the child processes and waits for them to end, so no tunnel keeps running without a window.
 
 The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each other. The UI also falls back to finding `potato` on `PATH`.
 
@@ -33,6 +33,7 @@ The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each 
 3. Pressing Join Server starts `potato join -- <invite>`.
 4. Once the CLI reports forwarding, the UI shows and can copy the launcher address.
 5. Reconnect, approval-wait, and path-change messages remain visible in the signal log.
+6. A link clicked while a join is running is ignored, so it cannot disturb the live session.
 
 ## Themes
 
@@ -46,7 +47,9 @@ The selection is persisted in the user config directory by `internal/settings`.
 ## Safety boundaries
 
 - Clicking a link is confirmation-only; it never joins automatically.
-- The invite remains labeled as a bearer secret.
+- The invite remains labeled as a bearer secret. It appears only in the invite panel: the signal log shows `potato://join/[hidden]` in its place.
 - Host approval stays enabled by default. The UI does not pass `-open`.
 - The UI does not bypass CLI validation or alter launcher/key/approval files itself.
 - Registering `potato://` from the UI replaces the console handler for the current user; `potato install` restores the console handler.
+- Disable removes the registration only while it still points at this `potato-ui.exe`. A handler that `potato install` or another program has registered since is left in place, and the window reports that it no longer holds the links.
+- When the CLI exits with an error, the status shows its last output line, which carries the CLI's own explanation.

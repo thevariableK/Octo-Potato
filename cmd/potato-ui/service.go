@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/protocol"
@@ -44,6 +46,8 @@ type UIState struct {
 	ProtocolSupported   bool          `json:"protocolSupported"`
 	Invite              string        `json:"invite"`
 	InviteFromLink      bool          `json:"inviteFromLink"`
+	InviteTCP           string        `json:"inviteTCP"`
+	InviteUDP           string        `json:"inviteUDP"`
 	Host                TunnelState   `json:"host"`
 	Join                TunnelState   `json:"join"`
 	PendingFriends      []string      `json:"pendingFriends"`
@@ -97,7 +101,18 @@ type PotatoService struct {
 	hostCancel context.CancelFunc
 	joinCancel context.CancelFunc
 	hostProc   HostProcess
+	// hostDone and joinDone are closed when that run has fully ended.
+	hostDone chan struct{}
+	joinDone chan struct{}
+	// hostLast and joinLast hold the run's latest output line, which is the
+	// CLI's own explanation when it exits with an error.
+	hostLast string
+	joinLast string
 }
+
+// shutdownWait bounds how long closing the window waits for the CLI
+// processes to end.
+const shutdownWait = 5 * time.Second
 
 var themeOptions = []ThemeOption{
 	{ID: settings.ThemeDitherfield, Label: "Ditherfield Sunset"},
@@ -200,6 +215,48 @@ func cleanInviteLink(s string) string {
 	return strings.TrimRight(s, ".,;)]}\"'")
 }
 
+// redactInvites hides invite links in a line bound for the visible log. An
+// invite is a bearer secret, and the log is the part of the window most
+// likely to end up in a screenshot.
+func redactInvites(line string) string {
+	return inviteLinkPattern.ReplaceAllString(line, "potato://join/[hidden]")
+}
+
+// exitMessage explains a failed run: the CLI's last line says why, and the
+// exit status alone ("exit status 1") does not.
+func exitMessage(last string, err error) string {
+	if last = strings.TrimSpace(last); last != "" {
+		return last
+	}
+	return err.Error()
+}
+
+func portList(ports []uint16) string {
+	if len(ports) == 0 {
+		return "none"
+	}
+	parts := make([]string, len(ports))
+	for i, p := range ports {
+		parts[i] = strconv.Itoa(int(p))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// setInvitePorts records which local ports joining inv would open, so the
+// Join screen shows the invite's ports and not fixed defaults.
+func setInvitePorts(state *UIState, inv invite.Invite, ok bool) {
+	state.InviteTCP, state.InviteUDP = "", ""
+	if !ok {
+		return
+	}
+	tcp, udp := inv.TCP, inv.UDP
+	if !inv.HasPorts {
+		// An invite from before ports were carried means the CLI defaults.
+		tcp, udp = []uint16{6969}, []uint16{25565}
+	}
+	state.InviteTCP, state.InviteUDP = portList(tcp), portList(udp)
+}
+
 func (s *PotatoService) currentHost(id int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -207,16 +264,21 @@ func (s *PotatoService) currentHost(id int64) bool {
 }
 
 func (s *PotatoService) handleHostLine(id int64, line string) {
-	s.emitLog("host", line)
+	shown := redactInvites(line)
+	s.emitLog("host", shown)
 	link := cleanInviteLink(inviteLinkPattern.FindString(line))
 	pending := ""
 	if m := pendingPattern.FindStringSubmatch(line); len(m) == 2 {
 		pending = strings.TrimRight(m[1], ".;")
 	}
+	s.mu.Lock()
+	if s.hostID == id && strings.TrimSpace(shown) != "" {
+		s.hostLast = shown
+	}
 	if link == "" && pending == "" {
+		s.mu.Unlock()
 		return
 	}
-	s.mu.Lock()
 	if s.hostID == id {
 		if link != "" && s.state.Host.Invite == "" {
 			s.state.Host = TunnelState{Phase: PhaseReady, Message: "tunnel ready", Invite: link}
@@ -245,6 +307,8 @@ func (s *PotatoService) StartHost() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.hostCancel = cancel
 	s.hostID = id
+	s.hostDone = make(chan struct{})
+	s.hostLast = ""
 	s.state.Host = TunnelState{Phase: PhaseStarting, Message: "starting potato host"}
 	s.state.PendingFriends = []string{}
 	state := s.snapshotLocked()
@@ -253,25 +317,28 @@ func (s *PotatoService) StartHost() error {
 
 	proc, err := s.deps.Runner.StartHost(ctx, func(line string) { s.handleHostLine(id, line) })
 	if err != nil {
+		// The process never started, so this is a failure to report even
+		// though nothing was running to stop.
+		s.finishHost(id, false, fmt.Errorf("couldn't start potato: %w", err))
 		cancel()
-		s.finishHost(id, ctx, err)
 		return err
 	}
 	s.mu.Lock()
 	if s.hostID == id {
 		s.hostProc = proc
-	} else {
-		proc = nil
 	}
 	s.mu.Unlock()
-	if proc == nil {
-		return errors.New("hosting was stopped")
-	}
-	go func() { s.finishHost(id, ctx, proc.Wait()) }()
+	go func() {
+		err := proc.Wait()
+		s.finishHost(id, ctx.Err() != nil, err)
+		cancel()
+	}()
 	return nil
 }
 
-func (s *PotatoService) finishHost(id int64, ctx context.Context, err error) {
+// finishHost records the end of run id. stopped says the run ended because
+// it was asked to, in which case the exit error is expected.
+func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 	s.mu.Lock()
 	if s.hostID != id {
 		s.mu.Unlock()
@@ -280,9 +347,10 @@ func (s *PotatoService) finishHost(id int64, ctx context.Context, err error) {
 	s.hostID = 0
 	s.hostCancel = nil
 	s.hostProc = nil
+	close(s.hostDone)
 	s.state.PendingFriends = []string{}
-	if err != nil && ctx.Err() == nil {
-		s.state.Host = TunnelState{Phase: PhaseError, Message: err.Error()}
+	if err != nil && !stopped {
+		s.state.Host = TunnelState{Phase: PhaseError, Message: exitMessage(s.hostLast, err)}
 	} else {
 		s.state.Host = TunnelState{Phase: PhaseIdle}
 	}
@@ -322,8 +390,45 @@ func (s *PotatoService) SendHostCommand(command string) error {
 	}
 	s.mu.Lock()
 	err := s.sendHostCommandLocked(command)
+	changed := false
+	if err == nil {
+		changed = s.settlePendingLocked(command)
+	}
+	state := s.snapshotLocked()
 	s.mu.Unlock()
+	if changed {
+		s.emit(state)
+	}
 	return err
+}
+
+// settlePendingLocked drops the pending request that a typed allow, deny or
+// kick command answers, so its buttons don't linger. Like the CLI console it
+// accepts a unique ID prefix. It reports whether the list changed.
+func (s *PotatoService) settlePendingLocked(command string) bool {
+	f := strings.Fields(command)
+	if len(f) < 2 {
+		return false
+	}
+	switch strings.ToLower(f[0]) {
+	case "allow", "approve", "deny", "block", "kick", "revoke":
+	default:
+		return false
+	}
+	match := ""
+	for _, id := range s.state.PendingFriends {
+		if strings.HasPrefix(id, strings.ToLower(f[1])) {
+			if match != "" {
+				return false
+			}
+			match = id
+		}
+	}
+	if match == "" {
+		return false
+	}
+	s.state.PendingFriends = removeString(s.state.PendingFriends, match)
+	return true
 }
 
 func (s *PotatoService) answerFriend(id, verb string) error {
@@ -367,11 +472,16 @@ func launcherAddress(inv invite.Invite) string {
 }
 
 func (s *PotatoService) handleJoinLine(id int64, inv invite.Invite, line string) {
-	s.emitLog("join", line)
+	shown := redactInvites(line)
+	s.emitLog("join", shown)
+	s.mu.Lock()
+	if s.joinID == id && strings.TrimSpace(shown) != "" {
+		s.joinLast = shown
+	}
 	if !forwardingPattern.MatchString(line) {
+		s.mu.Unlock()
 		return
 	}
-	s.mu.Lock()
 	if s.joinID == id && s.state.Join.Phase == PhaseStarting {
 		s.state.Join = TunnelState{Phase: PhaseReady, Message: "forwarding", LauncherAddress: launcherAddress(inv)}
 	}
@@ -386,8 +496,13 @@ func (s *PotatoService) StartJoin(inviteText string) error {
 	inv, err := invite.Parse(inviteText)
 	if err != nil {
 		s.update(func(state *UIState) {
+			if state.Join.Phase != PhaseIdle && state.Join.Phase != PhaseError {
+				// A join is running; a bad second invite doesn't change it.
+				return
+			}
 			state.Invite = inviteText
 			state.InviteFromLink = false
+			setInvitePorts(state, inv, false)
 			state.Join = TunnelState{Phase: PhaseError, Message: err.Error()}
 		})
 		return err
@@ -405,7 +520,10 @@ func (s *PotatoService) StartJoin(inviteText string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.joinCancel = cancel
 	s.joinID = id
+	s.joinDone = make(chan struct{})
+	s.joinLast = ""
 	s.state.Invite = inviteText
+	setInvitePorts(&s.state, inv, true)
 	s.state.Join = TunnelState{Phase: PhaseStarting, Message: "connecting; host approval may be required"}
 	state := s.snapshotLocked()
 	s.mu.Unlock()
@@ -413,15 +531,20 @@ func (s *PotatoService) StartJoin(inviteText string) error {
 
 	proc, err := s.deps.Runner.StartJoin(ctx, inviteText, func(line string) { s.handleJoinLine(id, inv, line) })
 	if err != nil {
+		s.finishJoin(id, false, fmt.Errorf("couldn't start potato: %w", err))
 		cancel()
-		s.finishJoin(id, ctx, err)
 		return err
 	}
-	go func() { s.finishJoin(id, ctx, proc.Wait()) }()
+	go func() {
+		err := proc.Wait()
+		s.finishJoin(id, ctx.Err() != nil, err)
+		cancel()
+	}()
 	return nil
 }
 
-func (s *PotatoService) finishJoin(id int64, ctx context.Context, err error) {
+// finishJoin records the end of run id; see finishHost.
+func (s *PotatoService) finishJoin(id int64, stopped bool, err error) {
 	s.mu.Lock()
 	if s.joinID != id {
 		s.mu.Unlock()
@@ -429,8 +552,9 @@ func (s *PotatoService) finishJoin(id int64, ctx context.Context, err error) {
 	}
 	s.joinID = 0
 	s.joinCancel = nil
-	if err != nil && ctx.Err() == nil {
-		s.state.Join = TunnelState{Phase: PhaseError, Message: err.Error()}
+	close(s.joinDone)
+	if err != nil && !stopped {
+		s.state.Join = TunnelState{Phase: PhaseError, Message: exitMessage(s.joinLast, err)}
 	} else {
 		s.state.Join = TunnelState{Phase: PhaseIdle}
 	}
@@ -455,13 +579,19 @@ func (s *PotatoService) StopJoin() {
 // PresentInvite stores an externally launched invite for confirmation. It is
 // deliberately side-effect free with respect to networking.
 func (s *PotatoService) PresentInvite(inviteText string) {
-	_, err := invite.Parse(inviteText)
+	inv, err := invite.Parse(inviteText)
 	s.update(func(state *UIState) {
+		if state.Join.Phase != PhaseIdle && state.Join.Phase != PhaseError {
+			// A join is running. Leave it, and what the screen says about
+			// it, alone: a clicked link must not disturb a live session.
+			return
+		}
 		state.Invite = inviteText
 		state.InviteFromLink = true
+		setInvitePorts(state, inv, err == nil)
 		if err != nil {
 			state.Join = TunnelState{Phase: PhaseError, Message: err.Error()}
-		} else if state.Join.Phase == PhaseIdle || state.Join.Phase == PhaseError {
+		} else {
 			state.Join = TunnelState{Phase: PhaseIdle, Message: "invite ready; press Join Server"}
 		}
 	})
@@ -481,34 +611,40 @@ func (s *PotatoService) SetTheme(theme string) error {
 	return nil
 }
 
+// refreshRegistration re-reads who holds potato:// links, so the window
+// shows the registry's answer and not what the last click intended.
+func (s *PotatoService) refreshRegistration() {
+	registered, err := s.deps.Registrar.Registered()
+	s.update(func(state *UIState) {
+		state.RegistrationWarning = ""
+		if err != nil {
+			state.RegistrationWarning = err.Error()
+			return
+		}
+		state.ProtocolRegistered = registered
+	})
+}
+
 // RegisterProtocol enables potato:// links for the current user.
 func (s *PotatoService) RegisterProtocol() error {
 	if s.deps.Registrar == nil {
 		return protocol.ErrUnsupported
 	}
-	if err := s.deps.Registrar.Register(); err != nil {
-		return err
-	}
-	s.update(func(state *UIState) {
-		state.ProtocolRegistered = true
-		state.RegistrationWarning = ""
-	})
-	return nil
+	err := s.deps.Registrar.Register()
+	s.refreshRegistration()
+	return err
 }
 
-// UnregisterProtocol disables potato:// links for the current user.
+// UnregisterProtocol stops potato:// links opening this program. If another
+// program has taken the links over since, its handler stays and the error
+// says so.
 func (s *PotatoService) UnregisterProtocol() error {
 	if s.deps.Registrar == nil {
 		return protocol.ErrUnsupported
 	}
-	if err := s.deps.Registrar.Unregister(); err != nil {
-		return err
-	}
-	s.update(func(state *UIState) {
-		state.ProtocolRegistered = false
-		state.RegistrationWarning = ""
-	})
-	return nil
+	err := s.deps.Registrar.Unregister()
+	s.refreshRegistration()
+	return err
 }
 
 // CopyText copies text through the platform clipboard.
@@ -516,9 +652,28 @@ func (s *PotatoService) CopyText(text string) bool {
 	return s.deps.Clipboard != nil && s.deps.Clipboard.SetText(text)
 }
 
-// ServiceShutdown cancels active child processes when Wails shuts down.
+// ServiceShutdown stops the child processes when Wails shuts down, and waits
+// for them to end: the companion exiting first would leave a potato process
+// sharing or forwarding with no window to stop it.
 func (s *PotatoService) ServiceShutdown() error {
 	s.StopHost()
 	s.StopJoin()
+	s.mu.Lock()
+	waits := []chan struct{}{}
+	if s.hostCancel != nil {
+		waits = append(waits, s.hostDone)
+	}
+	if s.joinCancel != nil {
+		waits = append(waits, s.joinDone)
+	}
+	s.mu.Unlock()
+	deadline := time.After(shutdownWait)
+	for _, done := range waits {
+		select {
+		case <-done:
+		case <-deadline:
+			return errors.New("potato was still running when the window closed")
+		}
+	}
 	return nil
 }

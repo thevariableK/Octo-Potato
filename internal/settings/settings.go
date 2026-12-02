@@ -49,6 +49,9 @@ func DefaultPath() (string, error) {
 // invalid files return defaults together with an error so callers can surface
 // the problem without preventing startup.
 func Load(path string) (Settings, error) {
+	if path == "" {
+		return Default(), errors.New("settings path is unavailable")
+	}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return Default(), nil
@@ -69,12 +72,28 @@ func Load(path string) (Settings, error) {
 	return s, nil
 }
 
-// Save writes settings atomically.
+// Save writes settings atomically. Fields in the existing file that this
+// version doesn't know are kept, so an older build can't erase a newer
+// build's settings.
 func Save(path string, s Settings) error {
+	if path == "" {
+		return errors.New("settings path is unavailable")
+	}
 	if !ValidTheme(s.Theme) {
 		return fmt.Errorf("invalid theme %q", s.Theme)
 	}
-	b, err := json.MarshalIndent(s, "", "  ")
+	fields := map[string]json.RawMessage{}
+	if old, err := os.ReadFile(path); err == nil {
+		if json.Unmarshal(old, &fields) != nil {
+			fields = map[string]json.RawMessage{}
+		}
+	}
+	theme, err := json.Marshal(s.Theme)
+	if err != nil {
+		return err
+	}
+	fields["theme"] = theme
+	b, err := json.MarshalIndent(fields, "", "  ")
 	if err != nil {
 		return err
 	}

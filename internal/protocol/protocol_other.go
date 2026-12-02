@@ -19,8 +19,8 @@ func Registered(scheme, exePath string) (bool, error) {
 }
 
 // Unregister is unsupported outside Windows in this version.
-func Unregister(scheme string) error {
-	if _, err := normalizeScheme(scheme); err != nil {
+func Unregister(scheme, exePath string) error {
+	if _, err := validateRegistration(scheme, exePath); err != nil {
 		return err
 	}
 	return ErrUnsupported

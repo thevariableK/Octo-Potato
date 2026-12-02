@@ -4,6 +4,7 @@ package protocol
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"golang.org/x/sys/windows/registry"
@@ -69,23 +70,63 @@ func Registered(scheme, exePath string) (bool, error) {
 	return strings.EqualFold(command, CommandLine(exePath)), nil
 }
 
-// Unregister removes scheme's current-user registration. A missing scheme is
-// already unregistered and therefore not an error.
-func Unregister(scheme string) error {
-	scheme, err := normalizeScheme(scheme)
+// Unregister removes scheme's current-user registration, with any subkeys,
+// but only while it still points at exePath. The registry is read at the
+// moment of the call: a handler another program has registered since (the
+// potato CLI's `potato install`, say) is left alone and reported as
+// ErrNotOwner. A missing scheme is already unregistered and not an error.
+func Unregister(scheme, exePath string) error {
+	scheme, err := validateRegistration(scheme, exePath)
 	if err != nil {
 		return err
 	}
 	base := classesPath(scheme)
-	for _, path := range []string{
-		base + `\shell\open\command`,
-		base + `\shell\open`,
-		base + `\shell`,
-		base,
-	} {
-		if err := registry.DeleteKey(registry.CURRENT_USER, path); err != nil && !errors.Is(err, registry.ErrNotExist) {
+	key, err := registry.OpenKey(registry.CURRENT_USER, base, registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	key.Close()
+
+	command := ""
+	key, err = registry.OpenKey(registry.CURRENT_USER, base+`\shell\open\command`, registry.QUERY_VALUE)
+	if err == nil {
+		command, _, err = key.GetStringValue("")
+		key.Close()
+	}
+	if err != nil && !errors.Is(err, registry.ErrNotExist) {
+		return err
+	}
+	if !strings.EqualFold(command, CommandLine(exePath)) {
+		return fmt.Errorf("%w (%q); not removing it", ErrNotOwner, command)
+	}
+	return deleteKeyTree(registry.CURRENT_USER, base)
+}
+
+// deleteKeyTree deletes path and everything under it: a registry key that
+// has subkeys can't be deleted directly.
+func deleteKeyTree(root registry.Key, path string) error {
+	key, err := registry.OpenKey(root, path, registry.ENUMERATE_SUB_KEYS)
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	names, err := key.ReadSubKeyNames(-1)
+	key.Close()
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := deleteKeyTree(root, path+`\`+name); err != nil {
 			return err
 		}
+	}
+	if err := registry.DeleteKey(root, path); err != nil && !errors.Is(err, registry.ErrNotExist) {
+		return err
 	}
 	return nil
 }

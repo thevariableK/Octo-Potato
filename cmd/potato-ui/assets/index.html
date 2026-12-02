@@ -72,7 +72,7 @@
       <div class="panel command-panel">
         <label class="invite-input-label" for="hostCommand">Host console command</label>
         <div class="command-row">
-          <input id="hostCommand" type="text" spellcheck="false" placeholder="list · allow <id> [name] · kick <id>">
+          <input id="hostCommand" type="text" spellcheck="false" placeholder="list Â· allow <id> [name] Â· kick <id>">
           <button id="sendHostCommand" type="button" disabled>Send</button>
         </div>
       </div>
@@ -102,8 +102,8 @@
 
       <div class="detail-grid">
         <div class="detail"><span>Bind</span><strong>127.0.0.1</strong></div>
-        <div class="detail"><span>TCP</span><strong>6969</strong></div>
-        <div class="detail"><span>UDP</span><strong>25565</strong></div>
+        <div class="detail"><span>TCP</span><strong id="joinTCP">-</strong></div>
+        <div class="detail"><span>UDP</span><strong id="joinUDP">-</strong></div>
         <div class="detail"><span>Status</span><strong id="joinMessage">waiting</strong></div>
       </div>
     </section>

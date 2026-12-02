@@ -43,6 +43,8 @@ const els = {
   inviteInput: $('inviteInput'),
   startJoin: $('startJoin'),
   stopJoin: $('stopJoin'),
+  joinTCP: $('joinTCP'),
+  joinUDP: $('joinUDP'),
   launcherAddress: $('launcherAddress'),
   copyLauncher: $('copyLauncher'),
   copyLauncherStatus: $('copyLauncherStatus'),
@@ -54,6 +56,7 @@ const els = {
 
 let currentState = null;
 let lastAutoInvite = '';
+let lastStateInvite = null;
 let paintedTheme = '';
 let logCount = 0;
 
@@ -164,9 +167,14 @@ function render(state) {
   els.sendHostCommand.disabled = !hostActive;
   renderPendingFriends(state.pendingFriends || []);
 
-  if (document.activeElement !== els.inviteInput && els.inviteInput.value !== (state.invite || '')) {
-    els.inviteInput.value = state.invite || '';
+  // Only replace the box when the backend's invite changed (a clicked link,
+  // say). Unrelated state updates must not wipe an invite being typed.
+  if ((state.invite || '') !== lastStateInvite) {
+    lastStateInvite = state.invite || '';
+    els.inviteInput.value = lastStateInvite;
   }
+  els.joinTCP.textContent = state.inviteTCP || '-';
+  els.joinUDP.textContent = state.inviteUDP || '-';
   const joinActive = activePhase(state.join?.phase);
   els.startJoin.disabled = joinActive || !els.inviteInput.value.trim();
   els.stopJoin.disabled = !joinActive;
@@ -185,7 +193,7 @@ function render(state) {
   } else {
     els.protocolStatus.textContent = state.protocolRegistered
       ? 'potato:// links open this window. Confirmation is still required.'
-      : 'potato:// links are not registered yet.';
+      : 'potato:// links do not open this window.';
     els.registerProtocol.disabled = !!state.protocolRegistered;
     els.unregisterProtocol.disabled = !state.protocolRegistered;
   }

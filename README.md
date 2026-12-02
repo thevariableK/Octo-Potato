@@ -177,7 +177,8 @@ go build -ldflags="-H windowsgui" -o dist/potato-ui.exe ./cmd/potato-ui
 
 Running `potato-ui` and choosing **Enable** registers `potato://` links to the
 companion for the current user instead of to `potato link`; running `potato
-install` registers the console flow again. Clicking a link still only fills in
+install` registers the console flow again. **Disable** only removes the
+companion's own registration, never one made by `potato install`. Clicking a link still only fills in
 the confirmation screen: joining does not start until **Join server** is
 pressed. The companion uses the Microsoft WebView2 runtime, which is already
 present on most current Windows 10/11 systems.

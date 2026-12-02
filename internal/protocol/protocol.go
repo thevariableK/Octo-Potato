@@ -11,6 +11,10 @@ import (
 // ErrUnsupported is returned on platforms without URI registration support.
 var ErrUnsupported = errors.New("protocol registration is not supported on this platform")
 
+// ErrNotOwner is returned when the scheme is registered to another program,
+// which is then left untouched.
+var ErrNotOwner = errors.New("links are handled by another program")
+
 var schemePattern = regexp.MustCompile(`^[a-z][a-z0-9+.-]*$`)
 
 // CommandLine returns the Windows shell open command for exePath.
@@ -46,6 +50,10 @@ func validateRegistration(scheme, exePath string) (string, error) {
 	}
 	if strings.TrimSpace(exePath) == "" {
 		return "", errors.New("executable path is empty")
+	}
+	if strings.ContainsRune(exePath, '"') {
+		// A quote would end the quoted path in the shell command early.
+		return "", fmt.Errorf("can't register %q: path contains a quote", exePath)
 	}
 	return scheme, nil
 }
