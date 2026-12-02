@@ -191,9 +191,15 @@ function render(state) {
     els.registerProtocol.disabled = true;
     els.unregisterProtocol.disabled = true;
   } else {
-    els.protocolStatus.textContent = state.protocolRegistered
-      ? 'potato:// links open this window. Confirmation is still required.'
-      : 'potato:// links do not open this window.';
+    if (state.protocolRegistered) {
+      els.protocolStatus.textContent = 'potato:// links open this window. Confirmation is still required.';
+    } else if (state.protocolHolder) {
+      // Say who would be replaced before Enable is pressed.
+      els.protocolStatus.textContent = `potato:// links currently open ${state.protocolHolder}. Enable switches them to this window.`;
+    } else {
+      els.protocolStatus.textContent = 'potato:// links do not open this window.';
+    }
+    els.registerProtocol.textContent = state.protocolHolder ? 'Switch to this window' : 'Enable';
     els.registerProtocol.disabled = !!state.protocolRegistered;
     els.unregisterProtocol.disabled = !state.protocolRegistered;
   }

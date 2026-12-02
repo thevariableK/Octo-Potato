@@ -2,26 +2,20 @@
 
 package protocol
 
-// Register is unsupported outside Windows in this version.
-func Register(scheme, exePath string) error {
-	if _, err := validateRegistration(scheme, exePath); err != nil {
+// RegisterAt is unsupported outside Windows in this version.
+func RegisterAt(path string, h Handler) error {
+	if err := h.validate(); err != nil {
 		return err
 	}
 	return ErrUnsupported
 }
 
-// Registered is unsupported outside Windows in this version.
-func Registered(scheme, exePath string) (bool, error) {
-	if _, err := validateRegistration(scheme, exePath); err != nil {
-		return false, err
-	}
-	return false, ErrUnsupported
+// CommandAt is unsupported outside Windows in this version.
+func CommandAt(path string) (command string, exists bool, err error) {
+	return "", false, ErrUnsupported
 }
 
-// Unregister is unsupported outside Windows in this version.
-func Unregister(scheme, exePath string) error {
-	if _, err := validateRegistration(scheme, exePath); err != nil {
-		return err
-	}
+// UnregisterAt is unsupported outside Windows in this version.
+func UnregisterAt(path string, owns func(command string) bool) error {
 	return ErrUnsupported
 }

@@ -1,4 +1,6 @@
-// Package protocol manages user-scope potato:// URI registration.
+// Package protocol manages user-scope potato:// URI registration. The potato
+// CLI and the potato-ui companion both register through it, so each
+// recognizes the other's handler and neither removes one it doesn't own.
 package protocol
 
 import (
@@ -17,9 +19,54 @@ var ErrNotOwner = errors.New("links are handled by another program")
 
 var schemePattern = regexp.MustCompile(`^[a-z][a-z0-9+.-]*$`)
 
-// CommandLine returns the Windows shell open command for exePath.
+// Handler is one program's way of opening a clicked link.
+type Handler struct {
+	// Exe is the program's full path.
+	Exe string
+	// Verb, if set, is the subcommand placed before the link: the CLI is
+	// started as `potato link <url>`, the companion as `potato-ui <url>`.
+	Verb string
+}
+
+// Command returns the shell command Windows runs for a clicked link. %1 is
+// quoted so a link can't split into extra arguments.
+func (h Handler) Command() string {
+	if h.Verb == "" {
+		return `"` + h.Exe + `" "%1"`
+	}
+	return `"` + h.Exe + `" ` + h.Verb + ` "%1"`
+}
+
+func (h Handler) validate() error {
+	if strings.TrimSpace(h.Exe) == "" {
+		return errors.New("executable path is empty")
+	}
+	if strings.ContainsRune(h.Exe, '"') {
+		// A quote would end the quoted path in the shell command early.
+		return fmt.Errorf("can't register %q: path contains a quote", h.Exe)
+	}
+	if strings.ContainsAny(h.Verb, "\" \t%") {
+		return fmt.Errorf("invalid handler verb %q", h.Verb)
+	}
+	return nil
+}
+
+// CommandLine returns the companion's shell open command for exePath.
 func CommandLine(exePath string) string {
-	return `"` + exePath + `" "%1"`
+	return Handler{Exe: exePath}.Command()
+}
+
+// IsCLICommand reports whether command is a `potato install` registration,
+// wherever that potato.exe is. The CLI treats any of them as its own, so
+// `potato uninstall` still works after potato.exe has moved.
+func IsCLICommand(command string) bool {
+	return strings.HasSuffix(strings.ToLower(command), `\potato.exe" link "%1"`)
+}
+
+// IsCompanionCommand reports whether command opens links in a potato-ui
+// companion window, wherever that potato-ui.exe is.
+func IsCompanionCommand(command string) bool {
+	return strings.HasSuffix(strings.ToLower(command), `\potato-ui.exe" "%1"`)
 }
 
 // InviteFromArgs returns the first argument for scheme, tolerating quotes that
@@ -43,17 +90,62 @@ func normalizeScheme(scheme string) (string, error) {
 	return scheme, nil
 }
 
-func validateRegistration(scheme, exePath string) (string, error) {
+// ClassesPath returns the registry path, under the current user's hive,
+// where scheme's handler lives. That hive needs no administrator rights
+// and affects only the current user.
+func ClassesPath(scheme string) string {
+	return `Software\Classes\` + scheme
+}
+
+// Register makes the companion at exePath the current user's handler for
+// scheme.
+func Register(scheme, exePath string) error {
+	scheme, err := normalizeScheme(scheme)
+	if err != nil {
+		return err
+	}
+	return RegisterAt(ClassesPath(scheme), Handler{Exe: exePath})
+}
+
+// Command returns the command a clicked scheme link currently runs, or ""
+// when nothing usable is registered.
+func Command(scheme string) (string, error) {
 	scheme, err := normalizeScheme(scheme)
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(exePath) == "" {
-		return "", errors.New("executable path is empty")
+	command, _, err := CommandAt(ClassesPath(scheme))
+	return command, err
+}
+
+// Registered reports whether scheme points at the companion at exePath.
+func Registered(scheme, exePath string) (bool, error) {
+	h := Handler{Exe: exePath}
+	if err := h.validate(); err != nil {
+		return false, err
 	}
-	if strings.ContainsRune(exePath, '"') {
-		// A quote would end the quoted path in the shell command early.
-		return "", fmt.Errorf("can't register %q: path contains a quote", exePath)
+	command, err := Command(scheme)
+	if err != nil {
+		return false, err
 	}
-	return scheme, nil
+	return strings.EqualFold(command, h.Command()), nil
+}
+
+// Unregister removes scheme's registration, but only while it still points
+// at the companion at exePath. The registry is read at the moment of the
+// call: a handler another program has registered since (the CLI's `potato
+// install`, say) is left alone and reported as ErrNotOwner. A missing
+// scheme is already unregistered and not an error.
+func Unregister(scheme, exePath string) error {
+	scheme, err := normalizeScheme(scheme)
+	if err != nil {
+		return err
+	}
+	h := Handler{Exe: exePath}
+	if err := h.validate(); err != nil {
+		return err
+	}
+	return UnregisterAt(ClassesPath(scheme), func(command string) bool {
+		return strings.EqualFold(command, h.Command())
+	})
 }

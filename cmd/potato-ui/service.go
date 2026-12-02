@@ -43,6 +43,7 @@ type UIState struct {
 	Theme               string        `json:"theme"`
 	Themes              []ThemeOption `json:"themes"`
 	ProtocolRegistered  bool          `json:"protocolRegistered"`
+	ProtocolHolder      string        `json:"protocolHolder,omitempty"`
 	ProtocolSupported   bool          `json:"protocolSupported"`
 	Invite              string        `json:"invite"`
 	InviteFromLink      bool          `json:"inviteFromLink"`
@@ -71,7 +72,9 @@ type SettingsStore interface {
 type Registrar interface {
 	Register() error
 	Unregister() error
-	Registered() (bool, error)
+	// Holder returns the command a clicked link runs now ("" if none) and
+	// whether that is this program's own registration.
+	Holder() (command string, mine bool, err error)
 }
 
 // Clipboard sets clipboard text.
@@ -151,13 +154,14 @@ func NewPotatoService(deps Dependencies) *PotatoService {
 		}
 	}
 	if deps.Registrar != nil {
-		registered, err := deps.Registrar.Registered()
+		command, mine, err := deps.Registrar.Holder()
 		if errors.Is(err, protocol.ErrUnsupported) {
 			s.state.ProtocolSupported = false
 		} else if err != nil {
 			s.state.RegistrationWarning = err.Error()
 		} else {
-			s.state.ProtocolRegistered = registered
+			s.state.ProtocolRegistered = mine
+			s.state.ProtocolHolder = describeHolder(command, mine)
 		}
 	}
 	return s
@@ -656,17 +660,34 @@ func (s *PotatoService) SetTheme(theme string) error {
 	return nil
 }
 
+// describeHolder names whoever else opens potato:// links now, for the
+// window to show before Enable takes the links over. It is empty when
+// nothing is registered or this program holds them.
+func describeHolder(command string, mine bool) string {
+	switch {
+	case mine || command == "":
+		return ""
+	case protocol.IsCLICommand(command):
+		return "the potato console (set up by `potato install`)"
+	case protocol.IsCompanionCommand(command):
+		return "another copy of this window: " + command
+	default:
+		return "another program: " + command
+	}
+}
+
 // refreshRegistration re-reads who holds potato:// links, so the window
 // shows the registry's answer and not what the last click intended.
 func (s *PotatoService) refreshRegistration() {
-	registered, err := s.deps.Registrar.Registered()
+	command, mine, err := s.deps.Registrar.Holder()
 	s.update(func(state *UIState) {
 		state.RegistrationWarning = ""
 		if err != nil {
 			state.RegistrationWarning = err.Error()
 			return
 		}
-		state.ProtocolRegistered = registered
+		state.ProtocolRegistered = mine
+		state.ProtocolHolder = describeHolder(command, mine)
 	})
 }
 

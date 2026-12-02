@@ -292,12 +292,19 @@ func TestShutdownWaitsForProcesses(t *testing.T) {
 }
 
 type fakeRegistrar struct {
-	registered    bool
+	registered bool
+	// other is the command registered while this program isn't the holder.
+	other         string
 	unregisterErr error
 }
 
-func (f *fakeRegistrar) Register() error           { f.registered = true; return nil }
-func (f *fakeRegistrar) Registered() (bool, error) { return f.registered, nil }
+func (f *fakeRegistrar) Register() error { f.registered = true; return nil }
+func (f *fakeRegistrar) Holder() (string, bool, error) {
+	if f.registered {
+		return `"C:\Potato Tools\potato-ui.exe" "%1"`, true, nil
+	}
+	return f.other, false, nil
+}
 func (f *fakeRegistrar) Unregister() error {
 	if f.unregisterErr != nil {
 		return f.unregisterErr
@@ -315,12 +322,26 @@ func TestRegistrationStateFollowsTheRegistry(t *testing.T) {
 	// Another program takes the links over; Disable must refuse, and the
 	// window must stop claiming them.
 	reg.registered = false
+	reg.other = `"C:\Potato Tools\potato.exe" link "%1"`
 	reg.unregisterErr = protocol.ErrNotOwner
 	if err := s.UnregisterProtocol(); !errors.Is(err, protocol.ErrNotOwner) {
 		t.Fatalf("UnregisterProtocol = %v, want ErrNotOwner", err)
 	}
 	if s.State().ProtocolRegistered {
 		t.Fatal("window still claims links another program holds")
+	}
+	if got := s.State().ProtocolHolder; !strings.Contains(got, "potato install") {
+		t.Fatalf("holder = %q, want the CLI named", got)
+	}
+	// Enable takes the links back, and nobody else is named any more.
+	if err := s.RegisterProtocol(); err != nil {
+		t.Fatalf("RegisterProtocol: %v", err)
+	}
+	if got := s.State(); !got.ProtocolRegistered || got.ProtocolHolder != "" {
+		t.Fatalf("after Enable: registered = %v, holder = %q", got.ProtocolRegistered, got.ProtocolHolder)
+	}
+	if got := describeHolder(`"C:\Other\other.exe" "%1"`, false); !strings.Contains(got, "other.exe") {
+		t.Fatalf("holder for a foreign program = %q", got)
 	}
 }
 
