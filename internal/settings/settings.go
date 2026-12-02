@@ -84,7 +84,7 @@ func Save(path string, s Settings) error {
 	}
 	fields := map[string]json.RawMessage{}
 	if old, err := os.ReadFile(path); err == nil {
-		if json.Unmarshal(old, &fields) != nil {
+		if json.Unmarshal(old, &fields) != nil || fields == nil {
 			fields = map[string]json.RawMessage{}
 		}
 	}

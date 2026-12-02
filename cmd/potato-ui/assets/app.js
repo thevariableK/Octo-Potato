@@ -206,8 +206,10 @@ function render(state) {
   paintBackdrop(document.body.dataset.theme);
 }
 
-els.themeSelect.addEventListener('change', () => {
-  runAction(() => api.SetTheme(els.themeSelect.value), 'theme');
+els.themeSelect.addEventListener('change', async () => {
+  await runAction(() => api.SetTheme(els.themeSelect.value), 'theme');
+  // If saving failed, show the theme still in use, not the one picked.
+  els.themeSelect.value = currentState?.theme || 'ditherfield';
 });
 
 els.startHost.addEventListener('click', () => {

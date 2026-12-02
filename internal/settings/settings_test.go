@@ -130,3 +130,18 @@ func TestEmptyPath(t *testing.T) {
 		t.Fatal("Save with no path succeeded")
 	}
 }
+
+func TestSaveOverNonObjectFile(t *testing.T) {
+	for _, old := range []string{"null", "[]", `"x"`, ""} {
+		path := filepath.Join(t.TempDir(), "settings.json")
+		if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := Save(path, Settings{Theme: ThemeDark}); err != nil {
+			t.Fatalf("Save over %q: %v", old, err)
+		}
+		if got, err := Load(path); err != nil || got.Theme != ThemeDark {
+			t.Fatalf("Load after saving over %q = %+v, %v", old, got, err)
+		}
+	}
+}

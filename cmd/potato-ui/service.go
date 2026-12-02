@@ -280,7 +280,7 @@ func (s *PotatoService) handleHostLine(id int64, line string) {
 		return
 	}
 	if s.hostID == id {
-		if link != "" && s.state.Host.Invite == "" {
+		if link != "" && s.state.Host.Phase == PhaseStarting {
 			s.state.Host = TunnelState{Phase: PhaseReady, Message: "tunnel ready", Invite: link}
 		}
 		if pending != "" && !containsString(s.state.PendingFriends, pending) {
@@ -317,9 +317,9 @@ func (s *PotatoService) StartHost() error {
 
 	proc, err := s.deps.Runner.StartHost(ctx, func(line string) { s.handleHostLine(id, line) })
 	if err != nil {
-		// The process never started, so this is a failure to report even
-		// though nothing was running to stop.
-		s.finishHost(id, false, fmt.Errorf("couldn't start potato: %w", err))
+		// The process never started. Unless Stop was pressed meanwhile,
+		// that is a failure to report.
+		s.finishHost(id, ctx.Err() != nil, fmt.Errorf("couldn't start potato: %w", err))
 		cancel()
 		return err
 	}
@@ -372,11 +372,24 @@ func (s *PotatoService) StopHost() {
 	s.emit(state)
 }
 
-func (s *PotatoService) sendHostCommandLocked(command string) error {
-	if s.hostProc == nil {
+// maxHostCommand bounds one console command. The CLI's console stops
+// reading at a far longer line, which would end approvals for the session.
+const maxHostCommand = 512
+
+// sendHostCommand writes one line to the host CLI's console. The write
+// happens outside the lock: the CLI may not be reading yet, and a blocked
+// write must not freeze Stop or the rest of the window.
+func (s *PotatoService) sendHostCommand(command string) error {
+	if len(command) > maxHostCommand {
+		return fmt.Errorf("host command is too long (over %d bytes)", maxHostCommand)
+	}
+	s.mu.Lock()
+	proc := s.hostProc
+	s.mu.Unlock()
+	if proc == nil {
 		return errors.New("hosting is not running")
 	}
-	return s.hostProc.Send(command)
+	return proc.Send(command)
 }
 
 // SendHostCommand sends one command to the host CLI's approval console.
@@ -388,47 +401,34 @@ func (s *PotatoService) SendHostCommand(command string) error {
 	if strings.ContainsAny(command, "\r\n") {
 		return errors.New("host command must be one line")
 	}
-	s.mu.Lock()
-	err := s.sendHostCommandLocked(command)
-	changed := false
-	if err == nil {
-		changed = s.settlePendingLocked(command)
+	if err := s.sendHostCommand(command); err != nil {
+		return err
 	}
-	state := s.snapshotLocked()
-	s.mu.Unlock()
-	if changed {
-		s.emit(state)
-	}
-	return err
-}
-
-// settlePendingLocked drops the pending request that a typed allow, deny or
-// kick command answers, so its buttons don't linger. Like the CLI console it
-// accepts a unique ID prefix. It reports whether the list changed.
-func (s *PotatoService) settlePendingLocked(command string) bool {
+	// A typed allow, deny or kick answers a pending request too. Only a
+	// full ID settles its row: the CLI resolves shorter prefixes against
+	// friends this window doesn't know, and may refuse them as ambiguous.
 	f := strings.Fields(command)
 	if len(f) < 2 {
-		return false
+		return nil
 	}
 	switch strings.ToLower(f[0]) {
 	case "allow", "approve", "deny", "block", "kick", "revoke":
-	default:
-		return false
+		s.settlePending(strings.ToLower(f[1]))
 	}
-	match := ""
-	for _, id := range s.state.PendingFriends {
-		if strings.HasPrefix(id, strings.ToLower(f[1])) {
-			if match != "" {
-				return false
-			}
-			match = id
-		}
+	return nil
+}
+
+// settlePending removes id's approval row, if it has one.
+func (s *PotatoService) settlePending(id string) {
+	s.mu.Lock()
+	if !containsString(s.state.PendingFriends, id) {
+		s.mu.Unlock()
+		return
 	}
-	if match == "" {
-		return false
-	}
-	s.state.PendingFriends = removeString(s.state.PendingFriends, match)
-	return true
+	s.state.PendingFriends = removeString(s.state.PendingFriends, id)
+	state := s.snapshotLocked()
+	s.mu.Unlock()
+	s.emit(state)
 }
 
 func (s *PotatoService) answerFriend(id, verb string) error {
@@ -436,17 +436,11 @@ func (s *PotatoService) answerFriend(id, verb string) error {
 	if id == "" || strings.ContainsAny(id, " \t\r\n") {
 		return fmt.Errorf("invalid friend ID %q", id)
 	}
-	s.mu.Lock()
-	err := s.sendHostCommandLocked(verb + " " + id)
-	if err == nil {
-		s.state.PendingFriends = removeString(s.state.PendingFriends, id)
+	if err := s.sendHostCommand(verb + " " + id); err != nil {
+		return err
 	}
-	state := s.snapshotLocked()
-	s.mu.Unlock()
-	if err == nil {
-		s.emit(state)
-	}
-	return err
+	s.settlePending(id)
+	return nil
 }
 
 // ApproveFriend approves a pending friend through the host CLI.
@@ -490,6 +484,30 @@ func (s *PotatoService) handleJoinLine(id int64, inv invite.Invite, line string)
 	s.emit(state)
 }
 
+// maxJoinArg keeps the invite well inside the Windows command-line limit.
+const maxJoinArg = 4096
+
+// joinArgument is what to pass to `potato join` for pasted text. The CLI
+// takes it as one argument, so text around the link (a chat list marker
+// like "- ", say) could read as a flag there; the link alone can't. Text
+// without a usable link is passed whole, as the CLI can also find a bare
+// address in it.
+func joinArgument(inviteText string) (string, error) {
+	arg := strings.TrimSpace(inviteText)
+	if link := cleanInviteLink(inviteLinkPattern.FindString(arg)); link != "" {
+		if _, err := invite.Parse(link); err == nil {
+			arg = link
+		}
+	}
+	if strings.HasPrefix(arg, "-") {
+		return "", errors.New("paste only the invite link, without the text around it")
+	}
+	if len(arg) > maxJoinArg {
+		return "", errors.New("that text is too long; paste only the invite link")
+	}
+	return arg, nil
+}
+
 // StartJoin validates inviteText and starts the CLI only after this explicit
 // confirmation action. Presenting a URI never calls this method by itself.
 func (s *PotatoService) StartJoin(inviteText string) error {
@@ -510,6 +528,10 @@ func (s *PotatoService) StartJoin(inviteText string) error {
 	if s.deps.Runner == nil {
 		return errors.New("potato CLI runner is unavailable")
 	}
+	joinArg, err := joinArgument(inviteText)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	if s.joinCancel != nil {
 		s.mu.Unlock()
@@ -529,9 +551,9 @@ func (s *PotatoService) StartJoin(inviteText string) error {
 	s.mu.Unlock()
 	s.emit(state)
 
-	proc, err := s.deps.Runner.StartJoin(ctx, inviteText, func(line string) { s.handleJoinLine(id, inv, line) })
+	proc, err := s.deps.Runner.StartJoin(ctx, joinArg, func(line string) { s.handleJoinLine(id, inv, line) })
 	if err != nil {
-		s.finishJoin(id, false, fmt.Errorf("couldn't start potato: %w", err))
+		s.finishJoin(id, ctx.Err() != nil, fmt.Errorf("couldn't start potato: %w", err))
 		cancel()
 		return err
 	}
@@ -607,7 +629,12 @@ func (s *PotatoService) SetTheme(theme string) error {
 			return err
 		}
 	}
-	s.update(func(state *UIState) { state.Theme = theme })
+	s.update(func(state *UIState) {
+		state.Theme = theme
+		if s.deps.Settings != nil {
+			state.SettingsWarning = ""
+		}
+	})
 	return nil
 }
 

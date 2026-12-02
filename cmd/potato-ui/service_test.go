@@ -21,6 +21,8 @@ type fakeProcess struct {
 	waitCh   chan error
 	mu       sync.Mutex
 	commands []string
+	// block, when set, holds every Send until it is closed.
+	block chan struct{}
 }
 
 func newFakeProcess() *fakeProcess {
@@ -30,6 +32,9 @@ func newFakeProcess() *fakeProcess {
 func (p *fakeProcess) Wait() error { return <-p.waitCh }
 
 func (p *fakeProcess) Send(command string) error {
+	if p.block != nil {
+		<-p.block
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.commands = append(p.commands, command)
@@ -148,17 +153,18 @@ func TestHostLifecycleParsesInviteAndApprovals(t *testing.T) {
 		t.Fatalf("pending friends = %v", got)
 	}
 
-	// A typed command answers a request too, by unique prefix.
+	// A typed command answers a request too, but only by full ID: the CLI
+	// may refuse a prefix this window thinks is unique.
 	r.emitHost("friend 1111aaaa wants to join.")
 	r.emitHost("friend 1111bbbb wants to join.")
 	waitFor(t, "two pending", func() bool { return len(s.State().PendingFriends) == 2 })
-	if err := s.SendHostCommand("deny 1111"); err != nil {
+	if err := s.SendHostCommand("deny 1111b"); err != nil {
 		t.Fatalf("SendHostCommand: %v", err)
 	}
 	if got := s.State().PendingFriends; len(got) != 2 {
-		t.Fatalf("ambiguous prefix settled a request: %v", got)
+		t.Fatalf("a prefix settled a request: %v", got)
 	}
-	if err := s.SendHostCommand("kick 1111b"); err != nil {
+	if err := s.SendHostCommand("kick 1111bbbb"); err != nil {
 		t.Fatalf("SendHostCommand: %v", err)
 	}
 	if got := s.State().PendingFriends; len(got) != 1 || got[0] != "1111aaaa" {
@@ -422,5 +428,108 @@ func TestThemeClipboardAndHostCommandValidation(t *testing.T) {
 	}
 	if err := s.SendHostCommand("help"); err == nil {
 		t.Fatal("host command succeeded while stopped")
+	}
+}
+
+func TestBlockedCommandDoesNotFreezeTheWindow(t *testing.T) {
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	if err := s.StartHost(); err != nil {
+		t.Fatalf("StartHost: %v", err)
+	}
+	r.hostProc.block = make(chan struct{})
+	sent := make(chan error, 1)
+	go func() { sent <- s.SendHostCommand("list") }()
+
+	// While the CLI isn't reading, state and Stop must still work.
+	done := make(chan struct{})
+	go func() {
+		s.State()
+		s.StopHost()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a blocked console write froze the service")
+	}
+	close(r.hostProc.block)
+	if err := <-sent; err != nil {
+		t.Fatalf("SendHostCommand: %v", err)
+	}
+	if err := s.SendHostCommand("allow " + strings.Repeat("x", maxHostCommand)); err == nil {
+		t.Fatal("oversized command accepted")
+	}
+}
+
+type stoppingRunner struct {
+	fakeRunner
+	s *PotatoService
+}
+
+// StartHost presses Stop before the process exists, as a fast click would.
+func (r *stoppingRunner) StartHost(ctx context.Context, onLine func(string)) (HostProcess, error) {
+	r.s.StopHost()
+	return nil, ctx.Err()
+}
+
+func TestStopDuringStartIsNotAnError(t *testing.T) {
+	r := &stoppingRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	r.s = s
+	if err := s.StartHost(); err == nil {
+		t.Fatal("StartHost succeeded")
+	}
+	if got := s.State().Host; got.Phase != PhaseIdle {
+		t.Fatalf("host state = %+v, want idle", got)
+	}
+}
+
+func TestInviteLineDoesNotUndoStopping(t *testing.T) {
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	if err := s.StartHost(); err != nil {
+		t.Fatalf("StartHost: %v", err)
+	}
+	s.StopHost()
+	r.emitHost("  " + testInvite(t))
+	if got := s.State().Host; got.Phase != PhaseStopping || got.Invite != "" {
+		t.Fatalf("host state = %+v, want stopping without an invite", got)
+	}
+}
+
+func TestJoinPassesOnlyTheLink(t *testing.T) {
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	link := testInvite(t)
+	if err := s.StartJoin("- join me: " + link + ".\nsee you tonight"); err != nil {
+		t.Fatalf("StartJoin: %v", err)
+	}
+	if r.joinInvite != link {
+		t.Fatalf("CLI argument = %q, want the link alone", r.joinInvite)
+	}
+	if _, err := joinArgument("-open " + strings.TrimPrefix(link, "potato://join/")); err == nil {
+		t.Fatal("text starting with a dash accepted")
+	}
+}
+
+type failingSettings struct {
+	memorySettings
+	loadErr error
+}
+
+func (f *failingSettings) Load() (settings.Settings, error) { return settings.Default(), f.loadErr }
+
+func TestSettingsWarningClearsAfterSave(t *testing.T) {
+	store := &failingSettings{loadErr: errors.New("settings.json is corrupt")}
+	s := NewPotatoService(Dependencies{Settings: store})
+	if s.State().SettingsWarning == "" {
+		t.Fatal("no warning for a corrupt settings file")
+	}
+	if err := s.SetTheme(settings.ThemeDark); err != nil {
+		t.Fatalf("SetTheme: %v", err)
+	}
+	if got := s.State().SettingsWarning; got != "" {
+		t.Fatalf("warning kept after a good save: %q", got)
 	}
 }
