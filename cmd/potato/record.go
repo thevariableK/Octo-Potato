@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/thevariableK/Octo-Potato/internal/apps"
 )
 
 // recordVersion is the service record schema this build writes. A newer
@@ -16,7 +18,7 @@ import (
 const recordVersion = 1
 
 // appCustom is the app ID of a share whose ports were set by hand.
-const appCustom = "custom"
+const appCustom = apps.Custom
 
 // endpoint is one protocol/port pair a share forwards.
 type endpoint struct {
@@ -95,6 +97,8 @@ func (r serviceRecord) validate() error {
 		return fmt.Errorf("%w (schema %d; this potato understands up to %d)", errRecordTooNew, r.Version, recordVersion)
 	case r.App == "":
 		return errors.New("it names no app")
+	case r.App != appCustom && !apps.ValidID(r.App):
+		return fmt.Errorf("it names an invalid app %q", r.App)
 	case !r.Target.IsValid():
 		return errors.New("it has no valid target address")
 	case len(r.Ports) == 0:

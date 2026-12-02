@@ -255,7 +255,9 @@ func portList(ports []uint16) string {
 // Join screen shows the invite's ports and not fixed defaults.
 func setInvitePorts(state *UIState, inv invite.Invite, ok bool) {
 	state.InviteTCP, state.InviteUDP = "", ""
-	if !ok {
+	if !ok || (inv.Tagged && !inv.HasPorts) {
+		// A new invite that lost its ports has none to show; the CLI
+		// refuses to guess them.
 		return
 	}
 	tcp, udp := inv.TCP, inv.UDP
@@ -476,6 +478,9 @@ func (s *PotatoService) DenyFriend(id string) error {
 }
 
 func launcherAddress(inv invite.Invite) string {
+	if inv.Tagged && !inv.HasPorts {
+		return ""
+	}
 	tcp := inv.TCP
 	if !inv.HasPorts {
 		tcp = []uint16{6969}

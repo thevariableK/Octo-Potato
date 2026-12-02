@@ -44,6 +44,8 @@ Test empty installation, missing backup/primary combinations, staged rotation, r
 
 ## PR 2 · One resolver for hosts, invites and join actions
 
+> **Status: first part in progress.** Done: the reviewed catalog (Fika, Jellyfin, Factorio) with validation and the README check, `potato apps`, `potato host -app`, app-tagged invites, the omitted-protocol rule, and one join plan shared by `potato join` and `potato link`'s preview. Damaged tagged links are refused instead of falling back to Fika's ports. Still to do: host-side TCP readiness checks, `apps -json` (PR 4), the companion's app picker (PR 4), and the browser-routing checks that must pass before potato opens a browser itself. Until then Jellyfin's address is printed, not opened.
+
 Embed reviewed JSON profiles in `internal/apps/catalog/`. Require a stable ID, display name, supported edition/platform, ordered named endpoints with protocol and default port, primary endpoint, fixed local action, instructions, upstream reference and compatibility status. Validate unique IDs and endpoint names, port ranges, action/primary protocol compatibility and catalog URL paths. Include readiness instructions for the host. `potato apps` lists the catalog, and the README's compatibility table is checked against it.
 
 | Profile | Initial endpoints | Friend's action and field evidence |

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,11 @@ func shareOpts(name string, flags map[string]string) hostOpts {
 			o.keyFile = v
 		case "friends":
 			o.friends = v
+		case "app":
+			o.app = v
+		case "backend":
+			n, _ := strconv.Atoi(v)
+			o.backend = uint(n)
 		}
 	}
 	return o
@@ -252,10 +258,10 @@ func TestLegacyFirstUpgrade(t *testing.T) {
 	// The legacy record is compared, never replayed: flags state it all.
 	_, err = prepareHost(shareOpts("", map[string]string{"tcp": "7777"}))
 	wantCode(t, err, "audience-change")
-	o := shareOpts("", map[string]string{"tcp": "7777"})
+	o := shareOpts("", map[string]string{"tcp": "7777", "udp": "25565"})
 	o.keepGuests = true
 	start(t, o).Release()
-	hs = start(t, shareOpts("", map[string]string{"tcp": ""}))
+	hs = start(t, shareOpts("", map[string]string{"tcp": "", "udp": "25565"}))
 	if hs.rec.portList() != "udp 25565" {
 		t.Errorf("legacy start replayed the record: %s", hs.rec.portList())
 	}

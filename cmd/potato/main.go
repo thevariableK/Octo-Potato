@@ -75,6 +75,8 @@ func main() {
 		return
 	case "launcher":
 		err = runLauncherCmd(os.Args[2:])
+	case "apps":
+		err = runAppsCmd(os.Args[2:], os.Stdout)
 	case "shares":
 		err = runSharesCmd(os.Args[2:], os.Stdout)
 	case "share":
@@ -96,8 +98,9 @@ func main() {
 
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
-  potato host [-share name] [-tcp 6969] [-udp 25565] [-backend port] [-target 127.0.0.1]
-            [-new|-restore] [-open] [-keep-guests] [-copy=false]
+  potato host [-app id] [-share name] [-tcp ports] [-udp ports] [-target 127.0.0.1]
+            [-backend port] [-new|-restore] [-open] [-keep-guests] [-copy=false]
+  potato apps          list the apps -app knows, their ports and what friends get
   potato host -key-file path [-friends path] ...
                        scripted mode: you manage the identity and guest list
   potato shares        list saved shares and whether each is running
@@ -114,7 +117,8 @@ func usage() {
                        take potato's servers out of the SPT launcher
 
 examples:
-  potato host
+  potato host -app jellyfin
+  potato host -tcp 7777 -udp 7777
   potato join "potato://join/tc..."
   potato join -udp-stats "potato://join/tc..."   # detailed field-test logging
 `)
@@ -179,6 +183,7 @@ func runHost(ctx context.Context, args []string) error {
 	udpFlag := fs.String("udp", defaultUDP, "comma-separated UDP ports to share")
 	targetFlag := fs.String("target", "127.0.0.1", "address the game server listens on")
 	shareFlag := fs.String("share", "", "a saved share: its own identity, guest list and settings, reused on the next start")
+	appFlag := fs.String("app", "", "what you're sharing, from `potato apps`; custom for the ports you give (a named app is its own share)")
 	keepGuests := fs.Bool("keep-guests", false, "let approved friends (or open mode) reach a changed target or added ports")
 	keyFile := fs.String("key-file", defaultKeyFile(), "where to keep the host identity (empty: new invite every run); you manage the guest list yourself")
 	fresh := fs.Bool("new", false, "generate a new identity, invalidating old invites")
@@ -208,7 +213,7 @@ func runHost(ctx context.Context, args []string) error {
 	}
 	hs, err := prepareHost(hostOpts{
 		tcp: *tcpFlag, udp: *udpFlag, target: *targetFlag, backend: *backendFlag, set: set,
-		keyFile: *keyFile, friends: *friendsFlag, share: *shareFlag,
+		keyFile: *keyFile, friends: *friendsFlag, share: *shareFlag, app: *appFlag,
 		open: *open, keepGuests: *keepGuests, mode: mode,
 	})
 	if err != nil {
@@ -219,6 +224,9 @@ func runHost(ctx context.Context, args []string) error {
 	target, backend := hs.rec.Target, hs.rec.backend()
 	if !target.IsLoopback() {
 		log.Printf("note: forwarding friends to %v, another machine on your network", target)
+	}
+	if hs.fikaDefaults {
+		log.Printf("note: no -app or ports given, so sharing the default ports (SPT/Fika's). `potato apps` lists other apps; -tcp/-udp share any ports")
 	}
 
 	friendsPath, store := hs.friendsPath, hs.store
@@ -255,10 +263,13 @@ func runHost(ctx context.Context, args []string) error {
 		}
 	}
 
-	link := invite.Format(s.TailcatAddr(), tcpPorts, udpPorts, backend)
+	link := invite.Format(s.TailcatAddr(), hs.tag, tcpPorts, udpPorts, backend)
 	shareName := ""
 	if hs.share != "" {
 		shareName = fmt.Sprintf(" (share %q)", hs.share)
+	}
+	if p := hs.profile; p != nil {
+		fmt.Printf("\nSharing %s (%s).\nOn this side: %s\n", p.Name, p.Edition, p.Host)
 	}
 	fmt.Printf("\nHosting TCP %s and UDP %s on %s%s.\nSend this to your friends:\n\n  %s\n\n",
 		joinPorts(tcpPorts), joinPorts(udpPorts), target, shareName, link)
@@ -375,19 +386,22 @@ func runJoin(ctx context.Context, args []string) error {
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
-	tcpPorts, err := joinPortsFor(*tcpFlag, set["tcp"], inv.TCP, inv.HasPorts)
+	plan, err := planJoin(inv, *tcpFlag, *udpFlag, set)
 	if err != nil {
 		return err
 	}
-	udpPorts, err := joinPortsFor(*udpFlag, set["udp"], inv.UDP, inv.HasPorts)
-	if err != nil {
-		return err
-	}
+	tcpPorts, udpPorts := plan.tcp, plan.udp
 	switch {
-	case inv.Warning != "" && !inv.HasPorts:
+	case inv.Warning != "" && !inv.HasPorts && !inv.Tagged:
 		log.Printf("warning: %s; using default ports", inv.Warning)
 	case inv.Warning != "":
 		log.Printf("warning: %s", inv.Warning) // e.g. a bad backend port; the invite's ports still apply
+	}
+	if l := plan.appLabel(); l != "" {
+		log.Printf("app: %s", l)
+	}
+	if plan.note != "" {
+		log.Printf("note: %s", plan.note)
 	}
 	if len(tcpPorts) == 0 && len(udpPorts) == 0 {
 		return errors.New("nothing to forward: no TCP or UDP ports from the invite or flags")
@@ -524,13 +538,11 @@ func runJoin(ctx context.Context, args []string) error {
 	}
 
 	fmt.Printf("\nForwarding TCP %s and UDP %s on %s.\n", joinPorts(tcpPorts), joinPorts(udpPorts), bind)
-	if len(tcpPorts) > 0 {
-		show := bind
-		if show.IsUnspecified() {
-			show = netip.MustParseAddr("127.0.0.1")
-		}
-		setupLauncher(ctx, *sptFlag, hostID(inv.Addr), netip.AddrPortFrom(show, inv.BackendPort(tcpPorts)))
+	show := bind
+	if show.IsUnspecified() {
+		show = netip.MustParseAddr("127.0.0.1")
 	}
+	plan.offer(ctx, show, *sptFlag, set["spt"])
 	fmt.Println()
 
 	select {

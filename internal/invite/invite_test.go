@@ -23,7 +23,7 @@ func testAddr(t *testing.T) tailcat.Addr {
 
 func TestRoundTrip(t *testing.T) {
 	addr := testAddr(t)
-	link := Format(addr, []uint16{6969}, []uint16{25565, 25566}, 0)
+	link := Format(addr, "", []uint16{6969}, []uint16{25565, 25566}, 0)
 	cases := map[string]string{
 		"link":       link,
 		"whitespace": "  " + link + "\r\n",
@@ -67,7 +67,7 @@ func TestBareAddress(t *testing.T) {
 }
 
 func TestNoUDP(t *testing.T) {
-	got, err := Parse(Format(testAddr(t), []uint16{6969}, nil, 0))
+	got, err := Parse(Format(testAddr(t), "", []uint16{6969}, nil, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestParseRejects(t *testing.T) {
 // survives, the invite must parse; ports are recovered where possible.
 func TestMangledLinks(t *testing.T) {
 	addr := testAddr(t)
-	link := Format(addr, []uint16{6969}, []uint16{25565}, 0)
+	link := Format(addr, "", []uint16{6969}, []uint16{25565}, 0)
 	ports := map[string]string{
 		"trailing ?":    "can you join " + link + "?",
 		"trailing --":   link + "--see you",
@@ -172,7 +172,7 @@ func TestParsePortsDedupesKeepingOrder(t *testing.T) {
 func TestBackendPort(t *testing.T) {
 	addr := testAddr(t)
 	// Backend second in the list: written and read back.
-	link := Format(addr, []uint16{8080, 6969}, []uint16{25565}, 6969)
+	link := Format(addr, "", []uint16{8080, 6969}, []uint16{25565}, 6969)
 	if !strings.Contains(link, "backend=6969") {
 		t.Fatalf("backend not in %q", link)
 	}
@@ -185,10 +185,10 @@ func TestBackendPort(t *testing.T) {
 		t.Fatalf("BackendPort fallback = %d", p)
 	}
 	// Backend first: nothing extra in the invite; older invites behave the same.
-	if l := Format(addr, []uint16{6969, 8080}, nil, 6969); strings.Contains(l, "backend") {
+	if l := Format(addr, "", []uint16{6969, 8080}, nil, 6969); strings.Contains(l, "backend") {
 		t.Fatalf("redundant backend in %q", l)
 	}
-	old, _ := Parse(Format(addr, []uint16{8080, 6969}, nil, 0))
+	old, _ := Parse(Format(addr, "", []uint16{8080, 6969}, nil, 0))
 	if old.BackendPort(old.TCP) != 8080 {
 		t.Fatal("invite without backend should use the first TCP port")
 	}
@@ -197,4 +197,46 @@ func TestBackendPort(t *testing.T) {
 	if err != nil || bad.Backend != 0 || bad.Warning == "" || bad.BackendPort(bad.TCP) != 8080 {
 		t.Fatalf("bad backend: %+v, %v", bad, err)
 	}
+}
+
+func TestAppTag(t *testing.T) {
+	addr := testAddr(t)
+	link := Format(addr, "jellyfin", []uint16{8096}, nil, 0)
+	if !strings.Contains(link, "?v=1&app=jellyfin&tcp=8096&udp=") {
+		t.Fatalf("link = %q: app should follow v", link)
+	}
+	inv, err := Parse("watch with me: " + link + ".")
+	if err != nil || inv.App != "jellyfin" || !inv.Tagged || !inv.HasPorts || inv.Warning != "" {
+		t.Fatalf("Parse = %+v, %v", inv, err)
+	}
+	if untagged, _ := Parse(Format(addr, "", []uint16{6969}, nil, 0)); untagged.Tagged || untagged.App != "" {
+		t.Fatalf("untagged invite read as tagged: %+v", untagged)
+	}
+
+	// A damaged tag is dropped, but the invite stays tagged.
+	inv, err = Parse(prefix + string(addr) + "?v=1&app=Jelly%20fin&tcp=8096&udp=")
+	if err != nil || !inv.Tagged || inv.App != "" || inv.Warning == "" || !inv.HasPorts {
+		t.Fatalf("bad tag: %+v, %v", inv, err)
+	}
+	// Tagged, with its ports lost: Tagged survives so the caller can
+	// refuse rather than fall back to the untagged defaults.
+	for _, s := range []string{
+		prefix + string(addr) + "?v=1&app=factorio",
+		prefix + string(addr) + "?v=1&app=factorio&tcp=&udp=99999",
+		prefix + string(addr) + "?v=1&app=factorio&tcp=%zz",
+	} {
+		inv, err := Parse(s)
+		if err != nil || !inv.Tagged || inv.HasPorts {
+			t.Errorf("%q: %+v, %v", s, inv, err)
+		}
+	}
+}
+
+func TestFormatRejectsBadApp(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("Format accepted an invalid app ID")
+		}
+	}()
+	Format(testAddr(t), "Bad App", []uint16{1}, nil, 0)
 }

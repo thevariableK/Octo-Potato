@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/apps"
 	"github.com/thevariableK/Octo-Potato/internal/invite"
 )
 
@@ -110,6 +111,9 @@ type hostOpts struct {
 	set              map[string]bool // flags given on the command line
 	keyFile, friends string
 	share            string
+	// app is -app: an ID from the catalog, or "custom". Empty when not
+	// given: a saved share keeps its app, anything else is custom.
+	app              string
 	open, keepGuests bool
 	mode             keyMode
 }
@@ -125,6 +129,14 @@ type hostSetup struct {
 	keys        hostKeys
 	lock        *fileLock
 	recordPath  string // "" in scripted mode
+	// tag is the app ID the invite carries; "" for the untagged invites of
+	// plain `potato host`, whose meaning older friends already know.
+	tag string
+	// profile is the catalog entry for the shared app, if it has one.
+	profile *apps.Profile
+	// fikaDefaults reports that nothing said what to share, so the
+	// long-standing defaults (Fika's ports) apply.
+	fikaDefaults bool
 }
 
 // resend reports whether the ports changed since friends were last shown
@@ -196,6 +208,23 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 	if o.set == nil {
 		o.set = map[string]bool{}
 	}
+	if o.app != "" {
+		if o.app != appCustom {
+			if _, ok := apps.Lookup(o.app); !ok {
+				return nil, fmt.Errorf("host: unknown app %q; `potato apps` lists the ones this potato knows, and -app custom shares the ports you give", o.app)
+			}
+			if o.set["backend"] {
+				return nil, fmt.Errorf("host: -backend is for -app custom; %s's main port comes from its profile", o.app)
+			}
+			if o.share == "" {
+				// Each app gets its own identity and guest list.
+				o.share = o.app
+			}
+		}
+		if o.set["key-file"] || o.set["friends"] {
+			return nil, errors.New("host: -app can't be combined with -key-file or -friends")
+		}
+	}
 	hs := &hostSetup{share: o.share}
 	legacy := false
 	switch {
@@ -264,9 +293,31 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 	}
 	// A named share repeats its saved service; flags change parts of it.
 	// The legacy record is only compared: flags always say it all.
-	hs.rec, err = o.requested(prev, havePrev && !legacy)
+	replay := havePrev && !legacy
+	binding := false
+	if replay && o.app != "" && o.app != prev.App {
+		if prev.App != appCustom || o.app == appCustom {
+			return nil, &codedError{Code: "app-change", Msg: fmt.Sprintf(
+				"share %q shares %s, not %s. Use another -share name for %s: it gets its own invite and guest list",
+				o.share, prev.App, o.app, o.app)}
+		}
+		// A custom share may be bound to an app once; the audience check
+		// below still guards a new target or added ports.
+		binding = true
+	}
+	hs.rec, err = o.requested(prev, replay)
 	if err != nil {
 		return nil, err
+	}
+	hs.fikaDefaults = !replay && o.app == "" && !o.set["tcp"] && !o.set["udp"]
+	if p, ok := apps.Lookup(hs.rec.App); ok {
+		hs.profile = &p
+	}
+	switch {
+	case o.share != "":
+		hs.tag = hs.rec.App
+	case o.app != "":
+		hs.tag = appCustom // -app custom on the legacy identity
 	}
 	if hs.recordPath != "" {
 		// In open mode, whoever holds the current invite is audience too;
@@ -308,6 +359,9 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 			if !havePrev && legacy {
 				log.Printf("recorded what this host shares (%s on %v) in %s; later starts that reach approved friends with more will ask first", hs.rec.portList(), hs.rec.Target, hs.recordPath)
 			}
+			if binding {
+				log.Printf("share %q now shares %s: %s on %v", o.share, hs.profile.Name, hs.rec.portList(), hs.rec.Target)
+			}
 		}
 	}
 	return hs, nil
@@ -330,29 +384,66 @@ func (h *hostSetup) InviteShown() {
 
 // requested is the service this start asks for. With replay, the saved
 // record supplies whatever the flags don't set.
+//
+// For a named app, ports the flags don't give come from the saved record
+// (a restart) or from the app's profile (its first start, or a custom share
+// now bound to it); given ports replace the profile's one for one. For
+// custom ports, a protocol the flags leave out shares nothing, except that
+// with no ports given at all the long-standing defaults (Fika's) apply.
 func (o hostOpts) requested(prev serviceRecord, replay bool) (serviceRecord, error) {
-	var (
-		tcp, udp []uint16
-		target   netip.Addr
-		err      error
-	)
+	app := appCustom
 	if replay {
-		tcp, udp, target = prev.ports("tcp"), prev.ports("udp"), prev.Target
+		app = prev.App
 	}
-	if !replay || o.set["tcp"] {
-		if tcp, err = invite.ParsePorts(o.tcp); err != nil {
+	if o.app != "" {
+		app = o.app
+	}
+	profile, named := apps.Lookup(app)
+	fromPrev := replay && prev.App == app
+
+	var tcp, udp []uint16
+	var target netip.Addr
+	var err error
+	switch {
+	case fromPrev:
+		tcp, udp = prev.ports("tcp"), prev.ports("udp")
+	case named:
+		tcp, udp = profile.Ports("tcp"), profile.Ports("udp")
+	case !o.set["tcp"] && !o.set["udp"]:
+		// Plain `potato host`: the defaults it has always had.
+		if tcp, err = invite.ParsePorts(defaultTCP); err != nil {
+			return serviceRecord{}, err
+		}
+		if udp, err = invite.ParsePorts(defaultUDP); err != nil {
 			return serviceRecord{}, err
 		}
 	}
-	if !replay || o.set["udp"] {
-		if udp, err = invite.ParsePorts(o.udp); err != nil {
+	for _, pf := range []struct {
+		proto, flag string
+		list        *[]uint16
+	}{{"tcp", o.tcp, &tcp}, {"udp", o.udp, &udp}} {
+		if !o.set[pf.proto] {
+			if !fromPrev && !named && (o.set["tcp"] || o.set["udp"]) {
+				// Before this version a left-out protocol shared Fika's
+				// default port; say so, since the invite changes.
+				log.Printf("not sharing any %s ports: only -%s was given (add -%s to share %s too)",
+					strings.ToUpper(pf.proto), other(pf.proto), pf.proto, strings.ToUpper(pf.proto))
+			}
+			continue
+		}
+		if *pf.list, err = invite.ParsePorts(pf.flag); err != nil {
 			return serviceRecord{}, err
 		}
-	}
-	if !replay || o.set["target"] {
-		if target, err = netip.ParseAddr(o.target); err != nil {
-			return serviceRecord{}, fmt.Errorf("-target: %w", err)
+		if named {
+			if err := profile.CheckOverride(pf.proto, *pf.list); err != nil {
+				return serviceRecord{}, err
+			}
 		}
+	}
+	if replay && !o.set["target"] {
+		target = prev.Target
+	} else if target, err = netip.ParseAddr(o.target); err != nil {
+		return serviceRecord{}, fmt.Errorf("-target: %w", err)
 	}
 	if err := checkTarget(target); err != nil {
 		return serviceRecord{}, err
@@ -360,19 +451,30 @@ func (o hostOpts) requested(prev serviceRecord, replay bool) (serviceRecord, err
 	if len(tcp) == 0 && len(udp) == 0 {
 		return serviceRecord{}, errors.New("nothing to share: -tcp and -udp are both empty")
 	}
-	backendFlag := o.backend
-	if !o.set["backend"] && replay && slices.Contains(tcp, prev.backend()) {
-		backendFlag = uint(prev.backend())
-	}
-	backend, err := pickBackend(backendFlag, tcp)
-	if err != nil {
-		return serviceRecord{}, err
-	}
-	app := appCustom
-	if replay {
-		app = prev.App
+	var backend uint16
+	if named {
+		// The profile names the main endpoint; the invite carries it only
+		// for older friends, who use it for the SPT launcher.
+		if port, ok := profile.PrimaryIn(tcp, udp); ok && profile.PrimaryEndpoint().Proto == "tcp" {
+			backend = port
+		}
+	} else {
+		backendFlag := o.backend
+		if !o.set["backend"] && replay && slices.Contains(tcp, prev.backend()) {
+			backendFlag = uint(prev.backend())
+		}
+		if backend, err = pickBackend(backendFlag, tcp); err != nil {
+			return serviceRecord{}, err
+		}
 	}
 	return newRecord(app, target, tcp, udp, backend), nil
+}
+
+func other(proto string) string {
+	if proto == "tcp" {
+		return "udp"
+	}
+	return "tcp"
 }
 
 // audience is who a share already reaches: approved friends, and in open
@@ -417,6 +519,11 @@ func checkAudience(prev serviceRecord, havePrev bool, next serviceRecord, a audi
 			a, next.portList(), next.Target, elsewhere)}
 	}
 	c := compareRecords(prev, next)
+	if prev.App == next.App && next.App != appCustom {
+		// The same app on new ports is the same service: its friends
+		// keep access (they need the new invite).
+		c.added = nil
+	}
 	if !c.any() {
 		return nil
 	}

@@ -1,0 +1,15 @@
+{
+  "id": "fika",
+  "name": "SPT/Tushonka + Fika",
+  "edition": "SPT/Tushonka with the Fika co-op mod, raids on Fika-Headless (PC)",
+  "endpoints": [
+    {"name": "backend", "proto": "tcp", "port": 6969},
+    {"name": "raid", "proto": "udp", "port": 25565}
+  ],
+  "primary": "backend",
+  "action": {"kind": "spt-launcher"},
+  "host": "Start the SPT server and Fika-Headless on this computer. In the headless client's BepInEx\\config\\com.fika.core.cfg, set Force IP = 127.0.0.1 under [Network], so friends reach raids through potato.",
+  "friend": "Pick the server potato added in the SPT launcher, log in, and join raids as usual.",
+  "reference": "https://wiki.project-fika.com/faqandguides/advanced-how-fika-establishes-raid-connections",
+  "status": "candidate"
+}

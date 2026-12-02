@@ -1,0 +1,14 @@
+{
+  "id": "jellyfin",
+  "name": "Jellyfin",
+  "edition": "Jellyfin server, played in a web browser",
+  "endpoints": [
+    {"name": "http", "proto": "tcp", "port": 8096}
+  ],
+  "primary": "http",
+  "action": {"kind": "open-url", "path": "/"},
+  "host": "Start Jellyfin on this computer and give each friend their own Jellyfin user. Its LAN discovery (UDP 7359) isn't shared.",
+  "friend": "Sign in with the Jellyfin user the host made for you.",
+  "reference": "https://jellyfin.org/docs/general/networking/index.html",
+  "status": "candidate"
+}
