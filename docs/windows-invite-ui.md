@@ -51,6 +51,7 @@ The selection is persisted in the user config directory by `internal/settings`.
 - The invite remains labeled as a bearer secret. It appears only in the invite panel: the signal log shows `potato://join/[hidden]` in its place.
 - Host approval stays enabled by default. The UI does not pass `-open`.
 - The UI does not bypass CLI validation or alter launcher/key/approval files itself.
-- Registering `potato://` from the UI replaces the console handler for the current user; `potato install` restores the console handler.
+- The CLI and the UI register `potato://` through one package (`internal/protocol`), so each recognizes the other's handler. When the links open something else, the window names it and its button reads **Switch to this window**, so replacing the console handler is a stated choice. `potato install` switches back.
+- `potato uninstall` leaves the UI's handler in place and says to use Disable in the window.
 - Disable removes the registration only while it still points at this `potato-ui.exe`. A handler that `potato install` or another program has registered since is left in place, and the window reports that it no longer holds the links.
 - When the CLI exits with an error, the status shows its last output line, which carries the CLI's own explanation.

@@ -40,8 +40,8 @@ func (r protocolRegistrar) Unregister() error {
 	return protocol.Unregister(invitepkg.Scheme, r.exe)
 }
 
-func (r protocolRegistrar) Registered() (bool, error) {
-	return protocol.Registered(invitepkg.Scheme, r.exe)
+func (r protocolRegistrar) Holder() (string, bool, error) {
+	return protocol.Holder(invitepkg.Scheme, r.exe)
 }
 
 type wailsClipboard struct {

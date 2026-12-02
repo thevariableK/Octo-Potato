@@ -5,104 +5,88 @@ package protocol
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"golang.org/x/sys/windows/registry"
 )
 
-func classesPath(scheme string) string {
-	return `Software\Classes\` + scheme
+// RegisterAt writes h as the link handler at path in the current user's
+// hive, replacing whatever command was there.
+func RegisterAt(path string, h Handler) error {
+	if err := validHandlerPath(path); err != nil {
+		return err
+	}
+	if err := h.validate(); err != nil {
+		return err
+	}
+	set := func(sub, name, val string) error {
+		p := path
+		if sub != "" {
+			p += `\` + sub
+		}
+		k, _, err := registry.CreateKey(registry.CURRENT_USER, p, registry.SET_VALUE)
+		if err != nil {
+			return fmt.Errorf("registering link handler: %w", err)
+		}
+		defer k.Close()
+		return k.SetStringValue(name, val)
+	}
+	for _, v := range []struct{ sub, name, val string }{
+		{"", "", "URL:potato invite"},
+		{"", "URL Protocol", ""},
+		{"DefaultIcon", "", `"` + h.Exe + `",0`},
+		{`shell\open\command`, "", h.Command()},
+	} {
+		if err := set(v.sub, v.name, v.val); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// Register registers scheme for the current user only; no administrator
-// rights are required.
-func Register(scheme, exePath string) error {
-	scheme, err := validateRegistration(scheme, exePath)
-	if err != nil {
-		return err
-	}
-	base := classesPath(scheme)
-	key, _, err := registry.CreateKey(registry.CURRENT_USER, base, registry.SET_VALUE)
-	if err != nil {
-		return err
-	}
-	if err := key.SetStringValue("", "URL:Potato invite"); err != nil {
-		key.Close()
-		return err
-	}
-	if err := key.SetStringValue("URL Protocol", ""); err != nil {
-		key.Close()
-		return err
-	}
-	if err := key.Close(); err != nil {
-		return err
-	}
-
-	command, _, err := registry.CreateKey(registry.CURRENT_USER, base+`\shell\open\command`, registry.SET_VALUE)
-	if err != nil {
-		return err
-	}
-	defer command.Close()
-	return command.SetStringValue("", CommandLine(exePath))
-}
-
-// Registered reports whether scheme points at exePath for the current user.
-func Registered(scheme, exePath string) (bool, error) {
-	scheme, err := validateRegistration(scheme, exePath)
-	if err != nil {
-		return false, err
-	}
-	key, err := registry.OpenKey(registry.CURRENT_USER, classesPath(scheme)+`\shell\open\command`, registry.QUERY_VALUE)
+// CommandAt returns the command a clicked link runs for the handler at
+// path. exists reports whether the handler key is there at all; it can be
+// there with no command.
+func CommandAt(path string) (command string, exists bool, err error) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, path, registry.QUERY_VALUE)
 	if errors.Is(err, registry.ErrNotExist) {
-		return false, nil
+		return "", false, nil
 	}
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	defer key.Close()
-	command, _, err := key.GetStringValue("")
-	if errors.Is(err, registry.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return strings.EqualFold(command, CommandLine(exePath)), nil
-}
-
-// Unregister removes scheme's current-user registration, with any subkeys,
-// but only while it still points at exePath. The registry is read at the
-// moment of the call: a handler another program has registered since (the
-// potato CLI's `potato install`, say) is left alone and reported as
-// ErrNotOwner. A missing scheme is already unregistered and not an error.
-func Unregister(scheme, exePath string) error {
-	scheme, err := validateRegistration(scheme, exePath)
-	if err != nil {
-		return err
-	}
-	base := classesPath(scheme)
-	key, err := registry.OpenKey(registry.CURRENT_USER, base, registry.QUERY_VALUE)
-	if errors.Is(err, registry.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	key.Close()
-
-	command := ""
-	key, err = registry.OpenKey(registry.CURRENT_USER, base+`\shell\open\command`, registry.QUERY_VALUE)
+	k.Close()
+	k, err = registry.OpenKey(registry.CURRENT_USER, path+`\shell\open\command`, registry.QUERY_VALUE)
 	if err == nil {
-		command, _, err = key.GetStringValue("")
-		key.Close()
+		command, _, err = k.GetStringValue("")
+		k.Close()
 	}
 	if err != nil && !errors.Is(err, registry.ErrNotExist) {
+		return "", true, err
+	}
+	return command, true, nil
+}
+
+// UnregisterAt removes the handler at path, with any subkeys added later,
+// if owns accepts the command registered there now. Otherwise the handler
+// is left alone and the error wraps ErrNotOwner. A missing handler is fine.
+func UnregisterAt(path string, owns func(command string) bool) error {
+	if err := validHandlerPath(path); err != nil {
 		return err
 	}
-	if !strings.EqualFold(command, CommandLine(exePath)) {
+	command, exists, err := CommandAt(path)
+	if err != nil {
+		return fmt.Errorf("checking link handler: %w", err)
+	}
+	if !exists {
+		return nil
+	}
+	if !owns(command) {
 		return fmt.Errorf("%w (%q); not removing it", ErrNotOwner, command)
 	}
-	return deleteKeyTree(registry.CURRENT_USER, base)
+	if err := deleteKeyTree(registry.CURRENT_USER, path); err != nil {
+		return fmt.Errorf("removing link handler: %w", err)
+	}
+	return nil
 }
 
 // deleteKeyTree deletes path and everything under it: a registry key that

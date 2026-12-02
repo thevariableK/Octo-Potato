@@ -26,7 +26,7 @@ func TestWindowsRegistrationRoundTrip(t *testing.T) {
 	if err := Register(scheme, exe); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	t.Cleanup(func() { _ = deleteKeyTree(registry.CURRENT_USER, classesPath(scheme)) })
+	t.Cleanup(func() { _ = deleteKeyTree(registry.CURRENT_USER, ClassesPath(scheme)) })
 	registered, err = Registered(scheme, exe)
 	if err != nil {
 		t.Fatalf("Registered after create: %v", err)
@@ -53,9 +53,38 @@ func TestWindowsRegistrationRoundTrip(t *testing.T) {
 		t.Fatalf("after refused Unregister: registered = %v, err = %v", registered, err)
 	}
 
+	// The CLI takes the links over; the companion can see that, and its
+	// Disable leaves the CLI's handler in place.
+	cli := Handler{Exe: `C:\Potato Tools\potato.exe`, Verb: "link"}
+	if err := RegisterAt(ClassesPath(scheme), cli); err != nil {
+		t.Fatalf("RegisterAt: %v", err)
+	}
+	if command, err := Command(scheme); err != nil || !IsCLICommand(command) {
+		t.Fatalf("Command = %q, %v; want the CLI's", command, err)
+	}
+	if err := Unregister(scheme, exe); !errors.Is(err, ErrNotOwner) {
+		t.Fatalf("companion Unregister over the CLI's handler = %v, want ErrNotOwner", err)
+	}
+	if command, _ := Command(scheme); command != cli.Command() {
+		t.Fatalf("CLI handler damaged: %q", command)
+	}
+	if err := Register(scheme, exe); err != nil {
+		t.Fatalf("Register again: %v", err)
+	}
+
+	if command, mine, err := Holder(scheme, exe); err != nil || !mine || command != CommandLine(exe) {
+		t.Fatalf("Holder = %q, %v, %v", command, mine, err)
+	}
+	if _, mine, err := Holder(scheme, otherExe); err != nil || mine {
+		t.Fatalf("Holder for a different executable: mine = %v, err = %v", mine, err)
+	}
+	if err := UnregisterAt("Software", func(string) bool { return true }); err == nil {
+		t.Fatal("UnregisterAt accepted a top-level key")
+	}
+
 	// A subkey left by an earlier handler (the CLI adds DefaultIcon) must
 	// not block removal.
-	icon, _, err := registry.CreateKey(registry.CURRENT_USER, classesPath(scheme)+`\DefaultIcon`, registry.SET_VALUE)
+	icon, _, err := registry.CreateKey(registry.CURRENT_USER, ClassesPath(scheme)+`\DefaultIcon`, registry.SET_VALUE)
 	if err != nil {
 		t.Fatalf("creating subkey: %v", err)
 	}
@@ -64,7 +93,7 @@ func TestWindowsRegistrationRoundTrip(t *testing.T) {
 	if err := Unregister(scheme, exe); err != nil {
 		t.Fatalf("Unregister: %v", err)
 	}
-	key, err := registry.OpenKey(registry.CURRENT_USER, classesPath(scheme), registry.QUERY_VALUE)
+	key, err := registry.OpenKey(registry.CURRENT_USER, ClassesPath(scheme), registry.QUERY_VALUE)
 	if !errors.Is(err, registry.ErrNotExist) {
 		if err == nil {
 			key.Close()
