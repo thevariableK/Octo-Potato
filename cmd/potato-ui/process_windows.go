@@ -3,8 +3,13 @@
 package main
 
 import (
+	"fmt"
 	"os/exec"
+	"sync"
 	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // createNoWindow is the Windows CREATE_NO_WINDOW process creation flag.
@@ -14,4 +19,54 @@ const createNoWindow = 0x08000000
 // when the windowed companion starts it.
 func hideConsole(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+}
+
+// The companion's children live in one job object set to end them when its
+// last handle closes. Only this process holds a handle, and Windows closes
+// it however the process ends (a crash or Task Manager included), so no
+// potato CLI is left sharing or forwarding without a window to stop it.
+var (
+	jobMu     sync.Mutex
+	jobHandle windows.Handle
+)
+
+func childJob() (windows.Handle, error) {
+	jobMu.Lock()
+	defer jobMu.Unlock()
+	if jobHandle != 0 {
+		return jobHandle, nil
+	}
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{
+		BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{
+			LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+		},
+	}
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		windows.CloseHandle(job)
+		return 0, err
+	}
+	jobHandle = job
+	return job, nil
+}
+
+// tieToCompanion makes the started process end when the companion does.
+func tieToCompanion(cmd *exec.Cmd) error {
+	job, err := childJob()
+	if err != nil {
+		return fmt.Errorf("creating job object: %w", err)
+	}
+	proc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		return fmt.Errorf("opening process: %w", err)
+	}
+	defer windows.CloseHandle(proc)
+	if err := windows.AssignProcessToJobObject(job, proc); err != nil {
+		return fmt.Errorf("assigning process to job: %w", err)
+	}
+	return nil
 }

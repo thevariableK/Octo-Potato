@@ -116,6 +116,13 @@ func startCLI(ctx context.Context, path string, args []string, interactive bool,
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	if err := tieToCompanion(cmd); err != nil {
+		// Without the tie the process could outlive the window. Don't run
+		// it that way: end it and report why.
+		cmd.Process.Kill()
+		cmd.Wait()
+		return nil, fmt.Errorf("couldn't tie potato to this window: %w", err)
+	}
 	p := &cliProcess{stdin: stdin, waitCh: make(chan error, 1)}
 	go func() {
 		err := cmd.Wait()
