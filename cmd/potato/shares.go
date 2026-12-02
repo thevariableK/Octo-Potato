@@ -213,9 +213,6 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 			if _, ok := apps.Lookup(o.app); !ok {
 				return nil, fmt.Errorf("host: unknown app %q; `potato apps` lists the ones this potato knows, and -app custom shares the ports you give", o.app)
 			}
-			if o.set["backend"] {
-				return nil, fmt.Errorf("host: -backend is for -app custom; %s's main port comes from its profile", o.app)
-			}
 			if o.share == "" {
 				// Each app gets its own identity and guest list.
 				o.share = o.app
@@ -400,6 +397,12 @@ func (o hostOpts) requested(prev serviceRecord, replay bool) (serviceRecord, err
 	}
 	profile, named := apps.Lookup(app)
 	fromPrev := replay && prev.App == app
+	if named && o.set["backend"] {
+		return serviceRecord{}, fmt.Errorf("-backend is for your own ports; %s's main port comes from its profile", profile.Name)
+	}
+	if o.app == appCustom && !fromPrev && !o.set["tcp"] && !o.set["udp"] {
+		return serviceRecord{}, errors.New("-app custom shares the ports you give: add -tcp and/or -udp")
+	}
 
 	var tcp, udp []uint16
 	var target netip.Addr
@@ -519,7 +522,7 @@ func checkAudience(prev serviceRecord, havePrev bool, next serviceRecord, a audi
 			a, next.portList(), next.Target, elsewhere)}
 	}
 	c := compareRecords(prev, next)
-	if prev.App == next.App && next.App != appCustom {
+	if p, ok := apps.Lookup(next.App); ok && prev.App == next.App && p.Fits(next.ports("tcp"), next.ports("udp")) {
 		// The same app on new ports is the same service: its friends
 		// keep access (they need the new invite).
 		c.added = nil

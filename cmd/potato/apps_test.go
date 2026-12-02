@@ -45,6 +45,12 @@ func TestHostApp(t *testing.T) {
 	_, err := prepareHost(shareOpts("jellyfin", map[string]string{"target": "192.168.1.5"}))
 	wantCode(t, err, "audience-change")
 
+	// -backend is refused on a saved app share too, not silently dropped.
+	_, err = prepareHost(shareOpts("jellyfin", map[string]string{"backend": "8097"}))
+	if err == nil || !strings.Contains(err.Error(), "-backend") {
+		t.Errorf("-backend on a jellyfin share: %v", err)
+	}
+
 	// Another app on the same share is refused.
 	_, err = prepareHost(shareOpts("jellyfin", map[string]string{"app": "factorio"}))
 	wantCode(t, err, "app-change")
@@ -59,6 +65,7 @@ func TestHostAppOverrides(t *testing.T) {
 		"too many ports":  {"app": "jellyfin", "tcp": "8096,8097"},
 		"wrong protocol":  {"app": "factorio", "tcp": "80"},
 		"backend":         {"app": "fika", "backend": "6969"},
+		"custom no flags": {"app": "custom"},
 		"key file":        {"app": "fika", "key-file": filepath.Join(t.TempDir(), "k.json")},
 		"custom no ports": {"app": "custom", "tcp": "", "udp": ""},
 	} {
@@ -282,4 +289,24 @@ func TestAppsCommand(t *testing.T) {
 			t.Errorf("apps output lacks %q:\n%s", want, out.String())
 		}
 	}
+}
+
+// An app this potato doesn't know (from a newer potato, say) gets no
+// exemption: added ports still need -keep-guests.
+func TestUnknownAppPortsNeedDecision(t *testing.T) {
+	useConfigDir(t)
+	hs := start(t, shareOpts("future", map[string]string{"tcp": "7000", "udp": ""}))
+	addGuest(t, hs)
+	hs.Release()
+	path := filepath.Join(shareDir("future"), "share.json")
+	rec, err := readRecord(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.App = "minecraft"
+	if err := saveRecord(path, rec); err != nil {
+		t.Fatal(err)
+	}
+	_, err = prepareHost(shareOpts("future", map[string]string{"tcp": "7000,22"}))
+	wantCode(t, err, "audience-change")
 }

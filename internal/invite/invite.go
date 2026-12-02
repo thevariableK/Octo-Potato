@@ -166,7 +166,30 @@ func Parse(s string) (Invite, error) {
 	if err != nil {
 		return Invite{}, err
 	}
+	// A link that lost or changed its potato://join/ prefix (copied from
+	// "tc" onward, say) still carries its options; read them, so an app
+	// tag isn't lost along with the prefix.
+	if q := queryAfter(s, addr); q != "" {
+		return parseLink(prefix + string(addr) + q)
+	}
 	return Invite{Addr: addr}, nil
+}
+
+// queryAfter returns the "?..." options that directly follow addr in s,
+// up to whitespace or closing punctuation, or "".
+func queryAfter(s string, addr tailcat.Addr) string {
+	i := strings.Index(s, string(addr))
+	if i < 0 {
+		return ""
+	}
+	rest := s[i+len(addr):]
+	if !strings.HasPrefix(rest, "?") {
+		return ""
+	}
+	if j := strings.IndexAny(rest, " \t\r\n<>\"'`"); j >= 0 {
+		rest = rest[:j]
+	}
+	return rest
 }
 
 // trimJunk drops trailing characters that can't be part of a port list or
@@ -216,6 +239,10 @@ func parseLink(link string) (Invite, error) {
 			return Invite{}, fmt.Errorf("%w (invite v%d, this build reads up to v%d)", ErrTooNew, n, Version)
 		}
 		inv.Version = n
+	}
+	if inv.Version >= 1 && !q.Has("tcp") && !q.Has("udp") {
+		// Every v1 invite names both lists; this one was cut short.
+		inv.Warning = joinWarnings(inv.Warning, "the invite's port list is missing (it may have been cut short)")
 	}
 	if q.Has("tcp") || q.Has("udp") {
 		tcp, terr := ParsePorts(trimJunk(q.Get("tcp")))

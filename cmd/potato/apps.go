@@ -85,8 +85,12 @@ func planJoin(inv invite.Invite, tcpFlag, udpFlag string, set map[string]bool) (
 			if inv.App != "" {
 				what = "this " + appName(inv.App) + " invite"
 			}
-			return p, fmt.Errorf("%w: %s lost its port list on the way (%s). Ask the host for a fresh invite, or give the ports with -tcp and -udp",
-				errDamagedTagged, what, inv.Warning)
+			why := ""
+			if inv.Warning != "" {
+				why = " (" + inv.Warning + ")"
+			}
+			return p, fmt.Errorf("%w: %s lost its port list on the way%s. Ask the host for a fresh invite, or give the ports with -tcp and -udp",
+				errDamagedTagged, what, why)
 		}
 		if p.tcp, err = portsIf(set["tcp"], tcpFlag); err != nil {
 			return p, err
@@ -162,7 +166,7 @@ func (p joinPlan) then(bind netip.Addr) string {
 	addr := netip.AddrPortFrom(bind, p.primary)
 	switch p.profile.Action.Kind {
 	case apps.ActionSPT:
-		return fmt.Sprintf("potato adds the host to your SPT launcher (%s)", addr)
+		return fmt.Sprintf("add the host to your SPT launcher at %s (potato does it if it finds SPT next to potato.exe or in -spt)", addr)
 	case apps.ActionOpenURL:
 		return "open " + p.profile.URL(addr) + " in your browser"
 	case apps.ActionCopyAddress:

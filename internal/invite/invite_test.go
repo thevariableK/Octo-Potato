@@ -240,3 +240,32 @@ func TestFormatRejectsBadApp(t *testing.T) {
 	}()
 	Format(testAddr(t), "Bad App", []uint16{1}, nil, 0)
 }
+
+func TestQueryAfterBareAddress(t *testing.T) {
+	addr := testAddr(t)
+	link := Format(addr, "jellyfin", []uint16{8096}, nil, 0)
+	for _, s := range []string{
+		strings.TrimPrefix(link, prefix),                         // prefix lost
+		"Potato://join/" + strings.TrimPrefix(link, prefix),      // capitalised scheme
+		"join: " + strings.TrimPrefix(link, prefix) + " see you", // in a message
+	} {
+		inv, err := Parse(s)
+		if err != nil || inv.App != "jellyfin" || !inv.Tagged || !inv.HasPorts || inv.TCP[0] != 8096 {
+			t.Errorf("%q: %+v, %v", s, inv, err)
+		}
+	}
+	// A bare address with no options is unchanged.
+	if inv, err := Parse(string(addr)); err != nil || inv.Tagged || inv.HasPorts || inv.Warning != "" {
+		t.Errorf("bare address: %+v, %v", inv, err)
+	}
+}
+
+func TestCutShortInviteWarns(t *testing.T) {
+	addr := testAddr(t)
+	for _, tail := range []string{"?v=1", "?v=1&", "?v=1&ap"} {
+		inv, err := Parse(prefix + string(addr) + tail)
+		if err != nil || inv.HasPorts || !strings.Contains(inv.Warning, "missing") {
+			t.Errorf("%q: %+v, %v", tail, inv, err)
+		}
+	}
+}
