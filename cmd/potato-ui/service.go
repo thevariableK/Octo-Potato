@@ -125,6 +125,11 @@ var (
 	inviteLinkPattern = regexp.MustCompile(`potato://join/\S+`)
 	pendingPattern    = regexp.MustCompile(`friend\s+([^\s]+)\s+wants to join`)
 	forwardingPattern = regexp.MustCompile(`Forwarding TCP`)
+	// suppressedPattern is the CLI saying it stopped announcing join
+	// requests (it limits how many it prints per minute).
+	suppressedPattern = regexp.MustCompile(`more join requests weren't announced`)
+	// listPendingPattern is a pending friend in the console's `list` output.
+	listPendingPattern = regexp.MustCompile(`^\s+pending\s+(\S+)\s*$`)
 )
 
 // NewPotatoService constructs the UI controller and loads persisted state.
@@ -270,6 +275,19 @@ func (s *PotatoService) handleHostLine(id int64, line string) {
 	pending := ""
 	if m := pendingPattern.FindStringSubmatch(line); len(m) == 2 {
 		pending = strings.TrimRight(m[1], ".;")
+	} else if m := listPendingPattern.FindStringSubmatch(line); len(m) == 2 {
+		pending = m[1]
+	}
+	if suppressedPattern.MatchString(line) {
+		// Requests the CLI didn't announce would get no Allow/Deny row.
+		// Ask for the list, whose pending entries are read above. Not on
+		// this goroutine: it delivers the CLI's output, and the CLI may be
+		// waiting to write more before it reads.
+		go func() {
+			if s.currentHost(id) {
+				_ = s.sendHostCommand("list")
+			}
+		}()
 	}
 	s.mu.Lock()
 	if s.hostID == id && strings.TrimSpace(shown) != "" {

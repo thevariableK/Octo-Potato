@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -531,5 +534,64 @@ func TestSettingsWarningClearsAfterSave(t *testing.T) {
 	}
 	if got := s.State().SettingsWarning; got != "" {
 		t.Fatalf("warning kept after a good save: %q", got)
+	}
+}
+
+func TestUnannouncedRequestsGetRows(t *testing.T) {
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	if err := s.StartHost(); err != nil {
+		t.Fatalf("StartHost: %v", err)
+	}
+	r.emitHost("12:00:00 3 more join requests weren't announced (rate limit); type `list` to see them")
+	waitFor(t, "list requested", func() bool {
+		cmds := r.hostProc.sent()
+		return len(cmds) == 1 && cmds[0] == "list"
+	})
+	r.emitHost("  pending  aaaa1111")
+	r.emitHost("  pending  bbbb2222")
+	r.emitHost("  allowed  Alice (cccc3333)")
+	r.emitHost("  blocked  dddd4444")
+	if got := s.State().PendingFriends; len(got) != 2 || got[0] != "aaaa1111" || got[1] != "bbbb2222" {
+		t.Fatalf("pending friends = %v", got)
+	}
+}
+
+// The companion reads the CLI's human output. These are the phrases it
+// depends on; if the CLI's wording changes, change the patterns in
+// service.go with it.
+func TestPatternsMatchTheCLISource(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "potato", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	console, err := os.ReadFile(filepath.Join("..", "potato", "console.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, phrase := range []string{
+		"friend %s wants to join",
+		"Forwarding TCP",
+		"more join requests weren't announced",
+	} {
+		if !strings.Contains(string(src), phrase) {
+			t.Errorf("cmd/potato/main.go no longer prints %q", phrase)
+		}
+	}
+	// `list` rows are "  <status> <label>", as listPendingPattern expects.
+	if !strings.Contains(string(console), `"  %-8s %s"`) {
+		t.Error("cmd/potato/console.go changed the format of `list` rows")
+	}
+	for line, want := range map[string]string{
+		fmt.Sprintf("  %-8s %s", "pending", "aaaa1111"): "aaaa1111",
+		fmt.Sprintf("  %-8s %s", "allowed", "aaaa1111"): "",
+	} {
+		got := ""
+		if m := listPendingPattern.FindStringSubmatch(line); m != nil {
+			got = m[1]
+		}
+		if got != want {
+			t.Errorf("list row %q: pending ID = %q, want %q", line, got, want)
+		}
 	}
 }

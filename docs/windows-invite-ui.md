@@ -11,7 +11,8 @@ Make Potato invites feel one-click without hiding risk or weakening the CLI's tr
 - the CLI remains the single implementation of host identity persistence and recovery, friend approval persistence, tunnel health and reconnection, launcher setup, safe bind/target validation, and UDP hardening;
 - the UI owns presentation, confirmation-first invite handling, theme persistence, clipboard actions, and process lifecycle;
 - host approval commands are sent to the child process standard input, using the same command language as the CLI console;
-- closing the UI stops the child processes and waits for them to end, so no tunnel keeps running without a window.
+- closing the UI stops the child processes and waits for them to end, so no tunnel keeps running without a window;
+- the child processes sit in a Windows job object that ends them if the UI itself crashes or is killed.
 
 The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each other. The UI also falls back to finding `potato` on `PATH`.
 
@@ -23,7 +24,7 @@ The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each 
 2. Press Start Hosting.
 3. The UI starts `potato host -copy=false` and extracts the displayed invite.
 4. Copy Invite copies the invite only when requested.
-5. Pending friend requests are parsed from the CLI output and shown with Allow and Deny actions.
+5. Pending friend requests are parsed from the CLI output and shown with Allow and Deny actions. When the CLI stops announcing requests (it limits how many it prints per minute), the UI asks it for `list` and adds the pending friends from the reply.
 6. The host command box can send console commands such as `list`, `allow <id> [name]`, or `kick <id>`.
 
 ### Join
