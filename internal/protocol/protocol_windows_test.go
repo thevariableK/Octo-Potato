@@ -72,6 +72,16 @@ func TestWindowsRegistrationRoundTrip(t *testing.T) {
 		t.Fatalf("Register again: %v", err)
 	}
 
+	if command, mine, err := Holder(scheme, exe); err != nil || !mine || command != CommandLine(exe) {
+		t.Fatalf("Holder = %q, %v, %v", command, mine, err)
+	}
+	if _, mine, err := Holder(scheme, otherExe); err != nil || mine {
+		t.Fatalf("Holder for a different executable: mine = %v, err = %v", mine, err)
+	}
+	if err := UnregisterAt("Software", func(string) bool { return true }); err == nil {
+		t.Fatal("UnregisterAt accepted a top-level key")
+	}
+
 	// A subkey left by an earlier handler (the CLI adds DefaultIcon) must
 	// not block removal.
 	icon, _, err := registry.CreateKey(registry.CURRENT_USER, ClassesPath(scheme)+`\DefaultIcon`, registry.SET_VALUE)

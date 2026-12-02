@@ -330,6 +330,9 @@ func TestRegistrationStateFollowsTheRegistry(t *testing.T) {
 	if s.State().ProtocolRegistered {
 		t.Fatal("window still claims links another program holds")
 	}
+	if got := describeHolder(`"D:\Old\potato-ui.exe" "%1"`, false); !strings.Contains(got, "another copy") {
+		t.Fatalf("holder for another companion = %q", got)
+	}
 	if got := s.State().ProtocolHolder; !strings.Contains(got, "potato install") {
 		t.Fatalf("holder = %q, want the CLI named", got)
 	}
@@ -614,5 +617,35 @@ func TestPatternsMatchTheCLISource(t *testing.T) {
 		if got != want {
 			t.Errorf("list row %q: pending ID = %q, want %q", line, got, want)
 		}
+	}
+}
+
+type brokenRegistrar struct {
+	fakeRegistrar
+	err error
+}
+
+func (b *brokenRegistrar) Holder() (string, bool, error) {
+	if b.err != nil {
+		return "", false, b.err
+	}
+	return b.fakeRegistrar.Holder()
+}
+
+// If the registry can't be re-read after a click, the window must not keep
+// showing what it read before.
+func TestUnreadableRegistrationClearsClaims(t *testing.T) {
+	reg := &brokenRegistrar{}
+	reg.other = `"C:\Potato Tools\potato.exe" link "%1"`
+	s := NewPotatoService(Dependencies{Registrar: reg})
+	if s.State().ProtocolHolder == "" {
+		t.Fatal("holder not shown at startup")
+	}
+	reg.err = errors.New("access denied")
+	_ = s.RegisterProtocol()
+	got := s.State()
+	if got.ProtocolRegistered || got.ProtocolHolder != "" || got.RegistrationWarning == "" {
+		t.Fatalf("after an unreadable registry: registered = %v, holder = %q, warning = %q",
+			got.ProtocolRegistered, got.ProtocolHolder, got.RegistrationWarning)
 	}
 }

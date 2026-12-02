@@ -118,17 +118,40 @@ func Command(scheme string) (string, error) {
 	return command, err
 }
 
-// Registered reports whether scheme points at the companion at exePath.
-func Registered(scheme, exePath string) (bool, error) {
+// Holder returns the command a clicked scheme link runs now ("" if none)
+// and whether it is the companion at exePath, both from one read of the
+// registry so the two can't disagree.
+func Holder(scheme, exePath string) (command string, mine bool, err error) {
 	h := Handler{Exe: exePath}
 	if err := h.validate(); err != nil {
-		return false, err
+		return "", false, err
 	}
-	command, err := Command(scheme)
+	command, err = Command(scheme)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	return strings.EqualFold(command, h.Command()), nil
+	return command, strings.EqualFold(command, h.Command()), nil
+}
+
+// Registered reports whether scheme points at the companion at exePath.
+func Registered(scheme, exePath string) (bool, error) {
+	_, mine, err := Holder(scheme, exePath)
+	return mine, err
+}
+
+// validHandlerPath guards the recursive delete in UnregisterAt: the path
+// must name a key at least one level below a hive's top-level key.
+func validHandlerPath(path string) error {
+	parts := strings.Split(path, `\`)
+	if len(parts) < 2 {
+		return fmt.Errorf("invalid link handler path %q", path)
+	}
+	for _, p := range parts {
+		if strings.TrimSpace(p) == "" {
+			return fmt.Errorf("invalid link handler path %q", path)
+		}
+	}
+	return nil
 }
 
 // Unregister removes scheme's registration, but only while it still points

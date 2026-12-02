@@ -12,6 +12,9 @@ import (
 // RegisterAt writes h as the link handler at path in the current user's
 // hive, replacing whatever command was there.
 func RegisterAt(path string, h Handler) error {
+	if err := validHandlerPath(path); err != nil {
+		return err
+	}
 	if err := h.validate(); err != nil {
 		return err
 	}
@@ -67,6 +70,9 @@ func CommandAt(path string) (command string, exists bool, err error) {
 // if owns accepts the command registered there now. Otherwise the handler
 // is left alone and the error wraps ErrNotOwner. A missing handler is fine.
 func UnregisterAt(path string, owns func(command string) bool) error {
+	if err := validHandlerPath(path); err != nil {
+		return err
+	}
 	command, exists, err := CommandAt(path)
 	if err != nil {
 		return fmt.Errorf("checking link handler: %w", err)

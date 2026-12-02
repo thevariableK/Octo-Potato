@@ -668,7 +668,7 @@ func describeHolder(command string, mine bool) string {
 	case mine || command == "":
 		return ""
 	case protocol.IsCLICommand(command):
-		return "the potato console (set up by `potato install`)"
+		return "the potato console (set up by potato install)"
 	case protocol.IsCompanionCommand(command):
 		return "another copy of this window: " + command
 	default:
@@ -683,7 +683,10 @@ func (s *PotatoService) refreshRegistration() {
 	s.update(func(state *UIState) {
 		state.RegistrationWarning = ""
 		if err != nil {
+			// Don't keep asserting what could no longer be read.
 			state.RegistrationWarning = err.Error()
+			state.ProtocolRegistered = false
+			state.ProtocolHolder = ""
 			return
 		}
 		state.ProtocolRegistered = mine

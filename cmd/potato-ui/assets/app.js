@@ -195,7 +195,7 @@ function render(state) {
       els.protocolStatus.textContent = 'potato:// links open this window. Confirmation is still required.';
     } else if (state.protocolHolder) {
       // Say who would be replaced before Enable is pressed.
-      els.protocolStatus.textContent = `potato:// links currently open ${state.protocolHolder}. Enable switches them to this window.`;
+      els.protocolStatus.textContent = `potato:// links currently open ${state.protocolHolder}.`;
     } else {
       els.protocolStatus.textContent = 'potato:// links do not open this window.';
     }

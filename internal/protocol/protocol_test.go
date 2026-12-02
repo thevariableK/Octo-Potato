@@ -43,6 +43,19 @@ func TestHandlerCommands(t *testing.T) {
 	}
 }
 
+func TestValidHandlerPath(t *testing.T) {
+	for _, p := range []string{ClassesPath("potato"), `Software\potato-test-1`} {
+		if err := validHandlerPath(p); err != nil {
+			t.Errorf("validHandlerPath(%q) = %v", p, err)
+		}
+	}
+	for _, p := range []string{"", "Software", `Software\`, `\Software\x`, `Software\\x`, `Software\ \x`} {
+		if err := validHandlerPath(p); err == nil {
+			t.Errorf("validHandlerPath(%q) accepted", p)
+		}
+	}
+}
+
 func TestInviteFromArgs(t *testing.T) {
 	args := []string{`C:\potato-ui.exe`, "potato://join/tcABC_def-123"}
 	if got := InviteFromArgs(args, "potato"); got != "potato://join/tcABC_def-123" {
