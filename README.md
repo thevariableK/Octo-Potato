@@ -159,6 +159,30 @@ and logs when it changes: `direct to 1.2.3.4:5678, 18ms`, or `relayed via
 reconnects on its own when the host is back. Keep potato running; new game
 connections go through the fresh tunnel without restarting anything.
 
+**Themed Windows companion.** `potato-ui` is an optional desktop window for
+people who prefer not to drive the tunnel from a terminal. It keeps the CLI as
+the tunnel engine: host and join actions run the `potato.exe` beside it, so
+approval persistence, reconnects, launcher setup, key recovery, and packet
+hardening stay in one implementation. The window adds confirmation-first link
+handling, invite/address copy buttons, a visible signal log, clickable
+approve/deny actions for pending friends, a host-console command box, and four
+themes (Ditherfield Sunset, Ember Glass, Dark Glass, Retro 95).
+
+Build both executables into the same directory:
+
+```sh
+go build -o dist/potato.exe ./cmd/potato
+go build -ldflags="-H windowsgui" -o dist/potato-ui.exe ./cmd/potato-ui
+```
+
+Running `potato-ui` and choosing **Enable** registers `potato://` links to the
+companion for the current user instead of to `potato link`; running `potato
+install` registers the console flow again. **Disable** only removes the
+companion's own registration, never one made by `potato install`. Clicking a link still only fills in
+the confirmation screen: joining does not start until **Join server** is
+pressed. The companion uses the Microsoft WebView2 runtime, which is already
+present on most current Windows 10/11 systems.
+
 ## Which games work
 
 Any game whose players connect to a server address you can type in (or set

@@ -1,0 +1,462 @@
+const runtime = await import('/wails/runtime.js');
+
+const api = {
+  State: (...args) => runtime.Call.ByName('main.PotatoService.State', ...args),
+  StartHost: (...args) => runtime.Call.ByName('main.PotatoService.StartHost', ...args),
+  StopHost: (...args) => runtime.Call.ByName('main.PotatoService.StopHost', ...args),
+  StartJoin: (...args) => runtime.Call.ByName('main.PotatoService.StartJoin', ...args),
+  StopJoin: (...args) => runtime.Call.ByName('main.PotatoService.StopJoin', ...args),
+  SetTheme: (...args) => runtime.Call.ByName('main.PotatoService.SetTheme', ...args),
+  RegisterProtocol: (...args) => runtime.Call.ByName('main.PotatoService.RegisterProtocol', ...args),
+  UnregisterProtocol: (...args) => runtime.Call.ByName('main.PotatoService.UnregisterProtocol', ...args),
+  CopyText: (...args) => runtime.Call.ByName('main.PotatoService.CopyText', ...args),
+  SendHostCommand: (...args) => runtime.Call.ByName('main.PotatoService.SendHostCommand', ...args),
+  ApproveFriend: (...args) => runtime.Call.ByName('main.PotatoService.ApproveFriend', ...args),
+  DenyFriend: (...args) => runtime.Call.ByName('main.PotatoService.DenyFriend', ...args),
+};
+
+const $ = (id) => document.getElementById(id);
+const els = {
+  backdrop: $('backdrop'),
+  themeSelect: $('themeSelect'),
+  warningBar: $('warningBar'),
+  hostTab: $('hostTab'),
+  joinTab: $('joinTab'),
+  hostScreen: $('hostScreen'),
+  joinScreen: $('joinScreen'),
+  hostDot: $('hostDot'),
+  hostPhase: $('hostPhase'),
+  hostMessage: $('hostMessage'),
+  startHost: $('startHost'),
+  stopHost: $('stopHost'),
+  hostInvite: $('hostInvite'),
+  copyInvite: $('copyInvite'),
+  copyInviteStatus: $('copyInviteStatus'),
+  pendingPanel: $('pendingPanel'),
+  pendingFriends: $('pendingFriends'),
+  hostCommand: $('hostCommand'),
+  sendHostCommand: $('sendHostCommand'),
+  joinDot: $('joinDot'),
+  joinPhase: $('joinPhase'),
+  joinMessage: $('joinMessage'),
+  linkBadge: $('linkBadge'),
+  inviteInput: $('inviteInput'),
+  startJoin: $('startJoin'),
+  stopJoin: $('stopJoin'),
+  joinTCP: $('joinTCP'),
+  joinUDP: $('joinUDP'),
+  launcherAddress: $('launcherAddress'),
+  copyLauncher: $('copyLauncher'),
+  copyLauncherStatus: $('copyLauncherStatus'),
+  protocolStatus: $('protocolStatus'),
+  registerProtocol: $('registerProtocol'),
+  unregisterProtocol: $('unregisterProtocol'),
+  logLines: $('logLines'),
+};
+
+let currentState = null;
+let lastAutoInvite = '';
+let lastStateInvite = null;
+let paintedTheme = '';
+let logCount = 0;
+
+function activePhase(phase) {
+  return phase === 'starting' || phase === 'ready' || phase === 'stopping';
+}
+
+function setScreen(name) {
+  const host = name === 'host';
+  els.hostScreen.classList.toggle('active', host);
+  els.joinScreen.classList.toggle('active', !host);
+  els.hostTab.classList.toggle('active', host);
+  els.joinTab.classList.toggle('active', !host);
+}
+
+els.hostTab.addEventListener('click', () => setScreen('host'));
+els.joinTab.addEventListener('click', () => setScreen('join'));
+
+function appendLog(scope, message) {
+  const line = document.createElement('div');
+  line.className = 'log-line';
+  const scopeEl = document.createElement('span');
+  scopeEl.className = 'log-scope';
+  scopeEl.textContent = scope;
+  const text = document.createElement('span');
+  text.textContent = message;
+  line.append(scopeEl, text);
+  els.logLines.prepend(line);
+  logCount++;
+  while (logCount > 80 && els.logLines.lastElementChild) {
+    els.logLines.lastElementChild.remove();
+    logCount--;
+  }
+}
+
+function errorText(err) {
+  if (!err) return 'unknown error';
+  return err.message || String(err);
+}
+
+async function runAction(action, failureScope) {
+  try {
+    await action();
+  } catch (err) {
+    appendLog(failureScope, errorText(err));
+  }
+}
+
+function tunnelElements(prefix) {
+  return prefix === 'host'
+    ? { dot: els.hostDot, phase: els.hostPhase, message: els.hostMessage }
+    : { dot: els.joinDot, phase: els.joinPhase, message: els.joinMessage };
+}
+
+function renderTunnel(prefix, tunnel) {
+  const parts = tunnelElements(prefix);
+  parts.dot.className = `status-dot ${tunnel.phase || 'idle'}`;
+  parts.phase.textContent = tunnel.phase || 'idle';
+  parts.message.textContent = tunnel.message || 'waiting';
+}
+
+function setSecret(el, value, emptyText) {
+  el.textContent = value || emptyText;
+  el.classList.toggle('empty', !value);
+  el.title = value || '';
+}
+
+
+function renderPendingFriends(ids) {
+  els.pendingPanel.hidden = !ids || ids.length === 0;
+  els.pendingFriends.textContent = '';
+  for (const id of ids || []) {
+    const row = document.createElement('div');
+    row.className = 'friend-row';
+    const label = document.createElement('code');
+    label.textContent = id;
+    const actions = document.createElement('div');
+    actions.className = 'friend-actions';
+    const allow = document.createElement('button');
+    allow.type = 'button';
+    allow.className = 'primary small';
+    allow.textContent = 'Allow';
+    allow.addEventListener('click', () => runAction(() => api.ApproveFriend(id), 'host'));
+    const deny = document.createElement('button');
+    deny.type = 'button';
+    deny.className = 'small';
+    deny.textContent = 'Deny';
+    deny.addEventListener('click', () => runAction(() => api.DenyFriend(id), 'host'));
+    actions.append(allow, deny);
+    row.append(label, actions);
+    els.pendingFriends.append(row);
+  }
+}
+
+function render(state) {
+  currentState = state;
+  document.body.dataset.theme = state.theme || 'ditherfield';
+  els.themeSelect.value = state.theme || 'ditherfield';
+
+  renderTunnel('host', state.host || { phase: 'idle' });
+  renderTunnel('join', state.join || { phase: 'idle' });
+
+  const hostActive = activePhase(state.host?.phase);
+  els.startHost.disabled = hostActive;
+  els.stopHost.disabled = !hostActive;
+  setSecret(els.hostInvite, state.host?.invite || '', 'Start hosting to generate an invite.');
+  els.copyInvite.disabled = !state.host?.invite;
+  els.sendHostCommand.disabled = !hostActive;
+  renderPendingFriends(state.pendingFriends || []);
+
+  // Only replace the box when the backend's invite changed (a clicked link,
+  // say). Unrelated state updates must not wipe an invite being typed.
+  if ((state.invite || '') !== lastStateInvite) {
+    lastStateInvite = state.invite || '';
+    els.inviteInput.value = lastStateInvite;
+  }
+  els.joinTCP.textContent = state.inviteTCP || '-';
+  els.joinUDP.textContent = state.inviteUDP || '-';
+  const joinActive = activePhase(state.join?.phase);
+  els.startJoin.disabled = joinActive || !els.inviteInput.value.trim();
+  els.stopJoin.disabled = !joinActive;
+  els.linkBadge.hidden = !state.inviteFromLink;
+  setSecret(els.launcherAddress, state.join?.launcherAddress || '', 'Not connected.');
+  els.copyLauncher.disabled = !state.join?.launcherAddress;
+
+  const warnings = [state.settingsWarning, state.registrationWarning].filter(Boolean);
+  els.warningBar.hidden = warnings.length === 0;
+  els.warningBar.textContent = warnings.join(' · ');
+
+  if (!state.protocolSupported) {
+    els.protocolStatus.textContent = 'URI registration is unsupported on this platform.';
+    els.registerProtocol.disabled = true;
+    els.unregisterProtocol.disabled = true;
+  } else {
+    els.protocolStatus.textContent = state.protocolRegistered
+      ? 'potato:// links open this window. Confirmation is still required.'
+      : 'potato:// links do not open this window.';
+    els.registerProtocol.disabled = !!state.protocolRegistered;
+    els.unregisterProtocol.disabled = !state.protocolRegistered;
+  }
+
+  if (state.inviteFromLink && state.invite && state.invite !== lastAutoInvite) {
+    lastAutoInvite = state.invite;
+    setScreen('join');
+  }
+
+  paintBackdrop(document.body.dataset.theme);
+}
+
+els.themeSelect.addEventListener('change', async () => {
+  await runAction(() => api.SetTheme(els.themeSelect.value), 'theme');
+  // If saving failed, show the theme still in use, not the one picked.
+  els.themeSelect.value = currentState?.theme || 'ditherfield';
+});
+
+els.startHost.addEventListener('click', () => {
+  runAction(() => api.StartHost(), 'host');
+});
+els.stopHost.addEventListener('click', () => {
+  runAction(() => api.StopHost(), 'host');
+});
+els.startJoin.addEventListener('click', () => {
+  runAction(() => api.StartJoin(els.inviteInput.value), 'join');
+});
+els.stopJoin.addEventListener('click', () => {
+  runAction(() => api.StopJoin(), 'join');
+});
+els.inviteInput.addEventListener('input', () => {
+  els.startJoin.disabled = activePhase(currentState?.join?.phase) || !els.inviteInput.value.trim();
+});
+
+async function copyWithFeedback(text, method, feedbackEl, label) {
+  const ok = await method(text);
+  feedbackEl.textContent = ok ? `${label} copied` : 'copy failed';
+  window.setTimeout(() => { feedbackEl.textContent = ''; }, 1800);
+}
+
+els.copyInvite.addEventListener('click', () => {
+  runAction(() => copyWithFeedback(currentState?.host?.invite || '', api.CopyText, els.copyInviteStatus, 'invite'), 'clipboard');
+});
+els.copyLauncher.addEventListener('click', () => {
+  runAction(() => copyWithFeedback(currentState?.join?.launcherAddress || '', api.CopyText, els.copyLauncherStatus, 'address'), 'clipboard');
+});
+els.sendHostCommand.addEventListener('click', () => {
+  const command = els.hostCommand.value;
+  els.hostCommand.value = '';
+  runAction(() => api.SendHostCommand(command), 'host');
+});
+els.hostCommand.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !els.sendHostCommand.disabled) {
+    els.sendHostCommand.click();
+  }
+});
+
+els.registerProtocol.addEventListener('click', () => {
+  runAction(() => api.RegisterProtocol(), 'registry');
+});
+els.unregisterProtocol.addEventListener('click', () => {
+  runAction(() => api.UnregisterProtocol(), 'registry');
+});
+
+function hexColor(hex) {
+  return [
+    parseInt(hex.slice(0, 2), 16),
+    parseInt(hex.slice(2, 4), 16),
+    parseInt(hex.slice(4, 6), 16),
+  ];
+}
+
+function mix(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function sampleStops(stops, t) {
+  t = Math.max(0, Math.min(1, t));
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i];
+    const b = stops[i + 1];
+    if (t >= a.at && t <= b.at) {
+      const u = (t - a.at) / (b.at - a.at);
+      return [mix(a.c[0], b.c[0], u), mix(a.c[1], b.c[1], u), mix(a.c[2], b.c[2], u)];
+    }
+  }
+  return stops[stops.length - 1].c;
+}
+
+function hashPixel(x, y, seed) {
+  let n = x * 374761393 + y * 668265263 + seed * 1442695041;
+  n = (n ^ (n >>> 13)) * 1274126177;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+function ridgeNoise(x) {
+  return Math.sin(x * 0.071) * 0.52 + Math.sin(x * 0.173 + 1.9) * 0.28 + Math.sin(x * 0.331 + 4.1) * 0.2;
+}
+
+function ridgeHeight(x, layer) {
+  const bases = [0.60, 0.69, 0.78, 0.86];
+  const amps = [0.075, 0.056, 0.041, 0.029];
+  const freqs = [1.0, 1.7, 2.5, 3.5];
+  return bases[layer] + ridgeNoise(x * freqs[layer] + layer * 31) * amps[layer];
+}
+
+function paintDitherfield(ctx, w, h) {
+  const image = ctx.createImageData(w, h);
+  const data = image.data;
+  const bayer = [
+    0, 32, 8, 40, 2, 34, 10, 42,
+    48, 16, 56, 24, 50, 18, 58, 26,
+    12, 44, 4, 36, 14, 46, 6, 38,
+    60, 28, 52, 20, 62, 30, 54, 22,
+    3, 35, 11, 43, 1, 33, 9, 41,
+    51, 19, 59, 27, 49, 17, 57, 25,
+    15, 47, 7, 39, 13, 45, 5, 37,
+    63, 31, 55, 23, 61, 29, 53, 21,
+  ];
+  const stops = [
+    { at: 0.00, c: hexColor('07070d') },
+    { at: 0.24, c: hexColor('25102d') },
+    { at: 0.48, c: hexColor('84255f') },
+    { at: 0.72, c: hexColor('f04f83') },
+    { at: 1.00, c: hexColor('ffc07a') },
+  ];
+  const sunX = w * 0.53;
+  const sunY = h * 0.34;
+  const sunR = Math.max(7, w * 0.095);
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const ny = y / h;
+      const dx = (x - sunX) / w;
+      const dy = (y - sunY) / h;
+      const dist = Math.sqrt(dx * dx * 1.35 + dy * dy * 2.25);
+      const glow = Math.max(0, 1 - dist * 2.2);
+      let intensity = 0.06 + Math.max(0, 1 - ny * 1.25) * 0.24 + glow * 0.66;
+
+      const sunDist = Math.sqrt((x - sunX) ** 2 + (y - sunY) ** 2);
+      if (sunDist < sunR && !(y % 7 === 0 && y > sunY - sunR * 0.1)) {
+        intensity = Math.max(intensity, 0.78 + (1 - sunDist / sunR) * 0.2);
+      }
+
+      let shade = intensity;
+      let ridgeLayer = -1;
+      for (let layer = 0; layer < 4; layer++) {
+        if (ny > ridgeHeight(x / w, layer)) {
+          ridgeLayer = layer;
+          break;
+        }
+      }
+      if (ridgeLayer >= 0) {
+        shade = 0.025 + ridgeLayer * 0.025;
+      }
+
+      const threshold = (bayer[(y % 8) * 8 + (x % 8)] + 0.5) / 64;
+      const steps = 7;
+      const quantized = Math.max(0, Math.min(1, Math.floor(shade * steps + threshold) / steps));
+      const color = sampleStops(stops, quantized);
+      const i = (y * w + x) * 4;
+      data[i] = color[0];
+      data[i + 1] = color[1];
+      data[i + 2] = color[2];
+      data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+function paintNoiseField(ctx, w, h, palette) {
+  const image = ctx.createImageData(w, h);
+  const data = image.data;
+  const top = hexColor(palette.top);
+  const bottom = hexColor(palette.bottom);
+  const accent = hexColor(palette.accent);
+  const cream = hexColor(palette.cream);
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const t = y / Math.max(1, h - 1);
+      const vignetteX = Math.abs(x / w - 0.5) * 0.28;
+      const shade = Math.min(1, t + vignetteX);
+      let r = mix(top[0], bottom[0], shade);
+      let g = mix(top[1], bottom[1], shade);
+      let b = mix(top[2], bottom[2], shade);
+      const n = hashPixel(x, y, palette.seed);
+      const n2 = hashPixel(x + 91, y + 37, palette.seed);
+      if (n > 0.965) {
+        const c = n2 > 0.58 ? accent : cream;
+        const amount = n2 > 0.58 ? 0.32 : 0.12;
+        r = mix(r, c[0], amount);
+        g = mix(g, c[1], amount);
+        b = mix(b, c[2], amount);
+      }
+      if ((x + y * 3) % 17 === 0) {
+        r = mix(r, accent[0], 0.055);
+        g = mix(g, accent[1], 0.055);
+        b = mix(b, accent[2], 0.055);
+      }
+      const i = (y * w + x) * 4;
+      data[i] = r;
+      data[i + 1] = g;
+      data[i + 2] = b;
+      data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+function sizeBackdrop() {
+  const ratio = window.innerHeight / Math.max(1, window.innerWidth);
+  els.backdrop.width = 192;
+  els.backdrop.height = Math.max(108, Math.min(180, Math.round(192 * ratio)));
+  paintedTheme = '';
+}
+
+function paintBackdrop(theme) {
+  if (theme === paintedTheme) return;
+  paintedTheme = theme;
+  const canvas = els.backdrop;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const w = canvas.width;
+  const h = canvas.height;
+  if (theme === 'ditherfield') {
+    paintDitherfield(ctx, w, h);
+  } else if (theme === 'ember') {
+    paintNoiseField(ctx, w, h, {
+      top: '130d09', bottom: '070505', accent: 'ff8a3d', cream: 'f7ede4', seed: 19,
+    });
+  } else if (theme === 'dark') {
+    paintNoiseField(ctx, w, h, {
+      top: '08101c', bottom: '03060b', accent: '5de4c7', cream: 'e8f4ff', seed: 47,
+    });
+  } else {
+    ctx.fillStyle = '#008080';
+    ctx.fillRect(0, 0, w, h);
+  }
+}
+
+let resizeTimer = 0;
+window.addEventListener('resize', () => {
+  window.clearTimeout(resizeTimer);
+  resizeTimer = window.setTimeout(() => {
+    sizeBackdrop();
+    paintBackdrop(document.body.dataset.theme || 'ditherfield');
+  }, 80);
+});
+
+runtime.Events.On('potato:state', (event) => {
+  render(event.data);
+});
+
+runtime.Events.On('potato:log', (event) => {
+  appendLog(event.data.scope || 'potato', event.data.message || '');
+});
+
+sizeBackdrop();
+paintBackdrop('ditherfield');
+appendLog('ui', 'waiting for backend state');
+try {
+  render(await api.State());
+  appendLog('ui', 'backend state loaded');
+} catch (err) {
+  appendLog('ui', `backend state failed: ${errorText(err)}`);
+}

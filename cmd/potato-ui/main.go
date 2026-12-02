@@ -1,0 +1,153 @@
+//go:build windows
+
+// Command potato-ui is the themed Windows companion for potato invites.
+package main
+
+import (
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+
+	invitepkg "github.com/thevariableK/Octo-Potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/protocol"
+	"github.com/thevariableK/Octo-Potato/internal/settings"
+)
+
+type fileSettingsStore struct {
+	path string
+}
+
+func (s fileSettingsStore) Load() (settings.Settings, error) {
+	return settings.Load(s.path)
+}
+
+func (s fileSettingsStore) Save(value settings.Settings) error {
+	return settings.Save(s.path, value)
+}
+
+type protocolRegistrar struct {
+	exe string
+}
+
+func (r protocolRegistrar) Register() error {
+	return protocol.Register(invitepkg.Scheme, r.exe)
+}
+
+func (r protocolRegistrar) Unregister() error {
+	return protocol.Unregister(invitepkg.Scheme, r.exe)
+}
+
+func (r protocolRegistrar) Registered() (bool, error) {
+	return protocol.Registered(invitepkg.Scheme, r.exe)
+}
+
+type wailsClipboard struct {
+	app *application.App
+}
+
+func (c wailsClipboard) SetText(text string) bool {
+	if c.app == nil {
+		return false
+	}
+	return c.app.Clipboard.SetText(text)
+}
+
+func executableExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+// findPotatoCLI prefers a potato executable beside potato-ui, then PATH. The
+// shipped layout should keep both executables together.
+func findPotatoCLI(uiExe string) string {
+	if uiExe != "" {
+		dir := filepath.Dir(uiExe)
+		for _, name := range []string{"potato.exe", "potato"} {
+			candidate := filepath.Join(dir, name)
+			if executableExists(candidate) {
+				return candidate
+			}
+		}
+	}
+	for _, name := range []string{"potato.exe", "potato"} {
+		if path, err := exec.LookPath(name); err == nil {
+			return path
+		}
+	}
+	return "potato"
+}
+
+func main() {
+	log.SetFlags(log.Ltime)
+
+	settingsPath, err := settings.DefaultPath()
+	if err != nil {
+		log.Printf("settings path unavailable: %v", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		log.Printf("executable path unavailable: %v", err)
+	}
+	cliPath := findPotatoCLI(exe)
+
+	var window *application.WebviewWindow
+	var service *PotatoService
+	presentArgs := func(args []string) {
+		inviteText := protocol.InviteFromArgs(args, invitepkg.Scheme)
+		if inviteText == "" || service == nil {
+			return
+		}
+		service.PresentInvite(inviteText)
+		if window != nil {
+			window.Restore()
+			window.Focus()
+		}
+	}
+
+	app := application.New(application.Options{
+		Name:        "Potato",
+		Description: "Friend-hosted game tunnel companion",
+		Assets: application.AssetOptions{
+			Handler: application.BundledAssetFileServer(uiAssets),
+		},
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: "com.thevariablek.potato",
+			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
+				presentArgs(data.Args)
+			},
+		},
+	})
+
+	service = NewPotatoService(Dependencies{
+		Runner:    CLIProcessRunner{Path: cliPath},
+		Settings:  fileSettingsStore{path: settingsPath},
+		Registrar: protocolRegistrar{exe: exe},
+		Clipboard: wailsClipboard{app: app},
+		EmitState: func(state UIState) {
+			app.Event.Emit("potato:state", state)
+		},
+		EmitLog: func(entry LogEntry) {
+			app.Event.Emit("potato:log", entry)
+		},
+	})
+	app.RegisterService(application.NewService(service))
+
+	window = app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:                      "Potato",
+		Width:                      760,
+		Height:                     800,
+		MinWidth:                   560,
+		MinHeight:                  680,
+		URL:                        "/",
+		DefaultContextMenuDisabled: true,
+		BackgroundColour:           application.NewRGB(10, 7, 10),
+	})
+
+	presentArgs(os.Args[1:])
+	if err := app.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

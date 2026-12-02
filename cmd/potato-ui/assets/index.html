@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Potato</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-theme="ditherfield">
+  <canvas id="backdrop" aria-hidden="true"></canvas>
+  <div class="scanlines" aria-hidden="true"></div>
+
+  <main class="shell" aria-label="Potato companion">
+    <header class="titlebar">
+      <div class="brand">
+        <div class="brand-mark">P</div>
+        <div>
+          <h1>POTATO</h1>
+          <p>friend-hosted tunnel</p>
+        </div>
+      </div>
+      <label class="theme-picker">
+        <span>Theme</span>
+        <select id="themeSelect" aria-label="Theme">
+          <option value="ditherfield">Ditherfield Sunset</option>
+          <option value="ember">Ember Glass</option>
+          <option value="dark">Dark Glass</option>
+          <option value="retro95">Retro 95</option>
+        </select>
+      </label>
+    </header>
+
+    <div id="warningBar" class="warning-bar" hidden></div>
+
+    <nav class="tabs" aria-label="Mode">
+      <button id="hostTab" class="tab active" type="button" data-screen="host">Host</button>
+      <button id="joinTab" class="tab" type="button" data-screen="join">Join invite</button>
+    </nav>
+
+    <section id="hostScreen" class="screen active" aria-labelledby="hostTitle">
+      <div class="panel hero-panel">
+        <div class="eyebrow"><span id="hostDot" class="status-dot"></span><span id="hostPhase">idle</span></div>
+        <h2 id="hostTitle">Host a server</h2>
+        <p class="copy">Share TCP 6969 and UDP 25565 through a private tailcat tunnel. The invite is stable across restarts unless the host identity is regenerated.</p>
+        <div class="actions">
+          <button id="startHost" class="primary" type="button">Start hosting</button>
+          <button id="stopHost" type="button" disabled>Stop</button>
+        </div>
+      </div>
+
+      <div class="panel invite-panel">
+        <div class="panel-label">Invite link · bearer secret</div>
+        <code id="hostInvite" class="secret empty">Start hosting to generate an invite.</code>
+        <div class="actions split">
+          <button id="copyInvite" type="button" disabled>Copy invite</button>
+          <span id="copyInviteStatus" class="microcopy"></span>
+        </div>
+      </div>
+
+      <div class="detail-grid">
+        <div class="detail"><span>TCP</span><strong>6969</strong></div>
+        <div class="detail"><span>UDP</span><strong>25565</strong></div>
+        <div class="detail"><span>Target</span><strong>127.0.0.1</strong></div>
+        <div class="detail"><span>Status</span><strong id="hostMessage">waiting</strong></div>
+      </div>
+
+      <div id="pendingPanel" class="panel pending-panel" hidden>
+        <div class="panel-label">Friend approvals</div>
+        <div id="pendingFriends" class="friend-list"></div>
+      </div>
+
+      <div class="panel command-panel">
+        <label class="invite-input-label" for="hostCommand">Host console command</label>
+        <div class="command-row">
+          <input id="hostCommand" type="text" maxlength="512" spellcheck="false" placeholder="list · allow <id> [name] · kick <id>">
+          <button id="sendHostCommand" type="button" disabled>Send</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="joinScreen" class="screen" aria-labelledby="joinTitle">
+      <div class="panel hero-panel">
+        <div class="eyebrow"><span id="joinDot" class="status-dot"></span><span id="joinPhase">idle</span><span id="linkBadge" class="link-badge" hidden>link received</span></div>
+        <h2 id="joinTitle">Confirm invite</h2>
+        <p class="copy">Review the exact invite before connecting. Anyone who possesses this link can use it while the host accepts it, so only join invites from people you trust.</p>
+        <label class="invite-input-label" for="inviteInput">Invite link or pasted message</label>
+        <textarea id="inviteInput" spellcheck="false" placeholder="potato://join/tc…"></textarea>
+        <div class="actions">
+          <button id="startJoin" class="primary" type="button">Join server</button>
+          <button id="stopJoin" type="button" disabled>Stop</button>
+        </div>
+      </div>
+
+      <div class="panel invite-panel">
+        <div class="panel-label">Launcher address</div>
+        <code id="launcherAddress" class="secret empty">Not connected.</code>
+        <div class="actions split">
+          <button id="copyLauncher" type="button" disabled>Copy address</button>
+          <span id="copyLauncherStatus" class="microcopy"></span>
+        </div>
+      </div>
+
+      <div class="detail-grid">
+        <div class="detail"><span>Bind</span><strong>127.0.0.1</strong></div>
+        <div class="detail"><span>TCP</span><strong id="joinTCP">-</strong></div>
+        <div class="detail"><span>UDP</span><strong id="joinUDP">-</strong></div>
+        <div class="detail"><span>Status</span><strong id="joinMessage">waiting</strong></div>
+      </div>
+    </section>
+
+    <section class="panel system-panel" aria-label="Windows invite integration">
+      <div>
+        <div class="panel-label">One-click invites</div>
+        <p id="protocolStatus" class="microcopy">Checking registration…</p>
+      </div>
+      <div class="actions">
+        <button id="registerProtocol" type="button">Enable</button>
+        <button id="unregisterProtocol" type="button">Disable</button>
+      </div>
+    </section>
+
+    <details class="panel log-panel">
+      <summary>Signal log</summary>
+      <div id="logLines" class="log-lines" aria-live="polite"></div>
+    </details>
+  </main>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
