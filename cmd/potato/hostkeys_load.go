@@ -105,6 +105,9 @@ func loadOrCreateKeys(path string, mode keyMode) (hostKeys, error) {
 		return hostKeys{}, fmt.Errorf("%w: %s is missing, but %s holds your previous host identity. Run %s to keep your current invite, or %s to start over (old invites stop working)",
 			errNeedChoice, path, bak, hostCmd(path, "-restore"), hostCmd(path, "-new"))
 	case missing && errors.Is(berr, os.ErrNotExist):
+		if mode == keysExisting {
+			return hostKeys{}, fmt.Errorf("%w: there is no host identity at %s", errNoIdentity, path)
+		}
 		if mode == keysRestore {
 			return hostKeys{}, fmt.Errorf("-restore: there is no backup at %s to restore; run %s to create a new identity", bak, hostCmd(path, "-new"))
 		}

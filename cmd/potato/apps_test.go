@@ -112,14 +112,34 @@ func TestBindingCustomShareToApp(t *testing.T) {
 	_, err := prepareHost(shareOpts("media", map[string]string{"app": "custom"}))
 	wantCode(t, err, "app-change")
 
-	// Binding that would reach friends on a new port asks first.
+	// Binding keeps the share's own ports when they fit the app: Jellyfin
+	// on 7777 stays on 7777.
 	hs = start(t, shareOpts("lan", map[string]string{"tcp": "7777", "udp": ""}))
 	addGuest(t, hs)
 	hs.Release()
-	_, err = prepareHost(shareOpts("lan", map[string]string{"app": "jellyfin"}))
+	hs = start(t, shareOpts("lan", map[string]string{"app": "jellyfin"}))
+	if hs.rec.App != "jellyfin" || hs.rec.portList() != "tcp 7777" {
+		t.Fatalf("bound with its own port: app %q ports %q", hs.rec.App, hs.rec.portList())
+	}
+	hs.Release()
+
+	// Binding that would reach friends on a new port asks first: a port
+	// flag that moves it...
+	hs = start(t, shareOpts("lan2", map[string]string{"tcp": "7777", "udp": ""}))
+	addGuest(t, hs)
+	hs.Release()
+	_, err = prepareHost(shareOpts("lan2", map[string]string{"app": "jellyfin", "tcp": "8096"}))
 	wantCode(t, err, "audience-change")
-	if rec, _ := readRecord(filepath.Join(shareDir("lan"), "share.json")); rec.App != "custom" {
-		t.Errorf("a refused binding changed the record: %+v", rec)
+	// ...or ports that don't fit the app, so its defaults would apply.
+	hs = start(t, shareOpts("lan3", map[string]string{"tcp": "7777,7778", "udp": ""}))
+	addGuest(t, hs)
+	hs.Release()
+	_, err = prepareHost(shareOpts("lan3", map[string]string{"app": "jellyfin"}))
+	wantCode(t, err, "audience-change")
+	for _, n := range []string{"lan2", "lan3"} {
+		if rec, _ := readRecord(filepath.Join(shareDir(n), "share.json")); rec.App != "custom" {
+			t.Errorf("%s: a refused binding changed the record: %+v", n, rec)
+		}
 	}
 }
 
@@ -131,10 +151,17 @@ func TestLegacyHostTagsAndDefaults(t *testing.T) {
 	}
 	hs.Release()
 
-	// Only -tcp: no UDP any more.
+	// Only -tcp: no UDP any more. Ports given by hand tag the invite
+	// custom, so a friend's potato doesn't put them in the SPT launcher.
 	hs = start(t, shareOpts("", map[string]string{"tcp": "7777"}))
-	if hs.rec.portList() != "tcp 7777" || hs.fikaDefaults || hs.tag != "" {
+	if hs.rec.portList() != "tcp 7777" || hs.fikaDefaults || hs.tag != "custom" {
 		t.Fatalf("-tcp only: %q fikaDefaults %v tag %q", hs.rec.portList(), hs.fikaDefaults, hs.tag)
+	}
+	hs.Release()
+	// Even when they happen to be the default ports.
+	hs = start(t, shareOpts("", map[string]string{"tcp": defaultTCP, "udp": defaultUDP}))
+	if hs.tag != "custom" || hs.fikaDefaults {
+		t.Fatalf("explicit default ports: tag %q fikaDefaults %v", hs.tag, hs.fikaDefaults)
 	}
 	hs.Release()
 

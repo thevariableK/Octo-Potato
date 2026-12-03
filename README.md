@@ -120,7 +120,18 @@ potato host -share mygame -tcp 7777 -udp 7777   # first start saves the settings
 potato host -share mygame                       # later starts repeat them
 potato shares                                   # list shares, and which are running
 potato share remove mygame                      # asks you to type the name again
+potato share adopt mygame                       # move plain `potato host`'s identity into a share
 ```
+
+`potato share adopt <name>` moves the default identity (the one plain
+`potato host` uses) into a saved share, with its invite, approved and blocked
+friends and what it shares. Stop `potato host` first, and run it once on this
+version so it has recorded what it shares. Afterwards start it with
+`potato host -share <name>`; plain `potato host` then asks for `-new` before
+making a fresh default identity with a new invite. If the move is
+interrupted, nothing starts either identity until `potato share adopt <name>`
+is run again, which finishes or undoes it. (Interrupted means potato was
+stopped or crashed; a power cut mid-move isn't covered.)
 
 Each share has its own identity (so its own invite) and its own guest list in
 `shares/<name>/` in your config folder: approving a friend for one share
@@ -156,11 +167,14 @@ Changes in this version:
 - `-tcp` without `-udp` (or the reverse) no longer adds the default port of the
   other protocol: `potato host -tcp 7777` used to share UDP 25565 too. potato
   logs which protocol it left out. Add the flag to keep sharing it.
-- Invites from a saved share now name its app (`app=custom` when you gave the
-  ports). A friend's potato then shows plain addresses and doesn't touch the
-  SPT launcher. For Fika on a saved share, bind it once with
-  `potato host -share <name> -app fika`; plain `potato host` invites are
-  unchanged.
+- Invites now name their app whenever you give the ports: from a saved share,
+  and from plain `potato host -tcp ... -udp ...` (`app=custom`). A friend's
+  potato then shows plain addresses and doesn't touch the SPT launcher. Plain
+  `potato host` with no ports is unchanged and still means Fika.
+- Hosting Fika on other ports? To keep friends' launcher setup and your
+  invite, move the identity into a share and bind it to Fika once:
+  `potato share adopt fika`, then `potato host -app fika`. Binding keeps the
+  share's recorded ports when they fit the app.
 
 ## Joining
 

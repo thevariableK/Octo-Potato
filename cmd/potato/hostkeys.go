@@ -195,7 +195,14 @@ const (
 	keysLoad    keyMode = iota // use the committed identity
 	keysNew                    // -new: rotate to a fresh identity
 	keysRestore                // -restore: primary missing, use the backup
+	// keysExisting uses the committed identity like keysLoad, finishing an
+	// interrupted rotation or repairing a torn primary from its backup,
+	// but never creates one: nothing on disk is an error, not a first run.
+	keysExisting
 )
+
+// errNoIdentity is keysExisting finding no host identity at all.
+var errNoIdentity = errors.New("no host identity")
 
 // errNeedChoice is returned when the primary key file is missing but a
 // backup exists: the user may have deleted it to reset, or a crash lost it.

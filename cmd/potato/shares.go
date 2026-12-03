@@ -271,6 +271,14 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 		}
 	}
 
+	// Under the lock, so an adoption can't move the identity meanwhile.
+	defaultIdentity := isDefaultKeyFile(hs.keyFile)
+	// -key-file into a share's folder is that share, for an adoption too.
+	clearMarker, err := checkAdoption(defaultIdentity, cmp.Or(o.share, shareOf(hs.keyFile)), o.mode == keysNew)
+	if err != nil {
+		return nil, err
+	}
+
 	hs.store, err = access.Load(hs.friendsPath, o.open, writeFileAtomic)
 	if err != nil {
 		return nil, err
@@ -313,8 +321,12 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 	switch {
 	case o.share != "":
 		hs.tag = hs.rec.App
-	case o.app != "":
-		hs.tag = appCustom // -app custom on the legacy identity
+	case o.app != "" || o.set["tcp"] || o.set["udp"]:
+		// Ports given by hand: a friend's potato shows plain addresses
+		// instead of guessing (untagged TCP invites go to the SPT
+		// launcher). Plain `potato host` with no ports stays untagged: it
+		// still means the Fika defaults to every friend's potato.
+		hs.tag = appCustom
 	}
 	if hs.recordPath != "" {
 		// In open mode, whoever holds the current invite is audience too;
@@ -333,6 +345,9 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 	if hs.keyFile != "" {
 		if hs.keys, err = loadOrCreateKeys(hs.keyFile, o.mode); err != nil {
 			return nil, err
+		}
+		if clearMarker {
+			clearAdoptedMarker()
 		}
 	}
 
@@ -396,7 +411,11 @@ func (o hostOpts) requested(prev serviceRecord, replay bool) (serviceRecord, err
 		app = o.app
 	}
 	profile, named := apps.Lookup(app)
-	fromPrev := replay && prev.App == app
+	// A share repeats its recorded ports. That includes a custom share
+	// being bound to an app, when its ports fit the app's: binding names
+	// the service already shared, it doesn't move it to the app's defaults.
+	fromPrev := replay && (prev.App == app ||
+		named && prev.App == appCustom && profile.Fits(prev.ports("tcp"), prev.ports("udp")))
 	if named && o.set["backend"] {
 		return serviceRecord{}, fmt.Errorf("-backend is for your own ports; %s's main port comes from its profile", profile.Name)
 	}
@@ -578,6 +597,8 @@ type shareRecordInfo struct {
 type sharesList struct {
 	Schema int         `json:"schema"`
 	Shares []shareInfo `json:"shares"`
+	// Adoption is an unfinished `potato share adopt`, or null.
+	Adoption *adoptionInfo `json:"adoption"`
 }
 
 // listShares reads every saved share and whether it is running. It only
@@ -643,7 +664,10 @@ func runSharesCmd(args []string, out io.Writer) error {
 		return fmt.Errorf("shares: %w", err)
 	}
 	if *asJSON {
-		return writeJSON(out, sharesList{Schema: listSchema, Shares: infos})
+		return writeJSON(out, sharesList{Schema: listSchema, Shares: infos, Adoption: pendingAdoption()})
+	}
+	if note := adoptionNote(); note != "" {
+		defer fmt.Fprintln(out, note)
 	}
 	if len(infos) == 0 {
 		fmt.Fprintln(out, "No saved shares. `potato host -share <name>` creates one.")
@@ -674,10 +698,19 @@ func fileExists(p string) bool {
 	return p != "" && err == nil
 }
 
-// runShareCmd handles `potato share remove`.
+// runShareCmd handles `potato share remove` and `potato share adopt`.
 func runShareCmd(args []string, in io.Reader, out io.Writer) error {
+	const usage = "usage: potato share remove [-confirm name] <name>\n       potato share adopt <name>"
+	if len(args) > 0 && args[0] == "adopt" {
+		fs := flag.NewFlagSet("share adopt", flag.ExitOnError)
+		fs.Parse(args[1:])
+		if fs.NArg() != 1 {
+			return errors.New("usage: potato share adopt <name>")
+		}
+		return runShareAdopt(fs.Arg(0), out)
+	}
 	if len(args) == 0 || args[0] != "remove" {
-		return errors.New("usage: potato share remove [-confirm name] <name>")
+		return errors.New(usage)
 	}
 	fs := flag.NewFlagSet("share remove", flag.ExitOnError)
 	confirm := fs.String("confirm", "", "the share's name again, to remove it without a prompt")
@@ -734,6 +767,9 @@ func removeShare(name, confirm string, in io.Reader, out io.Writer) error {
 	}
 	defer l.Release()
 	if err := exists(); err != nil {
+		return err
+	}
+	if _, err := checkAdoption(false, name, false); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(dir); err != nil {

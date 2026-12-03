@@ -169,9 +169,12 @@ var saveRecord = func(path string, r serviceRecord) error {
 type codedError struct {
 	Code string
 	Msg  string
+	// Err, if set, is the cause, for errors.Is.
+	Err error
 }
 
 func (e *codedError) Error() string { return e.Msg + " [" + e.Code + "]" }
+func (e *codedError) Unwrap() error { return e.Err }
 
 // errorCode returns err's stable code, or "".
 func errorCode(err error) string {
