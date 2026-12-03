@@ -133,7 +133,8 @@ function setSecret(el, value, emptyText) {
 // the backend resolves it with the same plan `potato join` follows, and
 // each answer carries the text it describes. Join stays disabled until the
 // box's current text has been previewed, so nothing is joined unseen.
-let invitePreview = null;
+let invitePreview = null; // the last answer, for invitePreview.text
+let pendingText = null; // text whose answer is awaited
 let previewTimer = 0;
 let previewSeq = 0;
 
@@ -176,20 +177,31 @@ function renderInvitePreview() {
 }
 
 // requestPreview asks for the box's text to be previewed, shortly after
-// typing stops. Answers for older text are dropped.
+// typing stops. It is called on every state update too, so it only starts
+// a request when the text changed: frequent updates must not keep putting
+// one off. Answers for older text are dropped.
 function requestPreview() {
-  window.clearTimeout(previewTimer);
   renderInvitePreview();
-  if (currentPreview()) return;
   const text = els.inviteInput.value;
+  const shown = currentPreview();
+  if ((shown && !shown.retry) || text === pendingText) return;
+  window.clearTimeout(previewTimer);
+  pendingText = text;
   previewTimer = window.setTimeout(async () => {
     const seq = ++previewSeq;
     let preview;
     try {
       preview = await api.PreviewInvite(text);
+      if (preview?.text !== text) {
+        // Text that doesn't survive the trip (half a character, say)
+        // would never match the box; say so instead of waiting forever.
+        preview = { text, error: "this text contains characters potato can't read; paste the invite again" };
+      }
     } catch (err) {
-      preview = { text, error: String(err?.message || err) };
+      // The call itself failed: show why, and try again on the next update.
+      preview = { text, error: `couldn't check this invite: ${err?.message || err}`, retry: true };
     }
+    if (pendingText === text) pendingText = null;
     if (seq !== previewSeq) return;
     invitePreview = preview;
     renderInvitePreview();

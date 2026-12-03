@@ -378,7 +378,8 @@ func runJoin(ctx context.Context, args []string) error {
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
 	plan, err := joinplan.Resolve(inv, *tcpFlag, *udpFlag, set)
-	if errors.Is(err, joinplan.ErrDamaged) {
+	if errors.Is(err, joinplan.ErrDamaged) || errors.Is(err, joinplan.ErrNoPorts) && !set["tcp"] && !set["udp"] {
+		// Unlike a clicked link or the companion, join can take the ports.
 		return fmt.Errorf("%w, or give the ports with -tcp and -udp", err)
 	}
 	if err != nil {

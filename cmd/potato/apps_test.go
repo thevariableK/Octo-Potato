@@ -179,6 +179,12 @@ func TestLinkRefusesDamagedTaggedInvite(t *testing.T) {
 	if !errors.Is(err, joinplan.ErrDamaged) || !strings.Contains(err.Error(), "-tcp and -udp") {
 		t.Errorf("join: %v", err)
 	}
+	// So does an invite that shares nothing.
+	empty := invite.Format(appInvite(t, "", nil, []uint16{1}).Addr, "custom", nil, nil, 0)
+	err = runJoin(t.Context(), []string{"-key-file", "", empty})
+	if !errors.Is(err, joinplan.ErrNoPorts) || !strings.Contains(err.Error(), "-tcp and -udp") {
+		t.Errorf("join with no ports: %v", err)
+	}
 }
 
 func TestLinkPreviewShowsTheApp(t *testing.T) {
