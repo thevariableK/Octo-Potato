@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tailscale/tailcat"
@@ -205,8 +206,10 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	if jsonEvents {
 		ev, out = newEvents(out), errOut
 		ev.emit(newHello())
-		defer func() { ev.emit(newStopped(err)) }()
+		defer func() { ev.stop(err) }()
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if fs.NArg() > 0 {
 		if validDigest(strings.ToLower(fs.Arg(0))) {
 			return fmt.Errorf("host: unexpected argument %q; to confirm a refusal, join it to the flag: -keep-guests=%s", fs.Arg(0), fs.Arg(0))
@@ -246,13 +249,22 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	}
 
 	friendsPath, store := hs.friendsPath, hs.store
+	// guests sends the guest list, once the hosting event has gone out:
+	// the reader learns which share the friends belong to first, and the
+	// snapshot right after hosting includes anyone who arrived before.
+	var hosting atomic.Bool
+	guests := func() {
+		if hosting.Load() {
+			ev.emit(newGuests(store))
+		}
+	}
 	store.OnPending = func(e access.Entry) {
 		if *open {
 			log.Printf("friend %s connected (open mode; `kick %s` to remove them)", e.Label(), access.ID(e.Key))
 		} else {
 			log.Printf("friend %s wants to join. Type `allow %s [name]` to let them in, or `deny %s`.", e.Label(), access.ID(e.Key), access.ID(e.Key))
 		}
-		ev.emit(newGuests(store))
+		guests()
 	}
 
 	h := &forward.HostTarget{Addr: target, TCPPorts: tcpPorts, UDPPorts: udpPorts, Logf: log.Printf}
@@ -332,13 +344,24 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	fmt.Fprintf(out, "Type `help` for commands.\n\n")
 
 	ev.emit(hostingEvent{
-		Type: "hosting", Share: hs.share, App: hs.tag, Target: target.String(),
-		TCP: orEmpty(tcpPorts), UDP: orEmpty(udpPorts), Backend: backend,
+		Type: "hosting", Share: hs.share, shareRecordInfo: recordInfo(hs.rec),
 		HostID: hostID(s.TailcatAddr()), Invite: link, Open: *open, Lasting: keyPath != "", Resend: resend,
 	})
+	hosting.Store(true)
 	ev.emit(newGuests(store))
 
-	go runConsole(in, out, store, s, *open, func() { ev.emit(newGuests(store)) })
+	if ev == nil {
+		go runConsole(in, out, store, s, *open, guests)
+	} else {
+		// A program running the host stops it by closing stdin: unlike
+		// killing the process, that lets it close the tunnel, release the
+		// share and end the stream with stopped.
+		go func() {
+			why := readConsole(in, out, store, s, guests)
+			log.Printf("stdin closed (%s); stopping", why)
+			cancel()
+		}()
+	}
 	if len(tcpPorts) > 0 {
 		what := "your server"
 		if hs.profile != nil {
@@ -361,7 +384,7 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			logPeers(s, store)
 			if n := store.Suppressed(); n > 0 {
 				log.Printf("%d more join requests weren't announced (rate limit); type `list` to see them", n)
-				ev.emit(newGuests(store))
+				guests()
 			}
 			if n := h.Oversize(); n > lastOversize {
 				log.Printf("udp: dropped %d packets from the game server in the last 30s: too big for the tunnel (max %d bytes)", n-lastOversize, tailcat.MaxUDPPayload)

@@ -60,6 +60,16 @@ func TestEventsEmit(t *testing.T) {
 		t.Errorf("stopped: %s", lines[1])
 	}
 
+	// stopped ends the stream: a late event can't follow it.
+	b.Reset()
+	e = newEvents(&b)
+	e.stop(errors.New("x"))
+	e.emit(newHello())
+	e.stop(nil)
+	if strings.Count(b.String(), "\n") != 1 || !strings.Contains(b.String(), `"stopped"`) {
+		t.Errorf("after stopped: %q", b.String())
+	}
+
 	// A reader that went away stops the stream, not the host.
 	w := &failingWriter{}
 	e = newEvents(w)
@@ -86,7 +96,7 @@ func TestStoppedEvent(t *testing.T) {
 		want eventError
 	}{
 		{"coded", coded, eventError{Code: "audience-change", Message: "asks first", Details: d}},
-		{"wrapped", fmt.Errorf("starting: %w", coded), eventError{Code: "audience-change", Message: "starting: asks first [audience-change]", Details: d}},
+		{"wrapped", fmt.Errorf("starting: %w", coded), eventError{Code: "audience-change", Message: "starting: asks first", Details: d}},
 		{"plain", errors.New("no relay"), eventError{Message: "no relay"}},
 	} {
 		got := newStopped(c.err)
@@ -145,6 +155,7 @@ func (s *syncBuffer) String() string {
 // hostRun is `potato host -events json` running in the background.
 type hostRun struct {
 	events chan map[string]any
+	seen   []map[string]any // every event read so far
 	stdin  *io.PipeWriter
 	stderr *syncBuffer
 	done   chan error
@@ -192,6 +203,7 @@ func (r *hostRun) next(t *testing.T, typ string, ok func(map[string]any) bool) m
 			if !open {
 				t.Fatalf("the stream ended waiting for %s", typ)
 			}
+			r.seen = append(r.seen, m)
 			if m["type"] == "not JSON" {
 				t.Fatalf("stdout carried a line that isn't an event: %q", m["line"])
 			}
@@ -213,6 +225,7 @@ func (r *hostRun) rest(t *testing.T) []map[string]any {
 			t.Fatalf("stdout carried a line that isn't an event: %q", m["line"])
 		}
 		all = append(all, m)
+		r.seen = append(r.seen, m)
 	}
 	return all
 }
@@ -263,7 +276,7 @@ func TestHostEvents(t *testing.T) {
 	hosting := r.next(t, "hosting", nil)
 	link, _ := hosting["invite"].(string)
 	if !strings.HasPrefix(link, "potato://") || hosting["share"] != "ev" || hosting["app"] != "custom" ||
-		hosting["lasting"] != true || hosting["open"] != false || fmt.Sprint(hosting["tcp"]) != "["+port+"]" {
+		hosting["lasting"] != true || hosting["open"] != false || fmt.Sprint(hosting["ports"]) != "[map[port:"+port+" proto:tcp]]" {
 		t.Errorf("hosting: %v", hosting)
 	}
 	if g := r.next(t, "guests", nil); len(g["guests"].([]any)) != 0 {
@@ -296,13 +309,15 @@ func TestHostEvents(t *testing.T) {
 	}
 	r.next(t, "guests", func(m map[string]any) bool { return guestStatus(m, id) == "allowed" })
 
-	r.cancel()
+	// The companion stops the host by closing stdin.
+	r.stdin.Close()
 	if err := <-r.done; err != nil {
 		t.Fatalf("host: %v", err)
 	}
-	rest := r.rest(t)
-	if len(rest) == 0 || rest[len(rest)-1]["type"] != "stopped" || rest[len(rest)-1]["error"] != nil {
-		t.Errorf("the stream didn't end with a clean stop: %v", rest)
+	r.rest(t)
+	checkOrder(t, r.seen)
+	if last := r.seen[len(r.seen)-1]; last["error"] != nil {
+		t.Errorf("the stream didn't end with a clean stop: %v", last)
 	}
 	for _, out := range []string{r.stderr.String(), logs.String()} {
 		// The address is the secret part; the whole link contains it.
@@ -325,7 +340,8 @@ func TestHostEvents(t *testing.T) {
 	if errorCode(err) != "audience-change" {
 		t.Fatalf("restart: %v", err)
 	}
-	rest = r.rest(t)
+	rest := r.rest(t)
+	checkOrder(t, r.seen)
 	if len(rest) != 2 || rest[0]["type"] != "hello" || rest[1]["type"] != "stopped" {
 		t.Fatalf("refusal stream: %v", rest)
 	}
@@ -335,5 +351,27 @@ func TestHostEvents(t *testing.T) {
 	if e["code"] != "audience-change" || strings.Contains(msg, "[audience-change]") || !strings.Contains(msg, "-keep-guests=") ||
 		d["share"] != "ev" || fmt.Sprint(d["approved"]) != "["+id+"]" {
 		t.Errorf("refusal: %v", e)
+	}
+}
+
+// checkOrder checks the stream's promises: hello first, hosting before any
+// guests or port event, and exactly one stopped, last.
+func checkOrder(t *testing.T, seen []map[string]any) {
+	t.Helper()
+	hosting := false
+	for i, m := range seen {
+		switch typ := m["type"]; {
+		case i == 0 && typ != "hello":
+			t.Errorf("the stream starts with %v", typ)
+		case typ == "hosting":
+			hosting = true
+		case (typ == "guests" || typ == "port") && !hosting:
+			t.Errorf("event %d, %v, came before hosting", i, typ)
+		case typ == "stopped" && i != len(seen)-1:
+			t.Errorf("event %d, stopped, isn't the last of %d", i, len(seen))
+		}
+	}
+	if len(seen) == 0 || seen[len(seen)-1]["type"] != "stopped" {
+		t.Error("the stream doesn't end with stopped")
 	}
 }

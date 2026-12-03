@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,10 +18,11 @@ import (
 // The event stream: with `potato host -events json`, stdout carries one
 // JSON object per line for the companion, and everything meant for people
 // goes to stderr. Each object has a "type". The first is hello and the
-// last is stopped; in between come hosting, guests and port. The invite is
-// private, so only the hosting event carries it: the people's banner on
-// stderr leaves it out, because the companion copies stderr into its
-// visible log.
+// last is stopped; hosting comes before any guests or port event. The
+// invite is private, so only the hosting event carries it: the people's
+// banner on stderr leaves it out, because the companion copies stderr into
+// its visible log. Stdout must therefore never be logged. Closing stdin
+// stops the host cleanly in this mode.
 //
 // eventSchema (version.go) is the stream's version. It changes when an
 // event or field is removed or redefined; new events and fields can appear
@@ -40,16 +42,28 @@ func eventsMode(v string) (bool, error) {
 // events writes the stream. A nil *events writes nothing, so callers emit
 // unconditionally. It is safe for concurrent use.
 type events struct {
-	mu  sync.Mutex
-	w   io.Writer
-	err error // the first write error; later events are dropped
+	mu      sync.Mutex
+	w       io.Writer
+	err     error // the first write error; later events are dropped
+	stopped bool  // stopped was sent; later events are dropped
 }
 
 func newEvents(w io.Writer) *events { return &events{w: w} }
 
 // emit writes one event. A write error (the reader went away) drops this
 // and every later event, once logged: the host itself keeps running.
-func (e *events) emit(ev any) {
+//
+// The write happens under a lock, on whichever goroutine reports the
+// change, so a reader that stops reading without closing stdout stalls the
+// host, as an unread stderr would.
+func (e *events) emit(ev any) { e.write(ev, false) }
+
+// stop sends the stopped event for err, which ends the stream: goroutines
+// still finishing (a friend's handshake, a console command) can't add to
+// it afterwards.
+func (e *events) stop(err error) { e.write(newStopped(err), true) }
+
+func (e *events) write(ev any, last bool) {
 	if e == nil {
 		return
 	}
@@ -60,9 +74,10 @@ func (e *events) emit(ev any) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.err != nil {
+	if e.err != nil || e.stopped {
 		return
 	}
+	e.stopped = last
 	if _, e.err = e.w.Write(append(b, '\n')); e.err != nil {
 		log.Printf("event stream stopped: %v", e.err)
 	}
@@ -81,19 +96,16 @@ func newHello() helloEvent {
 	return helloEvent{Type: "hello", Schema: eventSchema, Build: buildVersion(), Catalog: apps.Revision()}
 }
 
-// hostingEvent says the share is up, with what friends need.
+// hostingEvent says the share is up, with what friends need. Its app,
+// target, ports and primary have the shape `potato shares -json` and an
+// audience-change refusal's details use.
 type hostingEvent struct {
 	Type string `json:"type"` // "hosting"
 	// Share is the saved share's name; "" for the default identity or a
 	// scripted -key-file.
 	Share string `json:"share"`
-	// App is the app ID the invite carries ("" for an untagged invite).
-	App     string   `json:"app"`
-	Target  string   `json:"target"`
-	TCP     []uint16 `json:"tcp"`
-	UDP     []uint16 `json:"udp"`
-	Backend uint16   `json:"backend"`
-	HostID  string   `json:"hostId"`
+	shareRecordInfo
+	HostID string `json:"hostId"`
 	// Invite is the private invite. Keep it out of logs.
 	Invite string `json:"invite"`
 	// Open is -open: anyone holding the invite gets in.
@@ -105,9 +117,10 @@ type hostingEvent struct {
 	Resend bool `json:"resend"`
 }
 
-// guestsEvent is the whole guest list, sent at the start and after each
-// change: a reader never has to apply differences. Pending friends whose
-// announcement the rate limit held back are in it too, within 30 seconds.
+// guestsEvent is the whole guest list, sent after hosting and after each
+// change: a reader never has to apply differences. A friend whose request
+// the rate limit kept from being announced appears in the next snapshot,
+// at the latest within 30 seconds.
 type guestsEvent struct {
 	Type   string      `json:"type"` // "guests"
 	Open   bool        `json:"open"`
@@ -137,6 +150,8 @@ func newGuests(store *access.Store) guestsEvent {
 
 // portEvent reports a shared TCP port's check (see ready.go): whether
 // something accepts connections there, which isn't proof the app is ready.
+// Each port is reported once at the start and again when a failing one
+// starts accepting; a port that later stops isn't noticed.
 type portEvent struct {
 	Type      string `json:"type"` // "port"
 	Proto     string `json:"proto"`
@@ -153,7 +168,9 @@ func newPort(target netip.Addr, port uint16, problem string) portEvent {
 }
 
 // stoppedEvent ends the stream. Error is null when the host was stopped,
-// and otherwise why it ended. A refusal before hosting has the same shape.
+// and otherwise why it ended, refusals before hosting included. Invalid
+// flags are reported before hello: the stream is empty and the exit code
+// nonzero.
 type stoppedEvent struct {
 	Type  string      `json:"type"` // "stopped"
 	Error *eventError `json:"error"`
@@ -176,18 +193,10 @@ func newStopped(err error) stoppedEvent {
 	ev.Error = &eventError{Message: err.Error()}
 	var ce *codedError
 	if errors.As(err, &ce) {
+		// The code has its own field: drop the copy Error() appends,
+		// wherever the error was wrapped.
 		ev.Error.Code, ev.Error.Details = ce.Code, ce.Details
-		if err == error(ce) {
-			ev.Error.Message = ce.Msg // without the code Error() appends
-		}
+		ev.Error.Message = strings.Replace(err.Error(), ce.Error(), ce.Msg, 1)
 	}
 	return ev
-}
-
-// orEmpty makes a nil list encode as [], not null.
-func orEmpty(p []uint16) []uint16 {
-	if p == nil {
-		return []uint16{}
-	}
-	return p
 }
