@@ -54,9 +54,15 @@ func TestCheckReadyNamesTargetAndError(t *testing.T) {
 	up, down := uint16(ln.Addr().(*net.TCPAddr).Port), freePort(t)
 
 	var r logRecorder
-	got := checkReady(context.Background(), r.logf, loopback, []uint16{up, down}, "Jellyfin")
+	reported := map[uint16]string{}
+	report := func(p uint16, problem string) { reported[p] = problem }
+	got := checkReady(context.Background(), r.logf, report, loopback, []uint16{up, down}, "Jellyfin")
 	if len(got) != 1 || got[0] != down {
 		t.Fatalf("watching %v, want [%d]", got, down)
+	}
+	// The event stream hears about every port, the open one included.
+	if p, ok := reported[up]; !ok || p != "" || !strings.Contains(reported[down], "connection refused") {
+		t.Errorf("reported %v", reported)
 	}
 	log := r.all()
 	for _, want := range []string{
@@ -82,7 +88,7 @@ func TestWatchReadyReportsWhenAPortComesUp(t *testing.T) {
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
-		watchReady(ctx, r.logf, loopback, []uint16{p}, 20*time.Millisecond)
+		watchReady(ctx, r.logf, nil, loopback, []uint16{p}, 20*time.Millisecond)
 		close(done)
 	}()
 
@@ -111,7 +117,7 @@ func TestWatchReadyStopsWithContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		watchReady(ctx, t.Logf, loopback, []uint16{p}, 10*time.Millisecond)
+		watchReady(ctx, t.Logf, nil, loopback, []uint16{p}, 10*time.Millisecond)
 		close(done)
 	}()
 	time.Sleep(30 * time.Millisecond)
@@ -127,7 +133,7 @@ func TestCheckReadyQuietAfterExit(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var r logRecorder
-	if got := checkReady(ctx, r.logf, loopback, []uint16{freePort(t)}, "your server"); got != nil {
+	if got := checkReady(ctx, r.logf, nil, loopback, []uint16{freePort(t)}, "your server"); got != nil {
 		t.Errorf("watching %v after the host exited", got)
 	}
 	if log := r.all(); log != "" {

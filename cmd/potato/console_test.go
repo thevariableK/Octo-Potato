@@ -106,7 +106,7 @@ func TestKickWhenFriendsFileUnwritable(t *testing.T) {
 func TestConsoleEOF(t *testing.T) {
 	store, _ := access.Load("", false, nil)
 	var out strings.Builder
-	runConsole(strings.NewReader("list\n"), &out, store, &fakeServer{}, false)
+	runConsole(strings.NewReader("list\n"), &out, store, &fakeServer{}, false, nil)
 	if !strings.Contains(out.String(), "new friends can't be approved") {
 		t.Fatalf("no warning when the console closed: %q", out.String())
 	}

@@ -77,14 +77,27 @@ func dialProblem(err error, timeout time.Duration) string {
 	return err.Error()
 }
 
+// portReport receives each port's check: problem is "" when the port
+// accepts connections, and otherwise says why not.
+type portReport func(port uint16, problem string)
+
 // checkReady tries each shared TCP port once and logs the ones that failed,
 // naming the target and the error. what names the server to start ("your
-// server" when no app is known). It returns the ports to keep watching, or
-// none once ctx has ended.
-func checkReady(ctx context.Context, logf func(string, ...any), target netip.Addr, ports []uint16, what string) []uint16 {
+// server" when no app is known). report, if set, gets every port's result.
+// It returns the ports to keep watching, or none once ctx has ended.
+func checkReady(ctx context.Context, logf func(string, ...any), report portReport, target netip.Addr, ports []uint16, what string) []uint16 {
 	failed, errs := probeTCP(ctx, target, ports, readyTimeout)
 	if ctx.Err() != nil {
 		return nil
+	}
+	if report != nil {
+		for _, p := range ports {
+			problem := ""
+			if i := slices.Index(failed, p); i >= 0 {
+				problem = dialProblem(errs[i], readyTimeout)
+			}
+			report(p, problem)
+		}
 	}
 	for i, p := range failed {
 		logf("tcp %d: can't connect to %v (%s). Friends can't use this port until %s accepts connections there; potato keeps checking.",
@@ -94,9 +107,9 @@ func checkReady(ctx context.Context, logf func(string, ...any), target netip.Add
 }
 
 // watchReady tries the failed ports again every interval until each accepts
-// a connection, and logs when one does. It returns when all have, or when
-// ctx ends.
-func watchReady(ctx context.Context, logf func(string, ...any), target netip.Addr, ports []uint16, every time.Duration) {
+// a connection, and logs (and reports, if report is set) when one does. It
+// returns when all have, or when ctx ends.
+func watchReady(ctx context.Context, logf func(string, ...any), report portReport, target netip.Addr, ports []uint16, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for len(ports) > 0 {
@@ -112,6 +125,9 @@ func watchReady(ctx context.Context, logf func(string, ...any), target netip.Add
 		for _, p := range ports {
 			if !slices.Contains(failed, p) {
 				logf("tcp %d: %v now accepts connections.", p, netip.AddrPortFrom(target, p))
+				if report != nil {
+					report(p, "")
+				}
 			}
 		}
 		ports = failed

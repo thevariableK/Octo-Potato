@@ -1,0 +1,339 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tailscale/tailcat"
+	"tailscale.com/tstest/integration"
+	"tailscale.com/types/key"
+
+	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/apps"
+	"github.com/thevariableK/Octo-Potato/internal/invite"
+)
+
+func TestEventsMode(t *testing.T) {
+	if on, err := eventsMode(""); on || err != nil {
+		t.Errorf(`"": %v, %v`, on, err)
+	}
+	if on, err := eventsMode("json"); !on || err != nil {
+		t.Errorf("json: %v, %v", on, err)
+	}
+	if _, err := eventsMode("text"); err == nil {
+		t.Error("text accepted")
+	}
+}
+
+func TestEventsEmit(t *testing.T) {
+	var nilEvents *events
+	nilEvents.emit(newHello()) // no -events: nothing to write, no panic
+
+	var b bytes.Buffer
+	e := newEvents(&b)
+	e.emit(newHello())
+	e.emit(newStopped(nil))
+	lines := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("%q", b.String())
+	}
+	var hello map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &hello); err != nil {
+		t.Fatal(err)
+	}
+	if hello["type"] != "hello" || hello["schema"] != float64(eventSchema) || hello["catalog"] != apps.Revision() || hello["build"] != buildVersion() {
+		t.Errorf("hello: %v", hello)
+	}
+	if lines[1] != `{"type":"stopped","error":null}` {
+		t.Errorf("stopped: %s", lines[1])
+	}
+
+	// A reader that went away stops the stream, not the host.
+	w := &failingWriter{}
+	e = newEvents(w)
+	e.emit(newHello())
+	e.emit(newHello())
+	if w.calls != 1 {
+		t.Errorf("wrote %d times after a failure", w.calls)
+	}
+}
+
+type failingWriter struct{ calls int }
+
+func (w *failingWriter) Write([]byte) (int, error) {
+	w.calls++
+	return 0, errors.New("pipe closed")
+}
+
+func TestStoppedEvent(t *testing.T) {
+	d := &audienceDetails{Share: "s", Approved: []string{}, Blocked: []string{}}
+	coded := &codedError{Code: "audience-change", Msg: "asks first", Details: d}
+	for _, c := range []struct {
+		name string
+		err  error
+		want eventError
+	}{
+		{"coded", coded, eventError{Code: "audience-change", Message: "asks first", Details: d}},
+		{"wrapped", fmt.Errorf("starting: %w", coded), eventError{Code: "audience-change", Message: "starting: asks first [audience-change]", Details: d}},
+		{"plain", errors.New("no relay"), eventError{Message: "no relay"}},
+	} {
+		got := newStopped(c.err)
+		if got.Error == nil || *got.Error != c.want {
+			t.Errorf("%s: %+v", c.name, got.Error)
+		}
+	}
+}
+
+func TestGuestsEvent(t *testing.T) {
+	st, err := access.Load("", true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, blocked := key.NewNode().Public(), key.NewNode().Public()
+	st.Allow(open)
+	st.Allow(blocked)
+	if _, err := st.Block(access.ID(blocked)); err != nil {
+		t.Fatal(err)
+	}
+	ev := newGuests(st)
+	if !ev.Open || len(ev.Guests) != 2 {
+		t.Fatalf("%+v", ev)
+	}
+	got := map[string]string{}
+	for _, g := range ev.Guests {
+		got[g.ID] = g.Status
+	}
+	if got[access.ID(open)] != "open" || got[access.ID(blocked)] != "blocked" {
+		t.Errorf("%v", got)
+	}
+	empty, _ := access.Load("", false, nil)
+	if b, _ := json.Marshal(newGuests(empty)); !strings.Contains(string(b), `"guests":[]`) {
+		t.Errorf("an empty list isn't []: %s", b)
+	}
+}
+
+// syncBuffer is a bytes.Buffer for concurrent writers.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// hostRun is `potato host -events json` running in the background.
+type hostRun struct {
+	events chan map[string]any
+	stdin  *io.PipeWriter
+	stderr *syncBuffer
+	done   chan error
+	cancel context.CancelFunc
+}
+
+func startHost(t *testing.T, args ...string) *hostRun {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	r := &hostRun{events: make(chan map[string]any, 100), stdin: inW, stderr: &syncBuffer{}, done: make(chan error, 1), cancel: cancel}
+	go func() {
+		err := runHost(ctx, append([]string{"-events", "json", "-copy=false"}, args...), inR, outW, r.stderr)
+		outW.Close()
+		r.done <- err
+	}()
+	go func() {
+		defer close(r.events)
+		sc := bufio.NewScanner(outR)
+		for sc.Scan() {
+			var m map[string]any
+			if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+				m = map[string]any{"type": "not JSON", "line": sc.Text()}
+			}
+			r.events <- m
+		}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		inR.Close()
+		outR.Close()
+	})
+	return r
+}
+
+// next returns the next event of type typ for which ok is true, failing on
+// any line that isn't JSON.
+func (r *hostRun) next(t *testing.T, typ string, ok func(map[string]any) bool) map[string]any {
+	t.Helper()
+	deadline := time.After(30 * time.Second)
+	for {
+		select {
+		case m, open := <-r.events:
+			if !open {
+				t.Fatalf("the stream ended waiting for %s", typ)
+			}
+			if m["type"] == "not JSON" {
+				t.Fatalf("stdout carried a line that isn't an event: %q", m["line"])
+			}
+			if m["type"] == typ && (ok == nil || ok(m)) {
+				return m
+			}
+		case <-deadline:
+			t.Fatalf("no %s event", typ)
+		}
+	}
+}
+
+// rest drains the stream after the host returned.
+func (r *hostRun) rest(t *testing.T) []map[string]any {
+	t.Helper()
+	var all []map[string]any
+	for m := range r.events {
+		if m["type"] == "not JSON" {
+			t.Fatalf("stdout carried a line that isn't an event: %q", m["line"])
+		}
+		all = append(all, m)
+	}
+	return all
+}
+
+func guestStatus(m map[string]any, id string) string {
+	for _, g := range m["guests"].([]any) {
+		if g := g.(map[string]any); g["id"] == id {
+			return g["status"].(string)
+		}
+	}
+	return ""
+}
+
+// TestHostEvents runs `potato host -share ev -events json` against a local
+// relay: the stream says hello, the share and its invite, the guest list
+// and the port check; a friend asking to join and the host's `allow` each
+// bring a fresh guest list; stopping ends the stream. The invite never
+// reaches stderr. A restart that widens what approved friends reach is
+// refused with the refusal's code and details.
+func TestHostEvents(t *testing.T) {
+	useConfigDir(t)
+	dm := integration.RunDERPAndSTUN(t, t.Logf, "127.0.0.1")
+	var logs syncBuffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+
+	// Create the share pinned to the local relay.
+	hs := start(t, shareOpts("ev", map[string]string{"tcp": port, "udp": ""}))
+	hs.keys.Region = dm.Regions[1]
+	if err := saveKeys(hs.keyFile, hs.keys); err != nil {
+		t.Fatal(err)
+	}
+	hs.Release()
+
+	r := startHost(t, "-share", "ev")
+	hello := r.next(t, "hello", nil)
+	if hello["schema"] != float64(eventSchema) {
+		t.Errorf("hello: %v", hello)
+	}
+	hosting := r.next(t, "hosting", nil)
+	link, _ := hosting["invite"].(string)
+	if !strings.HasPrefix(link, "potato://") || hosting["share"] != "ev" || hosting["app"] != "custom" ||
+		hosting["lasting"] != true || hosting["open"] != false || fmt.Sprint(hosting["tcp"]) != "["+port+"]" {
+		t.Errorf("hosting: %v", hosting)
+	}
+	if g := r.next(t, "guests", nil); len(g["guests"].([]any)) != 0 {
+		t.Errorf("guests at start: %v", g)
+	}
+	if p := r.next(t, "port", nil); p["accepting"] != true || p["port"] != float64(ln.Addr().(*net.TCPAddr).Port) {
+		t.Errorf("port: %v", p)
+	}
+
+	// A friend asks to join.
+	inv, err := invite.Parse(link)
+	if err != nil {
+		t.Fatalf("invite %q: %v", link, err)
+	}
+	srv := inv.Addr
+	friend := key.NewNode()
+	id := access.ID(friend.Public())
+	go func() {
+		c := &tailcat.Client{Server: srv, Key: friend, Logf: func(string, ...any) {}}
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		c.Ping(ctx)
+	}()
+	r.next(t, "guests", func(m map[string]any) bool { return guestStatus(m, id) == "pending" })
+
+	// The host lets them in from the console.
+	if _, err := io.WriteString(r.stdin, "allow "+id+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	r.next(t, "guests", func(m map[string]any) bool { return guestStatus(m, id) == "allowed" })
+
+	r.cancel()
+	if err := <-r.done; err != nil {
+		t.Fatalf("host: %v", err)
+	}
+	rest := r.rest(t)
+	if len(rest) == 0 || rest[len(rest)-1]["type"] != "stopped" || rest[len(rest)-1]["error"] != nil {
+		t.Errorf("the stream didn't end with a clean stop: %v", rest)
+	}
+	for _, out := range []string{r.stderr.String(), logs.String()} {
+		// The address is the secret part; the whole link contains it.
+		if strings.Contains(out, string(inv.Addr)) {
+			t.Errorf("the invite reached stderr:\n%s", out)
+		}
+	}
+	if !strings.Contains(r.stderr.String(), "ready to copy") || !strings.Contains(r.stderr.String(), "allowed ") {
+		t.Errorf("stderr lacks the banner or the console's answer:\n%s", r.stderr.String())
+	}
+
+	// Sharing another port would reach the approved friend with more.
+	other, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	r = startHost(t, "-share", "ev", "-tcp", port+","+strconv.Itoa(other.Addr().(*net.TCPAddr).Port))
+	err = <-r.done
+	if errorCode(err) != "audience-change" {
+		t.Fatalf("restart: %v", err)
+	}
+	rest = r.rest(t)
+	if len(rest) != 2 || rest[0]["type"] != "hello" || rest[1]["type"] != "stopped" {
+		t.Fatalf("refusal stream: %v", rest)
+	}
+	e := rest[1]["error"].(map[string]any)
+	d, _ := e["details"].(map[string]any)
+	msg, _ := e["message"].(string)
+	if e["code"] != "audience-change" || strings.Contains(msg, "[audience-change]") || !strings.Contains(msg, "-keep-guests=") ||
+		d["share"] != "ev" || fmt.Sprint(d["approved"]) != "["+id+"]" {
+		t.Errorf("refusal: %v", e)
+	}
+}

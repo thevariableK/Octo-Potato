@@ -26,12 +26,18 @@ type disconnecter interface {
 }
 
 // runConsole reads host commands from r until EOF, then says so: without a
-// console nobody can approve new friends.
-func runConsole(r io.Reader, w io.Writer, store *access.Store, srv disconnecter, open bool) {
+// console nobody can approve new friends. after, if set, runs after each
+// command.
+func runConsole(r io.Reader, w io.Writer, store *access.Store, srv disconnecter, open bool, after func()) {
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
-		if out := handleCommand(sc.Text(), store, srv); out != "" {
-			fmt.Fprintln(w, out)
+		out := handleCommand(sc.Text(), store, srv)
+		if out == "" {
+			continue // a blank line
+		}
+		fmt.Fprintln(w, out)
+		if after != nil {
+			after()
 		}
 	}
 	why := "input closed"

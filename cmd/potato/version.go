@@ -17,9 +17,9 @@ var version string
 // builds "dev" plus the commit Go recorded, if any.
 func buildVersion() string { return compat.BuildVersion(version) }
 
-// eventSchema is the host and join event stream's schema; 0 until there is
-// one (programs read the log lines).
-const eventSchema = 0
+// eventSchema is the schema of the event stream (-events json, see
+// events.go). potato host emits it; potato join doesn't yet.
+const eventSchema = 1
 
 // runVersion is `potato version`. With -json it is the capabilities query
 // the companion runs before starting anything: it has no side effects.
