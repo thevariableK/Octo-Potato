@@ -135,7 +135,10 @@ the default identity) at a time.
 `potato shares -json` and `potato apps -json` print the same lists as JSON
 for programs such as the companion. Each starts with a `schema` number, which
 changes only if a field is removed or redefined; `apps -json` also carries a
-`catalog` revision that changes whenever the app catalog does.
+`catalog` revision that changes whenever the app catalog does. Errors are
+plain text on stderr with a nonzero exit code, so check the exit code before
+reading the output. The share list includes the paths of each share's files,
+so keep it out of logs people might share.
 
 **Upgrading from an earlier potato.** Plain `potato host` keeps using
 `host-key.json` and `friends.json` as before, so your invite and approvals

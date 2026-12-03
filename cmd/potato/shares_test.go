@@ -357,6 +357,7 @@ func TestSharesListIsReadOnly(t *testing.T) {
 	defer running.Release()
 	addGuest(t, running)
 	os.MkdirAll(shareDir("fresh"), 0o700) // created, never recorded
+	os.WriteFile(filepath.Join(shareDir("fresh"), "friends.json"), []byte("{"), 0o600)
 
 	// A rotation in progress on "idle" must be left exactly as it is.
 	staging := stagingPath(filepath.Join(shareDir("idle"), "host-key.json"))
@@ -397,7 +398,8 @@ func TestSharesListIsReadOnly(t *testing.T) {
 	for _, s := range list.Shares {
 		byName[s.Name] = s
 	}
-	if d := byName[""]; !d.Default || d.Status != "stopped" || d.Record == nil || d.Record.App != appCustom || d.Dir != configDir() {
+	if d := byName[""]; !d.Default || d.Status != "stopped" || d.Record == nil || d.Record.App != appCustom ||
+		d.KeyFile != defaultKeyFile() || d.RecordFile != filepath.Join(configDir(), "share.json") {
 		t.Errorf("default share: %+v", d)
 	}
 	if b := byName["busy"]; b.Status != "running" || b.Friends == nil || *b.Friends != 1 || b.Record == nil ||
@@ -407,8 +409,32 @@ func TestSharesListIsReadOnly(t *testing.T) {
 	if i := byName["idle"]; i.Record != nil || i.RecordError != "record-invalid" || i.Default {
 		t.Errorf("idle share: %+v", i)
 	}
-	if f := byName["fresh"]; f.Record != nil || f.RecordError != "" || f.Status != "stopped" {
+	if f := byName["fresh"]; f.Record != nil || f.RecordError != "" || f.Status != "stopped" || f.Friends != nil {
 		t.Errorf("fresh share: %+v", f)
+	}
+
+	// The field names are a published contract (schema 1): pin them.
+	var raw struct {
+		Schema int              `json:"schema"`
+		Shares []map[string]any `json:"shares"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range raw.Shares {
+		if got := keysOf(s); got != "default,friends,friendsFile,keyFile,name,record,recordError,recordFile,status" {
+			t.Errorf("share keys: %s", got)
+		}
+		if rec, ok := s["record"].(map[string]any); ok {
+			if got := keysOf(rec); got != "app,ports,primary,target" {
+				t.Errorf("record keys: %s", got)
+			}
+			for _, p := range rec["ports"].([]any) {
+				if got := keysOf(p.(map[string]any)); got != "port,proto" {
+					t.Errorf("port keys: %s", got)
+				}
+			}
+		}
 	}
 
 	if b, _ := os.ReadFile(staging); string(b) != "staged" {

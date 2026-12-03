@@ -78,7 +78,9 @@ type Action struct {
 	Path string `json:"path,omitempty"`
 }
 
-// Profile describes one application.
+// Profile describes one application. Its JSON tags are the catalog file
+// format and also what `potato apps -json` prints (schema 1), which the
+// companion reads: renaming or removing one is a breaking change.
 type Profile struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
@@ -204,10 +206,12 @@ func init() {
 	}
 }
 
-// Revision identifies the catalog's contents, so a program using the CLI
-// can tell whether both use the same catalog. It is a hash of the parsed
-// profiles, not the files, so line endings and formatting don't change it.
-// It is "" when the catalog failed validation.
+// Revision identifies the catalog, so a program using the CLI can tell
+// whether both use the same one. It is a hash of the parsed profiles as
+// JSON, not of the files, so line endings and formatting don't change it;
+// a change to Profile's fields does, which also changes what -json prints.
+// It is "" when the catalog failed validation, and "" never counts as a
+// match.
 func Revision() string { return revision }
 
 func revisionOf(ps []Profile) string {

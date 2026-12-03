@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -276,6 +278,41 @@ func TestAppsJSON(t *testing.T) {
 		got := list.Apps[i]
 		if got.ID != p.ID || got.Name != p.Name || got.Action.Kind != p.Action.Kind || len(got.Endpoints) != len(p.Endpoints) || got.Status != p.Status {
 			t.Errorf("app %d: %+v, want %+v", i, got, p)
+		}
+	}
+}
+
+// keysOf lists a JSON object's keys, sorted and comma-separated.
+func keysOf(m map[string]any) string {
+	return strings.Join(slices.Sorted(maps.Keys(m)), ",")
+}
+
+// The field names of `potato apps -json` are a published contract
+// (schema 1), and so are the catalog's own tags: pin them.
+func TestAppsJSONKeys(t *testing.T) {
+	var out strings.Builder
+	if err := runAppsCmd([]string{"-json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(out.String()), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if got := keysOf(raw); got != "apps,catalog,schema" {
+		t.Errorf("top-level keys: %s", got)
+	}
+	for _, a := range raw["apps"].([]any) {
+		app := a.(map[string]any)
+		if got := keysOf(app); got != "action,edition,endpoints,friend,host,id,name,primary,reference,status" {
+			t.Errorf("app keys: %s", got)
+		}
+		if got := keysOf(app["action"].(map[string]any)); got != "kind" && got != "kind,path" {
+			t.Errorf("action keys: %s", got)
+		}
+		for _, e := range app["endpoints"].([]any) {
+			if got := keysOf(e.(map[string]any)); got != "name,port,proto" {
+				t.Errorf("endpoint keys: %s", got)
+			}
 		}
 	}
 }

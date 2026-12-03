@@ -541,23 +541,29 @@ func checkAudience(prev serviceRecord, havePrev bool, next serviceRecord, a audi
 
 // shareInfo is one row of `potato shares`, and of its JSON form.
 type shareInfo struct {
-	// Name is the share's name; "" with Default for the default identity
-	// that plain `potato host` uses.
+	// Name is the share's name, started with `potato host -share <name>`.
+	// The default identity has Default set and Name "": plain `potato
+	// host`, with no -share, starts it.
 	Name    string `json:"name"`
 	Default bool   `json:"default"`
-	// Dir is the folder holding the share's identity, guest list and
-	// record.
-	Dir string `json:"dir"`
+	// KeyFile, FriendsFile and RecordFile are the share's identity, guest
+	// list and service record, for showing to the user. The default
+	// identity's files sit in the config folder beside every other
+	// share's, so there is deliberately no folder to act on.
+	KeyFile     string `json:"keyFile"`
+	FriendsFile string `json:"friendsFile"`
+	RecordFile  string `json:"recordFile"`
 	// Status is "running", "stopped" or "unknown".
 	Status string `json:"status"`
-	// Record is what the share last shared; nil when nothing is recorded
+	// Record is what the share last shared; null when nothing is recorded
 	// yet or the record can't be read (see RecordError).
 	Record *shareRecordInfo `json:"record"`
 	// RecordError is a stable code for an unreadable record:
-	// record-invalid, record-too-new, or error for anything else.
-	RecordError string `json:"recordError,omitempty"`
-	// Friends counts approved friends; nil when the guest list can't be
-	// read.
+	// record-invalid, record-too-new, or error for anything else; "" when
+	// the record was read or doesn't exist yet.
+	RecordError string `json:"recordError"`
+	// Friends counts approved friends: 0 when there is no guest list yet,
+	// null when it exists but can't be read.
 	Friends *int `json:"friends"`
 }
 
@@ -599,19 +605,23 @@ func listShares() ([]shareInfo, error) {
 	}
 	infos := []shareInfo{}
 	for _, r := range rows {
-		info := shareInfo{Name: r.name, Default: r.def, Dir: r.dir, Status: "stopped"}
+		info := shareInfo{
+			Name: r.name, Default: r.def, Status: "stopped",
+			KeyFile:     filepath.Join(r.dir, "host-key.json"),
+			FriendsFile: filepath.Join(r.dir, "friends.json"),
+			RecordFile:  filepath.Join(r.dir, "share.json"),
+		}
 		if busy, err := isLocked(r.lock); err != nil {
 			info.Status = "unknown"
 		} else if busy {
 			info.Status = "running"
 		}
-		if rec, err := readRecord(filepath.Join(r.dir, "share.json")); err == nil {
+		if rec, err := readRecord(info.RecordFile); err == nil {
 			info.Record = &shareRecordInfo{App: rec.App, Target: rec.Target.String(), Ports: rec.Ports, Primary: rec.Primary}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			info.RecordError = cmp.Or(errorCode(err), "error")
 		}
-		fp := filepath.Join(r.dir, "friends.json")
-		if st, err := access.Load(fp, false, func(string, []byte) error { return errors.New("read only") }); err == nil {
+		if st, err := access.Load(info.FriendsFile, false, func(string, []byte) error { return errors.New("read only") }); err == nil {
 			n := approvedCount(st)
 			info.Friends = &n
 		}
