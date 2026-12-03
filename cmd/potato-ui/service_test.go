@@ -121,7 +121,7 @@ func testInvite(t *testing.T) string {
 		RegionID:     tailcfg.DERPRegionID(1),
 		PresharedKey: tailcat.NewPresharedKey(),
 	}
-	return invite.Format(ci.Addr(), []uint16{6969}, []uint16{25565}, 6969)
+	return invite.Format(ci.Addr(), "", []uint16{6969}, []uint16{25565}, 6969)
 }
 
 func TestHostLifecycleParsesInviteAndApprovals(t *testing.T) {
@@ -373,7 +373,7 @@ func TestInvitePortsShown(t *testing.T) {
 		RegionID:     tailcfg.DERPRegionID(1),
 		PresharedKey: tailcat.NewPresharedKey(),
 	}
-	s.PresentInvite(invite.Format(ci.Addr(), []uint16{7777, 8080}, nil, 7777))
+	s.PresentInvite(invite.Format(ci.Addr(), "", []uint16{7777, 8080}, nil, 7777))
 	got := s.State()
 	if got.InviteTCP != "7777, 8080" || got.InviteUDP != "none" {
 		t.Fatalf("ports = %q / %q", got.InviteTCP, got.InviteUDP)

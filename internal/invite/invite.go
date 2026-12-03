@@ -5,7 +5,12 @@
 // version and the ports the host shares, so friends never have to match
 // custom ports by hand:
 //
-//	potato://join/tcAAEC...?v=1&tcp=6969&udp=25565
+//	potato://join/tcAAEC...?v=1&app=jellyfin&tcp=8096&udp=
+//
+// The optional app tag names an application profile (see package apps).
+// It only says how to present the ports; the friend's own potato decides
+// what the ID means, and an unknown ID falls back to plain addresses.
+// Invites without a tag come from older hosts and keep their old meaning.
 //
 // Parse is deliberately forgiving: people paste invites out of chat messages,
 // so it accepts the URI, the bare tailcat address, or either one buried in
@@ -47,9 +52,18 @@ type Invite struct {
 	// connects to), when the host shares more than one TCP port; 0 means
 	// the first TCP port. It is always one of TCP.
 	Backend uint16
+	// App is the application the host shares, when the invite names a
+	// well-formed one. Tagged reports whether the invite carried an app tag
+	// at all, even a damaged one: a tagged invite whose ports were lost
+	// must not be taken for an old untagged one.
+	App    string
+	Tagged bool
 	// Warning, if set, describes parts of the invite that were ignored.
 	Warning string
 }
+
+// appRE is a well-formed application ID (the same rule as package apps).
+var appRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 // BackendPort returns the TCP port the launcher should use among tcp:
 // the invite's Backend if it is in tcp, else tcp's first port (0 if none).
@@ -72,11 +86,18 @@ var (
 )
 
 // Format returns the invite link for a tailcat address and its shared
-// ports. backend names the game backend's TCP port; it is written only
-// when it isn't simply the first TCP port (older potatos ignore it and use
-// the first port).
-func Format(addr tailcat.Addr, tcp, udp []uint16, backend uint16) string {
+// ports. app, if not empty, tags the invite with an application ID; it
+// must be well formed. backend names the game backend's TCP port; it is
+// written only when it isn't simply the first TCP port (older potatos
+// ignore it and use the first port).
+func Format(addr tailcat.Addr, app string, tcp, udp []uint16, backend uint16) string {
 	q := "v=" + strconv.Itoa(Version)
+	if app != "" {
+		if !appRE.MatchString(app) {
+			panic(fmt.Sprintf("invite.Format: invalid app ID %q", app))
+		}
+		q += "&app=" + app
+	}
 	q += "&tcp=" + joinPorts(tcp)
 	q += "&udp=" + joinPorts(udp)
 	if backend != 0 && len(tcp) > 0 && backend != tcp[0] {
@@ -145,7 +166,30 @@ func Parse(s string) (Invite, error) {
 	if err != nil {
 		return Invite{}, err
 	}
+	// A link that lost or changed its potato://join/ prefix (copied from
+	// "tc" onward, say) still carries its options; read them, so an app
+	// tag isn't lost along with the prefix.
+	if q := queryAfter(s, addr); q != "" {
+		return parseLink(prefix + string(addr) + q)
+	}
 	return Invite{Addr: addr}, nil
+}
+
+// queryAfter returns the "?..." options that directly follow addr in s,
+// up to whitespace or closing punctuation, or "".
+func queryAfter(s string, addr tailcat.Addr) string {
+	i := strings.Index(s, string(addr))
+	if i < 0 {
+		return ""
+	}
+	rest := s[i+len(addr):]
+	if !strings.HasPrefix(rest, "?") {
+		return ""
+	}
+	if j := strings.IndexAny(rest, " \t\r\n<>\"'`"); j >= 0 {
+		rest = rest[:j]
+	}
+	return rest
 }
 
 // trimJunk drops trailing characters that can't be part of a port list or
@@ -169,10 +213,21 @@ func parseLink(link string) (Invite, error) {
 	}
 	// HTML and some mail clients escape "&" in links.
 	query = strings.ReplaceAll(query, "&amp;", "&")
+	// Note an app tag before anything else can fail, so a damaged tagged
+	// invite is never mistaken for an untagged one.
+	inv.Tagged = strings.HasPrefix(query, "app=") || strings.Contains(query, "&app=")
 	q, err := url.ParseQuery(query)
 	if err != nil {
 		inv.Warning = fmt.Sprintf("ignored unreadable invite options (%v)", err)
 		return inv, nil
+	}
+	if inv.Tagged {
+		raw := strings.TrimRight(q.Get("app"), ".,;:!?)]}")
+		if appRE.MatchString(raw) {
+			inv.App = raw
+		} else {
+			inv.Warning = "ignored an invalid app name"
+		}
 	}
 	if raw := q.Get("v"); raw != "" {
 		n, err := strconv.Atoi(trimJunk(raw))
@@ -185,11 +240,15 @@ func parseLink(link string) (Invite, error) {
 		}
 		inv.Version = n
 	}
+	if inv.Version >= 1 && !q.Has("tcp") && !q.Has("udp") {
+		// Every v1 invite names both lists; this one was cut short.
+		inv.Warning = joinWarnings(inv.Warning, "the invite's port list is missing (it may have been cut short)")
+	}
 	if q.Has("tcp") || q.Has("udp") {
 		tcp, terr := ParsePorts(trimJunk(q.Get("tcp")))
 		udp, uerr := ParsePorts(trimJunk(q.Get("udp")))
 		if err := cmp.Or(terr, uerr); err != nil {
-			inv.Warning = fmt.Sprintf("ignored the invite's ports (%v)", err)
+			inv.Warning = joinWarnings(inv.Warning, fmt.Sprintf("ignored the invite's ports (%v)", err))
 			return inv, nil
 		}
 		inv.TCP, inv.UDP, inv.HasPorts = tcp, udp, true
@@ -197,13 +256,20 @@ func parseLink(link string) (Invite, error) {
 			n, err := strconv.ParseUint(trimJunk(raw), 10, 16)
 			if err != nil || !slices.Contains(tcp, uint16(n)) {
 				// Not fatal: the first TCP port is the fallback.
-				inv.Warning = fmt.Sprintf("ignored backend port %q: not one of the shared TCP ports", raw)
+				inv.Warning = joinWarnings(inv.Warning, fmt.Sprintf("ignored backend port %q: not one of the shared TCP ports", raw))
 			} else {
 				inv.Backend = uint16(n)
 			}
 		}
 	}
 	return inv, nil
+}
+
+func joinWarnings(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + "; " + b
 }
 
 func findAddr(s string) (tailcat.Addr, error) {

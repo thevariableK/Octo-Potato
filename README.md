@@ -55,12 +55,22 @@ with its checksum.
 
 ## Hosting
 
-Run potato on the machine with the game server, naming the ports the server
-listens on:
+Run potato on the machine with the game server. Either name an app potato
+knows, or the ports the server listens on:
 
 ```sh
-potato host -tcp 7777 -udp 7777    # e.g. a server on TCP and UDP 7777
+potato host -app jellyfin          # an app from `potato apps`
+potato host -tcp 7777 -udp 7777    # any server, e.g. on TCP and UDP 7777
 ```
+
+`potato apps` lists the apps `-app` knows, with their ports and what friends
+get once connected: Jellyfin gives a browser address, Factorio an address to
+enter, Fika an entry in the SPT launcher. Each app is its own saved share
+(see below), with its own invite and guest list. If the server uses other
+ports, give them in the app's order (`-app jellyfin -tcp 8097`); for a
+different set of ports, use `-app custom` or plain `-tcp`/`-udp`. A friend's
+potato that doesn't know the app, or sees ports that don't fit it, shows the
+plain addresses instead.
 
 It prints an invite link (`potato://join/tc...`) to send your friends. On
 Windows it's also copied to your clipboard (`-copy=false` turns that off).
@@ -68,8 +78,9 @@ Treat the invite like a password: anyone who has it can ask to join, or,
 with `-open`, simply join. The banner also shows your **host ID**; friends see
 the same ID before joining.
 
-The defaults, if you leave out `-tcp`/`-udp`, are TCP 6969 and UDP 25565,
-the ports of the first test target. The invite carries the shared ports
+The defaults, if you give neither `-app` nor `-tcp`/`-udp`, are TCP 6969 and
+UDP 25565, the ports of the first test target (potato says so when it uses
+them). Giving only one of `-tcp` and `-udp` shares only that protocol. The invite carries the shared ports
 (`potato://join/tc...?v=1&tcp=7777&udp=7777`), so friends don't have to
 match them by hand.
 
@@ -124,7 +135,18 @@ start after upgrading records the defaults without asking. If that first start
 uses other ports or another `-target` and you have approved friends, potato
 asks for `-keep-guests` first. `-key-file`/`-friends` remain for scripts: they
 skip the record and you manage the guest list yourself; they can't be combined
-with `-share`.
+with `-share` or `-app`.
+
+Changes in this version:
+
+- `-tcp` without `-udp` (or the reverse) no longer adds the default port of the
+  other protocol: `potato host -tcp 7777` used to share UDP 25565 too. potato
+  logs which protocol it left out. Add the flag to keep sharing it.
+- Invites from a saved share now name its app (`app=custom` when you gave the
+  ports). A friend's potato then shows plain addresses and doesn't touch the
+  SPT launcher. For Fika on a saved share, bind it once with
+  `potato host -share <name> -app fika`; plain `potato host` invites are
+  unchanged.
 
 ## Joining
 
@@ -207,15 +229,21 @@ Games that need more than that:
 
 | Game | Status |
 |---|---|
-| SPT/Tushonka + Fika | Field test pending ([checklist](docs/field-test.md)) |
+| SPT/Tushonka + Fika (`fika`) | Candidate: field test pending ([checklist](docs/field-test.md)) |
+| Jellyfin (`jellyfin`) | Candidate: not yet tested across networks |
+| Factorio (`factorio`) | Candidate: not yet tested across networks |
+
+Each row is an app in `potato apps` (the ID is in brackets). A candidate
+becomes tested once a cross-network field test passes.
 
 ## Options
 
 - `-tcp` / `-udp` take comma-separated port lists. A repeated port counts
   once, and TCP and UDP may share a number. On `join` they override the ports
   in the invite.
-- `-backend` (host) says which shared TCP port is the one players connect to,
-  for games with a launcher entry (see below). By default it is the
+- `-backend` (host, with your own ports) says which shared TCP port is the one
+  players connect to, for games with a launcher entry (see below). With `-app`,
+  the app's profile says which port that is. By default it is the
   **first** `-tcp` port, so put it first or pass e.g.
   `-tcp 8080,6969 -backend 6969`. The invite carries it.
 - `join` binds all its local ports before waiting for the host, so a port

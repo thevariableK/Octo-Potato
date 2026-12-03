@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"strings"
 
@@ -80,21 +81,13 @@ func runLink(ctx context.Context, args []string, in io.Reader, out io.Writer) (e
 	if err != nil {
 		return err
 	}
-	// Show exactly what join will open: the invite's ports, or the
-	// defaults when the link has none.
-	tcp, err := joinPortsFor(defaultTCP, false, inv.TCP, inv.HasPorts)
+	// Show exactly what join will do, from the same plan join follows.
+	plan, err := planJoin(inv, defaultTCP, defaultUDP, nil)
 	if err != nil {
 		return err
 	}
-	udp, err := joinPortsFor(defaultUDP, false, inv.UDP, inv.HasPorts)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(out, "Join a game server through potato?\n\n  host ID: %s\n  ports:   TCP %s, UDP %s on 127.0.0.1\n",
-		hostID(inv.Addr), joinPorts(tcp), joinPorts(udp))
-	if inv.Warning != "" {
-		fmt.Fprintf(out, "  note:    %s\n", inv.Warning)
-	}
+	fmt.Fprintf(out, "Join a game server through potato?\n\n")
+	plan.preview(out, netip.MustParseAddr("127.0.0.1"))
 	// Default no: the OS can start this from a web page, not only from a
 	// link the friend chose to click.
 	fmt.Fprintf(out, "\nOnly continue if a friend sent you this link. The host's window shows the same host ID.\nJoin? [y/N] ")
