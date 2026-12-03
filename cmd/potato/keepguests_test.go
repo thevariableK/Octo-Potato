@@ -56,7 +56,7 @@ func TestKeepGuestsDigestConfirmsExactlyTheRefusal(t *testing.T) {
 	other := shareOpts("game", map[string]string{"target": "192.168.1.30"})
 	_, err = prepareHost(confirmed(other, digest))
 	_, digest2 := refusal(t, err)
-	if digest2 == digest || !strings.Contains(err.Error(), "isn't what was confirmed") {
+	if digest2 == digest || !strings.Contains(err.Error(), "doesn't match this start") {
 		t.Errorf("a confirmation for another destination: %v", err)
 	}
 
@@ -92,9 +92,45 @@ func TestKeepGuestsDigestCoversApprovals(t *testing.T) {
 	addGuest(t, hs)
 	hs.Release()
 	_, err = prepareHost(confirmed(o, digest))
-	d, _ := refusal(t, err)
-	if len(d.Approved) != 2 {
-		t.Errorf("details: %+v", d)
+	d, digest2 := refusal(t, err)
+	if len(d.Approved) != 2 || !strings.Contains(err.Error(), "doesn't match this start") {
+		t.Errorf("details: %+v, err %v", d, err)
+	}
+	// Two approvals give the same digest on every load: the new one
+	// confirms the start.
+	start(t, confirmed(o, digest2)).Release()
+}
+
+// Another identity behind the same key file is another audience: in open
+// mode, holders of a different invite.
+func TestKeepGuestsDigestCoversTheIdentity(t *testing.T) {
+	useConfigDir(t)
+	o := shareOpts("lan", map[string]string{"target": "10.0.0.8"})
+	o.open = true
+	base := o
+	base.set, base.target = map[string]bool{}, "127.0.0.1"
+	start(t, base).Release()
+	_, err := prepareHost(o)
+	_, digest := refusal(t, err)
+
+	b, err := marshalKeys(newHostKeys())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shareDir("lan"), "host-key.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = prepareHost(confirmed(o, digest))
+	refusal(t, err)
+}
+
+// Friend IDs abbreviate keys; the digest covers the full keys.
+func TestKeepGuestsDigestUsesFullKeys(t *testing.T) {
+	a := audienceDetails{Approved: []string{"abcde"}, Blocked: []string{}, approvedKeys: []string{"nodekey:1"}}
+	b := a
+	b.approvedKeys = []string{"nodekey:2"}
+	if a.digest() == b.digest() {
+		t.Error("two different friends with one ID give one digest")
 	}
 }
 
@@ -129,13 +165,18 @@ func TestKeepGuestsDigestCoversBlocks(t *testing.T) {
 	// Remove the block by editing the guest list.
 	friends := filepath.Join(shareDir("lan"), "friends.json")
 	var raw map[string]json.RawMessage
-	b, _ := os.ReadFile(friends)
+	b, err := os.ReadFile(friends)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := json.Unmarshal(b, &raw); err != nil {
 		t.Fatal(err)
 	}
 	raw["blocked"] = json.RawMessage("[]")
 	b, _ = json.Marshal(raw)
-	os.WriteFile(friends, b, 0o600)
+	if err := os.WriteFile(friends, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	_, err = prepareHost(confirmed(o, digest))
 	if d, _ := refusal(t, err); len(d.Blocked) != 0 {
@@ -160,10 +201,14 @@ func TestKeepGuestsDigestWithoutABaseline(t *testing.T) {
 	if d.Recorded != nil || d.Share != "" || d.KeyFile != defaultKeyFile() {
 		t.Errorf("details: %+v", d)
 	}
+	if !strings.Contains(err.Error(), "-keep-guests to share that with them") {
+		t.Errorf("err = %v", err)
+	}
 	start(t, confirmed(o, digest)).Release()
 }
 
-// The details are a published contract for the companion: pin the keys.
+// The details are what the event stream will give the companion: pin the
+// keys.
 func TestAudienceDetailsKeys(t *testing.T) {
 	d := audienceDetails{Approved: []string{}, Blocked: []string{}}
 	var raw map[string]any
@@ -193,13 +238,16 @@ func TestKeepGuestsFlag(t *testing.T) {
 		{[]string{"-keep-guests"}, keepFlag{keep: true}},
 		{[]string{"-keep-guests=true"}, keepFlag{keep: true}},
 		{[]string{"-keep-guests=false"}, keepFlag{}},
+		{[]string{"-keep-guests=1"}, keepFlag{keep: true}},
+		{[]string{"-keep-guests=F"}, keepFlag{}},
 		{[]string{"-keep-guests=0123456789abcdef"}, keepFlag{keep: true, digest: "0123456789abcdef"}},
+		{[]string{"-keep-guests=0123456789ABCDEF"}, keepFlag{keep: true, digest: "0123456789abcdef"}},
 	} {
 		if got, err := parse(c.args...); err != nil || got != c.want {
 			t.Errorf("%v: %+v, %v", c.args, got, err)
 		}
 	}
-	for _, bad := range []string{"0123", "0123456789ABCDEF", "0123456789abcdeg", "yes"} {
+	for _, bad := range []string{"", "0123", "0123456789abcdeg", "yes"} {
 		if _, err := parse("-keep-guests=" + bad); err == nil {
 			t.Errorf("-keep-guests=%s accepted", bad)
 		}
@@ -218,7 +266,7 @@ func TestKeepGuestsDigestRefusedInScriptedMode(t *testing.T) {
 	useConfigDir(t)
 	o := shareOpts("", map[string]string{"key-file": filepath.Join(t.TempDir(), "k.json")})
 	o.keepDigest = "0123456789abcdef"
-	if _, err := prepareHost(o); err == nil {
-		t.Error("-keep-guests=<digest> accepted in scripted mode")
+	if _, err := prepareHost(o); err == nil || !strings.Contains(err.Error(), "-keep-guests applies to saved shares") {
+		t.Errorf("-keep-guests=<digest> in scripted mode: %v", err)
 	}
 }

@@ -555,21 +555,25 @@ func checkAudience(prev serviceRecord, havePrev bool, next serviceRecord, a audi
 		change = fmt.Sprintf("this start would %s, and %s would reach it", c, a)
 	}
 	digest := d.digest()
+	proceed := "Add -keep-guests to keep them"
+	if !havePrev {
+		proceed = "Add -keep-guests to share that with them"
+	}
 	switch {
 	case o.keepDigest == digest:
 		log.Printf("keeping access, as confirmed: %s", change)
 		return nil
 	case o.keepDigest != "":
 		return &codedError{Code: "audience-change", Details: &d, Msg: fmt.Sprintf(
-			"%s, which isn't what was confirmed: the share, the change or who it reaches differs from -keep-guests=%s. To confirm this instead, add -keep-guests=%s, %s",
-			change, o.keepDigest, digest, elsewhere)}
+			"-keep-guests=%s doesn't match this start: the share, the service or who it reaches has changed since that refusal. Now %s. To confirm this instead, add -keep-guests=%s, %s",
+			o.keepDigest, change, digest, elsewhere)}
 	case o.keepGuests:
 		log.Printf("keeping access, as asked: %s", change)
 		return nil
 	}
 	return &codedError{Code: "audience-change", Details: &d, Msg: fmt.Sprintf(
-		"%s. Add -keep-guests to keep them (-keep-guests=%s confirms exactly this change), %s",
-		change, digest, elsewhere)}
+		"%s. %s (-keep-guests=%s confirms exactly this change), %s",
+		change, proceed, digest, elsewhere)}
 }
 
 // shareInfo is one row of `potato shares`, and of its JSON form.

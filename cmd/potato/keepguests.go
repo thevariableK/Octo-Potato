@@ -5,7 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
 )
@@ -35,6 +38,11 @@ type audienceDetails struct {
 	// Approved and Blocked are the saved decisions, as friend IDs, sorted.
 	Approved []string `json:"approved"`
 	Blocked  []string `json:"blocked"`
+
+	// The digest also covers what the fields above only abbreviate: the
+	// identity in KeyFile, and the friends' full keys (an ID is a prefix).
+	identity                  string
+	approvedKeys, blockedKeys []string
 }
 
 func recordInfo(r serviceRecord) shareRecordInfo {
@@ -55,13 +63,31 @@ func newAudienceDetails(share, keyFile string, prev serviceRecord, havePrev bool
 		switch {
 		case e.Status == access.Allowed && !e.Transient:
 			d.Approved = append(d.Approved, access.ID(e.Key))
+			d.approvedKeys = append(d.approvedKeys, e.Key.String())
 		case e.Status == access.Blocked:
 			d.Blocked = append(d.Blocked, access.ID(e.Key))
+			d.blockedKeys = append(d.blockedKeys, e.Key.String())
 		}
 	}
-	slices.Sort(d.Approved)
-	slices.Sort(d.Blocked)
+	for _, l := range [][]string{d.Approved, d.Blocked, d.approvedKeys, d.blockedKeys} {
+		slices.Sort(l)
+	}
+	d.identity = identityAt(keyFile)
 	return d
+}
+
+// identityAt is the public key of the identity a start at keyFile would
+// use, as far as can be told without loading it: the primary's, else the
+// backup's, else "" (a new identity).
+func identityAt(keyFile string) string {
+	for _, p := range []string{keyFile, backupPath(keyFile)} {
+		if b, err := os.ReadFile(p); err == nil {
+			if k, err := decodeKeys(b); err == nil {
+				return k.Node.Public().String()
+			}
+		}
+	}
+	return ""
 }
 
 // digestLen is the length of a -keep-guests digest, in hex digits.
@@ -72,7 +98,11 @@ const digestLen = 16
 // change by mistake, not against someone forging one: whoever can run
 // potato as the host can pass a bare -keep-guests anyway.
 func (d audienceDetails) digest() string {
-	b, err := json.Marshal(d)
+	b, err := json.Marshal(struct {
+		Details                   audienceDetails
+		Identity                  string
+		ApprovedKeys, BlockedKeys []string
+	}{d, d.identity, d.approvedKeys, d.blockedKeys})
 	if err != nil {
 		panic(err) // plain data: can't fail
 	}
@@ -98,17 +128,15 @@ func (k *keepFlag) String() string {
 }
 
 func (k *keepFlag) Set(v string) error {
-	switch v {
-	case "true":
-		*k = keepFlag{keep: true}
-	case "false":
-		*k = keepFlag{}
-	default:
-		if !validDigest(v) {
-			return errors.New("give the digest from the refusal (16 hex digits), or no value")
-		}
-		*k = keepFlag{keep: true, digest: v}
+	if b, err := strconv.ParseBool(v); err == nil {
+		*k = keepFlag{keep: b}
+		return nil
 	}
+	v = strings.ToLower(v)
+	if !validDigest(v) {
+		return errors.New("give the digest from the refusal (16 hex digits), or no value")
+	}
+	*k = keepFlag{keep: true, digest: v}
 	return nil
 }
 

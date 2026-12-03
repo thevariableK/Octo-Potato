@@ -191,6 +191,9 @@ func runHost(ctx context.Context, args []string) error {
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
+		if validDigest(strings.ToLower(fs.Arg(0))) {
+			return fmt.Errorf("host: unexpected argument %q; to confirm a refusal, join it to the flag: -keep-guests=%s", fs.Arg(0), fs.Arg(0))
+		}
 		return fmt.Errorf("host: unexpected argument %q", fs.Arg(0))
 	}
 	set := map[string]bool{}
