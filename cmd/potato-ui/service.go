@@ -44,6 +44,21 @@ type TunnelState struct {
 	AccessHelp  string `json:"accessHelp,omitempty"`
 }
 
+// InvitePreview is what joining some invite text would do. Error is set,
+// and the rest empty, when the text can't be joined. Text is the text it
+// describes, so the Join screen shows it only while the box still holds
+// exactly that.
+type InvitePreview struct {
+	Text   string   `json:"text"`
+	HostID string   `json:"hostID,omitempty"`
+	App    string   `json:"app,omitempty"`
+	TCP    string   `json:"tcp,omitempty"`
+	UDP    string   `json:"udp,omitempty"`
+	Then   string   `json:"then,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
+	Error  string   `json:"error,omitempty"`
+}
+
 // UIState is the complete state rendered by the frontend.
 type UIState struct {
 	Theme               string        `json:"theme"`
@@ -53,12 +68,6 @@ type UIState struct {
 	ProtocolSupported   bool          `json:"protocolSupported"`
 	Invite              string        `json:"invite"`
 	InviteFromLink      bool          `json:"inviteFromLink"`
-	InviteTCP           string        `json:"inviteTCP"`
-	InviteUDP           string        `json:"inviteUDP"`
-	InviteHostID        string        `json:"inviteHostID"`
-	InviteApp           string        `json:"inviteApp"`
-	InviteThen          string        `json:"inviteThen"`
-	InviteNotes         []string      `json:"inviteNotes"`
 	Host                TunnelState   `json:"host"`
 	Join                TunnelState   `json:"join"`
 	PendingFriends      []string      `json:"pendingFriends"`
@@ -274,20 +283,27 @@ func planInvite(text string) (joinplan.Plan, error) {
 	return joinplan.Resolve(inv, invite.DefaultTCP, invite.DefaultUDP, nil)
 }
 
-// setInvitePreview shows what joining would do: the host ID, app, local
-// ports, next step and notes, from the plan the CLI follows. ok false
-// clears it, for an invite that can't be joined.
-func setInvitePreview(state *UIState, plan joinplan.Plan, ok bool) {
-	state.InviteTCP, state.InviteUDP = "", ""
-	state.InviteHostID, state.InviteApp, state.InviteThen, state.InviteNotes = "", "", "", nil
-	if !ok {
-		return
+// PreviewInvite says what joining text would do: the host ID, app, local
+// ports, next step and notes, from the plan the CLI follows. It changes
+// nothing. The Join screen asks again whenever the invite box changes, and
+// keeps Join disabled until the preview for the box's exact text is shown,
+// so nothing is joined unseen.
+func (s *PotatoService) PreviewInvite(text string) InvitePreview {
+	p := InvitePreview{Text: text}
+	if strings.TrimSpace(text) == "" {
+		return p
 	}
-	state.InviteTCP, state.InviteUDP = portList(plan.TCP), portList(plan.UDP)
-	state.InviteHostID = joinplan.HostID(plan.Invite.Addr)
-	state.InviteApp = plan.AppLabel()
-	state.InviteThen = plan.Then(joinBind)
-	state.InviteNotes = plan.Notes()
+	plan, err := planInvite(text)
+	if err != nil {
+		p.Error = err.Error()
+		return p
+	}
+	p.HostID = joinplan.HostID(plan.Invite.Addr)
+	p.App = plan.AppLabel()
+	p.TCP, p.UDP = portList(plan.TCP), portList(plan.UDP)
+	p.Then = plan.Then(joinBind)
+	p.Notes = plan.Notes()
+	return p
 }
 
 func (s *PotatoService) currentHost(id int64) bool {
@@ -555,7 +571,6 @@ func (s *PotatoService) StartJoin(inviteText string) error {
 			}
 			state.Invite = inviteText
 			state.InviteFromLink = false
-			setInvitePreview(state, plan, false)
 			state.Join = TunnelState{Phase: PhaseError, Message: err.Error()}
 		})
 		return err
@@ -579,8 +594,9 @@ func (s *PotatoService) StartJoin(inviteText string) error {
 	s.joinID = id
 	s.joinDone = make(chan struct{})
 	s.joinLast = ""
+	// Still "from a link" only if it is the clicked link's text.
+	s.state.InviteFromLink = s.state.InviteFromLink && s.state.Invite == inviteText
 	s.state.Invite = inviteText
-	setInvitePreview(&s.state, plan, true)
 	s.state.Join = TunnelState{Phase: PhaseStarting, Message: "connecting; host approval may be required"}
 	state := s.snapshotLocked()
 	s.mu.Unlock()
@@ -636,7 +652,7 @@ func (s *PotatoService) StopJoin() {
 // PresentInvite stores an externally launched invite for confirmation. It is
 // deliberately side-effect free with respect to networking.
 func (s *PotatoService) PresentInvite(inviteText string) {
-	plan, err := planInvite(inviteText)
+	_, err := planInvite(inviteText)
 	s.update(func(state *UIState) {
 		if state.Join.Phase != PhaseIdle && state.Join.Phase != PhaseError {
 			// A join is running. Leave it, and what the screen says about
@@ -645,7 +661,6 @@ func (s *PotatoService) PresentInvite(inviteText string) {
 		}
 		state.Invite = inviteText
 		state.InviteFromLink = true
-		setInvitePreview(state, plan, err == nil)
 		if err != nil {
 			state.Join = TunnelState{Phase: PhaseError, Message: err.Error()}
 		} else {

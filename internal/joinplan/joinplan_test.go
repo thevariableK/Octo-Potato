@@ -98,6 +98,18 @@ func TestDamagedTaggedInvite(t *testing.T) {
 	}
 }
 
+func TestNothingToForward(t *testing.T) {
+	inv := testInvite(t, "custom", nil, nil) // tcp=&udp=: a share of nothing
+	_, err := Resolve(inv, invite.DefaultTCP, invite.DefaultUDP, nil)
+	if !errors.Is(err, ErrNoPorts) || !strings.Contains(err.Error(), "fresh invite") {
+		t.Errorf("no ports: %v", err)
+	}
+	_, err = Resolve(testInvite(t, "", []uint16{6969}, nil), "", invite.DefaultUDP, map[string]bool{"tcp": true})
+	if !errors.Is(err, ErrNoPorts) || !strings.Contains(err.Error(), "flags") {
+		t.Errorf("flags cleared the ports: %v", err)
+	}
+}
+
 func TestPortsFor(t *testing.T) {
 	inv := []uint16{7000}
 	got, _ := PortsFor("6969", false, inv, true)
@@ -148,9 +160,10 @@ func TestAccess(t *testing.T) {
 		"jellyfin":     {testInvite(t, "jellyfin", []uint16{8096}, nil), "Browser address", "http://127.0.0.1:8096/"},
 		"factorio":     {testInvite(t, "factorio", nil, []uint16{34197}), "Factorio address", "127.0.0.1:34197"},
 		"custom":       {testInvite(t, "custom", []uint16{7777}, []uint16{7778}), "Addresses", "TCP 127.0.0.1:7777, UDP 127.0.0.1:7778"},
-		"unknown app":  {testInvite(t, "minecraft", nil, []uint16{19132}), "Addresses", "UDP 127.0.0.1:19132"},
+		"custom one":   {testInvite(t, "custom", []uint16{7777}, nil), "TCP address", "127.0.0.1:7777"},
+		"unknown app":  {testInvite(t, "minecraft", nil, []uint16{19132}), "UDP address", "127.0.0.1:19132"},
 		"untagged":     {testInvite(t, "", []uint16{7000, 6969}, nil), "Launcher address", "127.0.0.1:7000"},
-		"untagged udp": {testInvite(t, "", nil, []uint16{25565}), "Addresses", "UDP 127.0.0.1:25565"},
+		"untagged udp": {testInvite(t, "", nil, []uint16{25565}), "UDP address", "127.0.0.1:25565"},
 		"no ports":     {bare, "Launcher address", "127.0.0.1:6969"},
 	} {
 		a := resolve(t, tc.inv).Access(lo)

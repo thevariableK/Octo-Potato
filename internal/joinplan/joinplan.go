@@ -34,6 +34,9 @@ type Plan struct {
 // ErrDamaged is a tagged invite whose ports were lost.
 var ErrDamaged = errors.New("damaged invite")
 
+// ErrNoPorts is a join that would forward nothing.
+var ErrNoPorts = errors.New("nothing to forward")
+
 // Resolve plans joining inv. tcpFlag and udpFlag are join's port flags,
 // and set holds the flags given on the command line (nil for none). Pass
 // invite.DefaultTCP and invite.DefaultUDP when there are no flags.
@@ -70,6 +73,12 @@ func Resolve(inv invite.Invite, tcpFlag, udpFlag string, set map[string]bool) (P
 		if p.UDP, err = PortsFor(udpFlag, set["udp"], inv.UDP, inv.HasPorts); err != nil {
 			return p, err
 		}
+	}
+	if len(p.TCP) == 0 && len(p.UDP) == 0 {
+		if set["tcp"] || set["udp"] {
+			return p, fmt.Errorf("%w: no TCP or UDP ports from the invite or flags", ErrNoPorts)
+		}
+		return p, fmt.Errorf("%w: this invite shares no ports. Ask the host for a fresh invite", ErrNoPorts)
 	}
 	if inv.App == "" || inv.App == apps.Custom {
 		return p, nil
@@ -152,7 +161,7 @@ func (p Plan) Then(bind netip.Addr) string {
 	addr := netip.AddrPortFrom(bind, p.Primary)
 	switch p.Profile.Action.Kind {
 	case apps.ActionSPT:
-		return fmt.Sprintf("add the host to your SPT launcher at %s (potato does it if it finds SPT next to potato.exe or in -spt)", addr)
+		return fmt.Sprintf("add the host to your SPT launcher at %s (potato does it if it finds SPT next to potato.exe)", addr)
 	case apps.ActionOpenURL:
 		return "open " + p.Profile.URL(addr) + " in your browser"
 	case apps.ActionCopyAddress:
@@ -214,7 +223,10 @@ func (p Plan) Access(bind netip.Addr) Access {
 		addr := netip.AddrPortFrom(bind, p.Primary)
 		switch p.Profile.Action.Kind {
 		case apps.ActionSPT:
-			return Access{Label: "SPT launcher address", Text: addr.String(), Help: p.Profile.Friend}
+			// potato only adds the server when it finds SPT, and the
+			// profile's directions assume it did.
+			return Access{Label: "SPT launcher address", Text: addr.String(),
+				Help: "If the log doesn't say potato added this server to your SPT launcher, add it there yourself. " + p.Profile.Friend}
 		case apps.ActionOpenURL:
 			return Access{Label: "Browser address", Text: p.Profile.URL(addr), Help: "Open it in your browser. " + p.Profile.Friend}
 		case apps.ActionCopyAddress:
@@ -226,17 +238,24 @@ func (p Plan) Access(bind netip.Addr) Access {
 		// SPT launcher, as before.
 		return Access{Label: "Launcher address", Text: netip.AddrPortFrom(bind, p.Invite.BackendPort(p.TCP)).String()}
 	}
-	var addrs []string
+	var labeled []string
+	var last Access
 	for _, pp := range []struct {
 		proto string
 		ports []uint16
 	}{{"TCP", p.TCP}, {"UDP", p.UDP}} {
 		for _, port := range pp.ports {
-			addrs = append(addrs, pp.proto+" "+netip.AddrPortFrom(bind, port).String())
+			addr := netip.AddrPortFrom(bind, port).String()
+			labeled = append(labeled, pp.proto+" "+addr)
+			last = Access{Label: pp.proto + " address", Text: addr, Help: "Point your app at it."}
 		}
 	}
-	if len(addrs) == 0 {
+	switch len(labeled) {
+	case 0:
 		return Access{}
+	case 1:
+		// One address: copy it bare, so it pastes into the app as is.
+		return last
 	}
-	return Access{Label: "Addresses", Text: strings.Join(addrs, ", "), Help: "Point your app at these."}
+	return Access{Label: "Addresses", Text: strings.Join(labeled, ", "), Help: "Point your app at the one it needs."}
 }

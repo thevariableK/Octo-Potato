@@ -436,6 +436,11 @@ textarea:focus {
 .invite-preview span { color: var(--dim); }
 .invite-preview .note { color: var(--warning); }
 .access-help { margin: 8px 0 0; }
+/* Several addresses are listed together; show all of them, not an ellipsis. */
+#accessAddress {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
 .log-panel {
   border-radius: 0 0 8px 8px;
@@ -734,3 +739,6 @@ button.small { padding: 5px 9px; font-size: 10px; }
   font: inherit;
 }
 .command-row input:focus { outline: 1px solid var(--accent); }
+
+/* --warning (#808000) is too faint on Retro 95's grey for a line of text. */
+body[data-theme="retro95"] .invite-preview .note { color: #800000; }

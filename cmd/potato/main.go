@@ -397,9 +397,6 @@ func runJoin(ctx context.Context, args []string) error {
 	if plan.Note != "" {
 		log.Printf("note: %s", plan.Note)
 	}
-	if len(tcpPorts) == 0 && len(udpPorts) == 0 {
-		return errors.New("nothing to forward: no TCP or UDP ports from the invite or flags")
-	}
 	// The host's tunnel silently drops ports it doesn't share (no reset), so
 	// a mismatch looks like a hang rather than a refusal. Say so up front.
 	if inv.HasPorts {
