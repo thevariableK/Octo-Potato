@@ -45,9 +45,12 @@ const els = {
   stopJoin: $('stopJoin'),
   joinTCP: $('joinTCP'),
   joinUDP: $('joinUDP'),
-  launcherAddress: $('launcherAddress'),
-  copyLauncher: $('copyLauncher'),
-  copyLauncherStatus: $('copyLauncherStatus'),
+  invitePreview: $('invitePreview'),
+  accessLabel: $('accessLabel'),
+  accessAddress: $('accessAddress'),
+  accessHelp: $('accessHelp'),
+  copyAccess: $('copyAccess'),
+  copyAccessStatus: $('copyAccessStatus'),
   protocolStatus: $('protocolStatus'),
   registerProtocol: $('registerProtocol'),
   unregisterProtocol: $('unregisterProtocol'),
@@ -125,6 +128,27 @@ function setSecret(el, value, emptyText) {
 }
 
 
+// renderInvitePreview shows what joining the current invite would do, as
+// the backend resolved it: the same plan `potato join` follows. Text only;
+// nothing from the invite is ever parsed as markup.
+function renderInvitePreview(state) {
+  const rows = [];
+  if (state.inviteHostID) rows.push(['Host ID', state.inviteHostID, '']);
+  if (state.inviteApp) rows.push(['App', state.inviteApp, '']);
+  if (state.inviteThen) rows.push(['Then', state.inviteThen, '']);
+  for (const note of state.inviteNotes || []) rows.push(['Note', note, 'note']);
+  els.invitePreview.textContent = '';
+  for (const [label, value, cls] of rows) {
+    const line = document.createElement('p');
+    if (cls) line.className = cls;
+    const name = document.createElement('span');
+    name.textContent = `${label}: `;
+    line.append(name, document.createTextNode(value));
+    els.invitePreview.append(line);
+  }
+  els.invitePreview.hidden = rows.length === 0;
+}
+
 function renderPendingFriends(ids) {
   els.pendingPanel.hidden = !ids || ids.length === 0;
   els.pendingFriends.textContent = '';
@@ -179,8 +203,12 @@ function render(state) {
   els.startJoin.disabled = joinActive || !els.inviteInput.value.trim();
   els.stopJoin.disabled = !joinActive;
   els.linkBadge.hidden = !state.inviteFromLink;
-  setSecret(els.launcherAddress, state.join?.launcherAddress || '', 'Not connected.');
-  els.copyLauncher.disabled = !state.join?.launcherAddress;
+  renderInvitePreview(state);
+  els.accessLabel.textContent = state.join?.accessLabel || 'Address';
+  setSecret(els.accessAddress, state.join?.access || '', 'Not connected.');
+  els.accessHelp.textContent = state.join?.accessHelp || '';
+  els.accessHelp.hidden = !state.join?.accessHelp;
+  els.copyAccess.disabled = !state.join?.access;
 
   const warnings = [state.settingsWarning, state.registrationWarning].filter(Boolean);
   els.warningBar.hidden = warnings.length === 0;
@@ -243,8 +271,8 @@ async function copyWithFeedback(text, method, feedbackEl, label) {
 els.copyInvite.addEventListener('click', () => {
   runAction(() => copyWithFeedback(currentState?.host?.invite || '', api.CopyText, els.copyInviteStatus, 'invite'), 'clipboard');
 });
-els.copyLauncher.addEventListener('click', () => {
-  runAction(() => copyWithFeedback(currentState?.join?.launcherAddress || '', api.CopyText, els.copyLauncherStatus, 'address'), 'clipboard');
+els.copyAccess.addEventListener('click', () => {
+  runAction(() => copyWithFeedback(currentState?.join?.access || '', api.CopyText, els.copyAccessStatus, 'address'), 'clipboard');
 });
 els.sendHostCommand.addEventListener('click', () => {
   const command = els.hostCommand.value;

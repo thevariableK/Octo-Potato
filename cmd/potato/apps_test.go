@@ -15,6 +15,7 @@ import (
 	"tailscale.com/types/key"
 
 	"github.com/thevariableK/Octo-Potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/joinplan"
 )
 
 func TestHostApp(t *testing.T) {
@@ -155,68 +156,28 @@ func appInvite(t *testing.T, app string, tcp, udp []uint16) invite.Invite {
 	return inv
 }
 
-func TestPlanJoin(t *testing.T) {
-	lo := netip.MustParseAddr("127.0.0.1")
-	none := map[string]bool{}
-
-	p, err := planJoin(appInvite(t, "", []uint16{6969}, []uint16{25565}), defaultTCP, defaultUDP, none)
-	if err != nil || p.profile != nil || p.appLabel() != "" || p.then(lo) != "" {
-		t.Fatalf("untagged: %+v %v", p, err)
-	}
-
-	p, err = planJoin(appInvite(t, "jellyfin", []uint16{8096}, nil), defaultTCP, defaultUDP, none)
-	if err != nil || p.profile == nil || p.primary != 8096 || p.then(lo) != "open http://127.0.0.1:8096/ in your browser" {
-		t.Fatalf("jellyfin: %+v %v then %q", p, err, p.then(lo))
-	}
-	if len(p.udp) != 0 {
-		t.Errorf("jellyfin opened UDP %v", p.udp)
-	}
-
-	// A friend's override that still fits moves the action with it.
-	p, _ = planJoin(appInvite(t, "jellyfin", []uint16{8096}, nil), "8097", defaultUDP, map[string]bool{"tcp": true})
-	if p.profile == nil || p.primary != 8097 {
-		t.Errorf("override: profile %v primary %d", p.profile != nil, p.primary)
-	}
-	// One that doesn't fit gets plain addresses.
-	p, _ = planJoin(appInvite(t, "fika", []uint16{6969}, []uint16{25565}), "6969,8080", defaultUDP, map[string]bool{"tcp": true})
-	if p.profile != nil || !strings.Contains(p.note, "don't match") {
-		t.Errorf("misfit: %+v", p)
-	}
-
-	p, _ = planJoin(appInvite(t, "custom", []uint16{7777}, nil), defaultTCP, defaultUDP, none)
-	if p.profile != nil || p.appLabel() != "custom ports" || !strings.Contains(p.then(lo), "addresses") {
-		t.Errorf("custom: %+v", p)
-	}
-	p, _ = planJoin(appInvite(t, "minecraft", nil, []uint16{19132}), defaultTCP, defaultUDP, none)
-	if p.profile != nil || p.appLabel() != "minecraft" || !strings.Contains(p.note, "doesn't know") {
-		t.Errorf("unknown app: %+v", p)
-	}
-}
-
-func TestDamagedTaggedInvite(t *testing.T) {
+func TestLinkRefusesDamagedTaggedInvite(t *testing.T) {
 	good := invite.Format(appInvite(t, "", nil, []uint16{1}).Addr, "factorio", nil, []uint16{34197}, 0)
 	damaged, _, _ := strings.Cut(good, "&tcp=")
 	inv, err := invite.Parse(damaged + "&tcp=&udp=99999")
 	if err != nil || !inv.Tagged || inv.HasPorts {
 		t.Fatalf("damaged invite parsed as %+v, %v", inv, err)
 	}
-	_, err = planJoin(inv, defaultTCP, defaultUDP, map[string]bool{})
-	if !errors.Is(err, errDamagedTagged) || !strings.Contains(err.Error(), "Factorio") {
-		t.Fatalf("damaged tagged invite: %v", err)
-	}
-	// Explicit ports work, and a left-out protocol stays empty instead of
-	// getting Fika's default.
-	p, err := planJoin(inv, defaultTCP, "34197", map[string]bool{"udp": true})
-	if err != nil || len(p.tcp) != 0 || len(p.udp) != 1 || p.profile == nil {
-		t.Fatalf("with -udp: %+v, %v", p, err)
-	}
-
-	// The link handler refuses it before asking to join.
+	// The link handler refuses it before asking to join. (The plan itself
+	// is tested in package joinplan.)
 	calls := stubJoin(t, nil)
 	var out strings.Builder
 	err = runLink(t.Context(), []string{damaged + "&tcp=&udp=99999"}, strings.NewReader("\n"), &out)
 	if !errors.Is(err, errShown) || len(*calls) != 0 || !strings.Contains(out.String(), "fresh invite") {
 		t.Fatalf("link: err %v, joins %d, output:\n%s", err, len(*calls), out.String())
+	}
+	// A clicked link can't take flags, so it doesn't suggest them; join can.
+	if strings.Contains(out.String(), "-tcp") {
+		t.Errorf("link suggests flags:\n%s", out.String())
+	}
+	err = runJoin(t.Context(), []string{"-key-file", "", damaged + "&tcp=&udp=99999"})
+	if !errors.Is(err, joinplan.ErrDamaged) || !strings.Contains(err.Error(), "-tcp and -udp") {
+		t.Errorf("join: %v", err)
 	}
 }
 
@@ -263,18 +224,18 @@ func TestOfferSkipsSPTForOtherApps(t *testing.T) {
 		"jellyfin": "Open http://127.0.0.1:8096/ in your browser",
 		"custom":   "TCP 127.0.0.1:8096",
 	} {
-		p, err := planJoin(appInvite(t, app, []uint16{8096}, nil), defaultTCP, defaultUDP, map[string]bool{})
+		p, err := joinplan.Resolve(appInvite(t, app, []uint16{8096}, nil), defaultTCP, defaultUDP, map[string]bool{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := captureStdout(t, func() { p.offer(ctx, lo, "auto", false) })
+		got := captureStdout(t, func() { offer(ctx, p, lo, "auto", false) })
 		if !strings.Contains(got, want) || strings.Contains(got, "launcher") {
 			t.Errorf("%s: printed\n%s", app, got)
 		}
 	}
 	// An untagged TCP invite still goes to the SPT launcher, as before.
-	p, _ := planJoin(appInvite(t, "", []uint16{6969}, nil), defaultTCP, defaultUDP, map[string]bool{})
-	if got := captureStdout(t, func() { p.offer(ctx, lo, "off", true) }); !strings.Contains(got, "launcher") {
+	p, _ := joinplan.Resolve(appInvite(t, "", []uint16{6969}, nil), defaultTCP, defaultUDP, map[string]bool{})
+	if got := captureStdout(t, func() { offer(ctx, p, lo, "off", true) }); !strings.Contains(got, "launcher") {
 		t.Errorf("untagged: printed\n%s", got)
 	}
 }

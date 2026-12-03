@@ -85,6 +85,7 @@
         <p class="copy">Review the exact invite before connecting. Anyone who possesses this link can use it while the host accepts it, so only join invites from people you trust.</p>
         <label class="invite-input-label" for="inviteInput">Invite link or pasted message</label>
         <textarea id="inviteInput" spellcheck="false" placeholder="potato://join/tc…"></textarea>
+        <div id="invitePreview" class="invite-preview microcopy" hidden></div>
         <div class="actions">
           <button id="startJoin" class="primary" type="button">Join server</button>
           <button id="stopJoin" type="button" disabled>Stop</button>
@@ -92,11 +93,12 @@
       </div>
 
       <div class="panel invite-panel">
-        <div class="panel-label">Launcher address</div>
-        <code id="launcherAddress" class="secret empty">Not connected.</code>
+        <div id="accessLabel" class="panel-label">Address</div>
+        <code id="accessAddress" class="secret empty">Not connected.</code>
+        <p id="accessHelp" class="access-help microcopy" hidden></p>
         <div class="actions split">
-          <button id="copyLauncher" type="button" disabled>Copy address</button>
-          <span id="copyLauncherStatus" class="microcopy"></span>
+          <button id="copyAccess" type="button" disabled>Copy address</button>
+          <span id="copyAccessStatus" class="microcopy"></span>
         </div>
       </div>
 

@@ -19,7 +19,6 @@ import (
 	"os"
 	"os/signal"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,12 +29,13 @@ import (
 	"github.com/thevariableK/Octo-Potato/internal/access"
 	"github.com/thevariableK/Octo-Potato/internal/forward"
 	"github.com/thevariableK/Octo-Potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/joinplan"
 	"github.com/thevariableK/Octo-Potato/internal/session"
 )
 
 const (
-	defaultTCP = "6969"
-	defaultUDP = "25565"
+	defaultTCP = invite.DefaultTCP
+	defaultUDP = invite.DefaultUDP
 
 	// udpIdle is how long a quiet UDP flow survives, on both ends. Fika is
 	// silent in menus, and an expired flow comes back from a new source port
@@ -124,16 +124,7 @@ examples:
 `)
 }
 
-func joinPorts(p []uint16) string {
-	if len(p) == 0 {
-		return "none"
-	}
-	s := make([]string, len(p))
-	for i, x := range p {
-		s[i] = strconv.Itoa(int(x))
-	}
-	return strings.Join(s, ",")
-}
+func joinPorts(p []uint16) string { return joinplan.PortList(p) }
 
 // pickBackend validates host -backend: it must be one of the shared TCP
 // ports. Zero means the first TCP port (or none if no TCP is shared).
@@ -358,15 +349,6 @@ func logPeers(s *tailcat.Server, store *access.Store) {
 	}
 }
 
-// joinPortsFor picks the ports to forward: the invite's, unless the user
-// set the flag explicitly; the built-in default for invites without ports.
-func joinPortsFor(flagVal string, explicit bool, fromInvite []uint16, hasPorts bool) ([]uint16, error) {
-	if explicit || !hasPorts {
-		return invite.ParsePorts(flagVal)
-	}
-	return fromInvite, nil
-}
-
 func runJoin(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("join", flag.ExitOnError)
 	tcpFlag := fs.String("tcp", defaultTCP, "comma-separated TCP ports to forward (default: from the invite)")
@@ -395,22 +377,25 @@ func runJoin(ctx context.Context, args []string) error {
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
-	plan, err := planJoin(inv, *tcpFlag, *udpFlag, set)
+	plan, err := joinplan.Resolve(inv, *tcpFlag, *udpFlag, set)
+	if errors.Is(err, joinplan.ErrDamaged) {
+		return fmt.Errorf("%w, or give the ports with -tcp and -udp", err)
+	}
 	if err != nil {
 		return err
 	}
-	tcpPorts, udpPorts := plan.tcp, plan.udp
+	tcpPorts, udpPorts := plan.TCP, plan.UDP
 	switch {
 	case inv.Warning != "" && !inv.HasPorts && !inv.Tagged:
 		log.Printf("warning: %s; using default ports", inv.Warning)
 	case inv.Warning != "":
 		log.Printf("warning: %s", inv.Warning) // e.g. a bad backend port; the invite's ports still apply
 	}
-	if l := plan.appLabel(); l != "" {
+	if l := plan.AppLabel(); l != "" {
 		log.Printf("app: %s", l)
 	}
-	if plan.note != "" {
-		log.Printf("note: %s", plan.note)
+	if plan.Note != "" {
+		log.Printf("note: %s", plan.Note)
 	}
 	if len(tcpPorts) == 0 && len(udpPorts) == 0 {
 		return errors.New("nothing to forward: no TCP or UDP ports from the invite or flags")
@@ -551,7 +536,7 @@ func runJoin(ctx context.Context, args []string) error {
 	if show.IsUnspecified() {
 		show = netip.MustParseAddr("127.0.0.1")
 	}
-	plan.offer(ctx, show, *sptFlag, set["spt"])
+	offer(ctx, plan, show, *sptFlag, set["spt"])
 	fmt.Println()
 
 	select {

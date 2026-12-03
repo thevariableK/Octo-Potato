@@ -431,6 +431,12 @@ textarea:focus {
   line-height: 1.5;
 }
 
+.invite-preview { margin-top: 10px; }
+.invite-preview p { margin: 2px 0; overflow-wrap: anywhere; }
+.invite-preview span { color: var(--dim); }
+.invite-preview .note { color: var(--warning); }
+.access-help { margin: 8px 0 0; }
+
 .log-panel {
   border-radius: 0 0 8px 8px;
   padding: 0;

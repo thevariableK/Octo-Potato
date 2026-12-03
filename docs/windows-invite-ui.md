@@ -30,9 +30,9 @@ The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each 
 ### Join
 
 1. A friend clicks a `potato://` link or pastes an invite.
-2. The UI fills the Join screen but never starts networking automatically.
+2. The UI fills the Join screen but never starts networking automatically. Under the invite it shows what joining will do: the host ID (the host's window shows the same one), the app, the local ports, the next step and any notes. These come from the same plan `potato link` previews and `potato join` follows (package `internal/joinplan`). An app-tagged invite whose ports were lost is refused here, before the CLI starts.
 3. Pressing Join Server starts `potato join -- <invite>`.
-4. Once the CLI reports forwarding, the UI shows and can copy the launcher address.
+4. Once the CLI reports forwarding, the UI shows the address to use and can copy it, headed by what it is for: the SPT launcher address for Fika and older untagged invites, a browser address for Jellyfin, the game's address for Factorio, or plain protocol-labeled addresses for custom ports and apps this build doesn't know.
 5. Reconnect, approval-wait, and path-change messages remain visible in the signal log.
 6. A link clicked while a join is running is ignored, so it cannot disturb the live session.
 

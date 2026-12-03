@@ -39,6 +39,15 @@ const Version = 1
 
 const prefix = Scheme + "://join/"
 
+// DefaultTCP and DefaultUDP are the ports an invite without a port list
+// means: a bare address, or a link from before invites carried ports. They
+// are those of the first test target, SPT/Tushonka + Fika, and plain
+// `potato host` still shares them.
+const (
+	DefaultTCP = "6969"
+	DefaultUDP = "25565"
+)
+
 // Invite is a parsed join link.
 type Invite struct {
 	Addr tailcat.Addr
