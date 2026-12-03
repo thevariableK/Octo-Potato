@@ -25,8 +25,9 @@ type Info struct {
 	Catalog string `json:"catalog"`
 	// Lists is the schema of `potato apps -json` and `potato shares -json`.
 	Lists int `json:"lists"`
-	// Events is the schema of the host and join event stream; 0 while the
-	// CLI has none and programs read its log lines.
+	// Events is the highest event stream schema the CLI can emit with
+	// -events json; 0 while it has none. Log lines stay the default, so a
+	// program needs at least the schema it reads, not an exact match.
 	Events int `json:"events"`
 }
 
@@ -81,13 +82,12 @@ type Mismatch struct {
 func (m *Mismatch) Error() string { return m.Reason }
 
 // Check reports why this program can't use the CLI described by cli, or
-// nil. eventsWanted is the event schema this program reads (0: log lines).
+// nil. eventsWanted is the event schema this program reads (0: log lines);
+// a CLI that can also emit newer ones is fine.
 func Check(cli Info, eventsWanted int) error {
 	switch {
 	case cli.Schema > Schema:
 		return &Mismatch{Newer: true, Reason: fmt.Sprintf("it reports its abilities in a newer format (%d) than this program reads (%d)", cli.Schema, Schema)}
-	case cli.Events > eventsWanted:
-		return &Mismatch{Newer: true, Reason: fmt.Sprintf("it speaks event schema %d; this program reads %d", cli.Events, eventsWanted)}
 	case cli.Events < eventsWanted:
 		return &Mismatch{Older: true, Reason: fmt.Sprintf("it speaks event schema %d; this program needs %d", cli.Events, eventsWanted)}
 	case cli.Catalog == "" || cli.Catalog != apps.Revision():

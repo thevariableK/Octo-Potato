@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,8 +23,22 @@ var version string
 // lines, until it consumes `-events json`.
 const eventsWanted = 0
 
-// capsTimeout bounds `potato version -json`, which does no work.
-const capsTimeout = 10 * time.Second
+// capsTimeout bounds `potato version -json`, which does no work (a first
+// run may still wait on an antivirus scan). A variable for tests.
+var capsTimeout = 10 * time.Second
+
+// maxCapsOutput bounds what the query's output is read into.
+const maxCapsOutput = 64 * 1024
+
+// cappedBuffer keeps the first maxCapsOutput bytes written to it.
+type cappedBuffer struct{ bytes.Buffer }
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if room := maxCapsOutput - b.Len(); room > 0 {
+		b.Buffer.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
 
 // compatCheck remembers that the CLI at a path passed the check, until the
 // file changes.
@@ -45,20 +60,30 @@ func (c *compatCheck) ensure(ctx context.Context, path string, prefix []string) 
 		return nil
 	}
 	c.path = ""
-	ctx, cancel := context.WithTimeout(ctx, capsTimeout)
+	name := filepath.Base(path)
+	qctx, cancel := context.WithTimeout(ctx, capsTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, append(append([]string(nil), prefix...), "version", "-json")...)
+	cmd := exec.CommandContext(qctx, path, append(append([]string(nil), prefix...), "version", "-json")...)
 	hideConsole(cmd)
-	var out bytes.Buffer
+	var out cappedBuffer
 	cmd.Stdout = &out
 	cmd.WaitDelay = time.Second
-	if err := cmd.Run(); err != nil && out.Len() == 0 {
-		// A CLI from before the query rejects nothing (it prints its
-		// version as text); failing to run at all is reported as such.
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) {
-			return fmt.Errorf("couldn't check %s: %w", path, err)
-		}
+	runErr := cmd.Run()
+	var exitErr *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case qctx.Err() != nil:
+		return fmt.Errorf("couldn't check %s: it didn't answer within %v; try again", name, capsTimeout)
+	case runErr == nil:
+		// A CLI from before the query prints its version as text, which
+		// Parse reports as too old.
+	case errors.As(runErr, &exitErr) && exitErr.ExitCode() == 2 && out.Len() == 0:
+		// One from before `potato version` prints usage and exits 2.
+	case errors.As(runErr, &exitErr):
+		return fmt.Errorf("couldn't check %s: it failed (%v)", name, runErr)
+	default:
+		return fmt.Errorf("couldn't check %s: %v", name, innermost(runErr))
 	}
 	info, err := compat.Parse(out.Bytes())
 	if err == nil {
@@ -71,6 +96,20 @@ func (c *compatCheck) ensure(ctx context.Context, path string, prefix []string) 
 		c.path, c.size, c.mod = path, st.Size(), st.ModTime()
 	}
 	return nil
+}
+
+// innermost drops the path that exec and file errors carry: the message
+// lands in the visible log.
+func innermost(err error) error {
+	var ee *exec.Error
+	if errors.As(err, &ee) {
+		return ee.Err
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
 }
 
 // describeMismatch says which program to update. It names the executable
@@ -86,9 +125,9 @@ func describeMismatch(path string, cli compat.Info, err error) error {
 	if errors.As(err, &m) {
 		switch {
 		case m.Older:
-			what = "Update potato.exe to this window's release"
+			what = fmt.Sprintf("Update %s to this window's release", filepath.Base(path))
 		case m.Newer:
-			what = "Update this window (potato-ui) to potato.exe's release"
+			what = fmt.Sprintf("Update this window (potato-ui) to %s's release", filepath.Base(path))
 		}
 	}
 	return fmt.Errorf("%s (%s) doesn't match this window (%s): %v. %s", filepath.Base(path), cliBuild, ui, err, what)

@@ -31,9 +31,15 @@ func TestCheck(t *testing.T) {
 	if err := Check(current(), 0); err != nil {
 		t.Fatalf("a matching CLI: %v", err)
 	}
-	newerSchema, newerEvents, olderEvents, otherCatalog, noCatalog := current(), current(), current(), current(), current()
+	// A CLI that can also emit a newer event stream still writes the log
+	// lines (or older events) this program reads.
+	ahead := current()
+	ahead.Events = 2
+	if err := Check(ahead, 1); err != nil {
+		t.Errorf("a CLI with newer events: %v", err)
+	}
+	newerSchema, olderEvents, otherCatalog, noCatalog := current(), current(), current(), current()
 	newerSchema.Schema = Schema + 1
-	newerEvents.Events = 2
 	olderEvents.Events = 0
 	otherCatalog.Catalog = "000000000000"
 	noCatalog.Catalog = ""
@@ -45,7 +51,6 @@ func TestCheck(t *testing.T) {
 		says         string
 	}{
 		{"newer schema", newerSchema, 0, false, true, "newer format"},
-		{"newer events", newerEvents, 1, false, true, "event schema 2"},
 		{"older events", olderEvents, 1, true, false, "needs 1"},
 		{"other catalog", otherCatalog, 0, false, false, "000000000000"},
 		{"no catalog", noCatalog, 0, false, false, "none"},
