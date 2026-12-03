@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -380,6 +381,36 @@ func TestSharesListIsReadOnly(t *testing.T) {
 			t.Errorf("busy row should count 1 friend: %q", l)
 		}
 	}
+	// The JSON form lists the same shares, for the companion.
+	out.Reset()
+	if err := runSharesCmd([]string{"-json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var list sharesList
+	if err := json.Unmarshal(out.Bytes(), &list); err != nil {
+		t.Fatalf("%v:\n%s", err, out.String())
+	}
+	if list.Schema != listSchema || len(list.Shares) != 4 {
+		t.Fatalf("schema %d, %d shares:\n%s", list.Schema, len(list.Shares), out.String())
+	}
+	byName := map[string]shareInfo{}
+	for _, s := range list.Shares {
+		byName[s.Name] = s
+	}
+	if d := byName[""]; !d.Default || d.Status != "stopped" || d.Record == nil || d.Record.App != appCustom || d.Dir != configDir() {
+		t.Errorf("default share: %+v", d)
+	}
+	if b := byName["busy"]; b.Status != "running" || b.Friends == nil || *b.Friends != 1 || b.Record == nil ||
+		b.Record.Target != "127.0.0.1" || len(b.Record.Ports) != 2 || b.Record.Primary == nil || b.Record.Primary.Port != 6969 {
+		t.Errorf("busy share: %+v", b)
+	}
+	if i := byName["idle"]; i.Record != nil || i.RecordError != "record-invalid" || i.Default {
+		t.Errorf("idle share: %+v", i)
+	}
+	if f := byName["fresh"]; f.Record != nil || f.RecordError != "" || f.Status != "stopped" {
+		t.Errorf("fresh share: %+v", f)
+	}
+
 	if b, _ := os.ReadFile(staging); string(b) != "staged" {
 		t.Error("listing touched a rotation in progress")
 	}

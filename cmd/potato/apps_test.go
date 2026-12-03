@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/netip"
@@ -14,6 +15,7 @@ import (
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 
+	"github.com/thevariableK/Octo-Potato/internal/apps"
 	"github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/joinplan"
 )
@@ -254,6 +256,26 @@ func TestAppsCommand(t *testing.T) {
 	for _, want := range []string{"jellyfin", "Factorio", "backend on TCP 6969, raid on UDP 25565", "custom"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("apps output lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestAppsJSON(t *testing.T) {
+	var out strings.Builder
+	if err := runAppsCmd([]string{"-json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var list appsList
+	if err := json.Unmarshal([]byte(out.String()), &list); err != nil {
+		t.Fatalf("%v:\n%s", err, out.String())
+	}
+	if list.Schema != listSchema || list.Catalog == "" || list.Catalog != apps.Revision() || len(list.Apps) != len(apps.All()) {
+		t.Fatalf("schema %d, catalog %q, %d apps", list.Schema, list.Catalog, len(list.Apps))
+	}
+	for i, p := range apps.All() {
+		got := list.Apps[i]
+		if got.ID != p.ID || got.Name != p.Name || got.Action.Kind != p.Action.Kind || len(got.Endpoints) != len(p.Endpoints) || got.Status != p.Status {
+			t.Errorf("app %d: %+v, want %+v", i, got, p)
 		}
 	}
 }

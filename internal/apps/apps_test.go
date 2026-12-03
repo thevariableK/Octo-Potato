@@ -131,6 +131,19 @@ func TestValidation(t *testing.T) {
 	}
 }
 
+func TestRevision(t *testing.T) {
+	r := Revision()
+	if len(r) != 12 || r != revisionOf(All()) {
+		t.Fatalf("revision %q", r)
+	}
+	// It follows the content, not the file layout.
+	changed := All()
+	changed[0].Status = StatusTested
+	if revisionOf(changed) == r {
+		t.Error("revision ignores a changed status")
+	}
+}
+
 func TestValidID(t *testing.T) {
 	for _, id := range []string{"fika", "a", "my-app2", strings.Repeat("a", 32)} {
 		if !ValidID(id) {

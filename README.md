@@ -132,6 +132,11 @@ friends at a new `-target`, or at ports they couldn't reach before, needs
 share even with no saved approvals. Only one potato can run a given share (or
 the default identity) at a time.
 
+`potato shares -json` and `potato apps -json` print the same lists as JSON
+for programs such as the companion. Each starts with a `schema` number, which
+changes only if a field is removed or redefined; `apps -json` also carries a
+`catalog` revision that changes whenever the app catalog does.
+
 **Upgrading from an earlier potato.** Plain `potato host` keeps using
 `host-key.json` and `friends.json` as before, so your invite and approvals
 carry over. It now also saves what it shares in `share.json` next to them and

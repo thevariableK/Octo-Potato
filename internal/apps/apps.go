@@ -11,7 +11,9 @@ package apps
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -192,9 +194,30 @@ func (p Profile) URL(addr netip.AddrPort) string {
 var (
 	profiles []Profile
 	loadErr  error
+	revision string
 )
 
-func init() { profiles, loadErr = load(catalogFS) }
+func init() {
+	profiles, loadErr = load(catalogFS)
+	if loadErr == nil {
+		revision = revisionOf(profiles)
+	}
+}
+
+// Revision identifies the catalog's contents, so a program using the CLI
+// can tell whether both use the same catalog. It is a hash of the parsed
+// profiles, not the files, so line endings and formatting don't change it.
+// It is "" when the catalog failed validation.
+func Revision() string { return revision }
+
+func revisionOf(ps []Profile) string {
+	b, err := json.Marshal(ps)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:6])
+}
 
 // Err reports a catalog that failed validation. Its tests make that a
 // build-time failure; at run time, every lookup then misses.
