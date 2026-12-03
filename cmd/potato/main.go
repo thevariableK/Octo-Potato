@@ -307,6 +307,13 @@ func runHost(ctx context.Context, args []string) error {
 	fmt.Printf("Type `help` for commands.\n\n")
 
 	go runConsole(os.Stdin, os.Stdout, store, s, *open)
+	if len(tcpPorts) > 0 {
+		what := "your server"
+		if hs.profile != nil {
+			what = hs.profile.Name
+		}
+		go watchReady(ctx, log.Printf, target, checkReady(log.Printf, target, tcpPorts, what), readyRecheck)
+	}
 
 	var lastOversize uint64
 	t := time.NewTicker(30 * time.Second)

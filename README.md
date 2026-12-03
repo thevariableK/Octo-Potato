@@ -78,6 +78,12 @@ Treat the invite like a password: anyone who has it can ask to join, or,
 with `-open`, simply join. The banner also shows your **host ID**; friends see
 the same ID before joining.
 
+Then potato tries one connection to each shared TCP port on the target. If
+one fails, it logs the address and why (for example, nothing is listening
+there yet), keeps checking every 10 seconds, and logs when the port starts
+accepting connections. That only shows something is listening, not that it's
+the right app or that the app is ready. UDP ports can't be checked this way.
+
 The defaults, if you give neither `-app` nor `-tcp`/`-udp`, are TCP 6969 and
 UDP 25565, the ports of the first test target (potato says so when it uses
 them). Giving only one of `-tcp` and `-udp` shares only that protocol. The invite carries the shared ports
