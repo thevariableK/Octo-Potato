@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/thevariableK/Octo-Potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/joinplan"
 	"github.com/thevariableK/Octo-Potato/internal/protocol"
 	"github.com/thevariableK/Octo-Potato/internal/settings"
 )
@@ -32,10 +33,30 @@ type ThemeOption struct {
 
 // TunnelState describes one host or join process in the UI.
 type TunnelState struct {
-	Phase           string `json:"phase"`
-	Message         string `json:"message,omitempty"`
-	Invite          string `json:"invite,omitempty"`
-	LauncherAddress string `json:"launcherAddress,omitempty"`
+	Phase   string `json:"phase"`
+	Message string `json:"message,omitempty"`
+	Invite  string `json:"invite,omitempty"`
+	// AccessLabel, Access and AccessHelp say what a joined friend uses
+	// once forwarding works, from the same plan `potato join` follows: the
+	// SPT launcher address, a browser address, or plain addresses.
+	AccessLabel string `json:"accessLabel,omitempty"`
+	Access      string `json:"access,omitempty"`
+	AccessHelp  string `json:"accessHelp,omitempty"`
+}
+
+// InvitePreview is what joining some invite text would do. Error is set,
+// and the rest empty, when the text can't be joined. Text is the text it
+// describes, so the Join screen shows it only while the box still holds
+// exactly that.
+type InvitePreview struct {
+	Text   string   `json:"text"`
+	HostID string   `json:"hostID,omitempty"`
+	App    string   `json:"app,omitempty"`
+	TCP    string   `json:"tcp,omitempty"`
+	UDP    string   `json:"udp,omitempty"`
+	Then   string   `json:"then,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
+	Error  string   `json:"error,omitempty"`
 }
 
 // UIState is the complete state rendered by the frontend.
@@ -47,8 +68,6 @@ type UIState struct {
 	ProtocolSupported   bool          `json:"protocolSupported"`
 	Invite              string        `json:"invite"`
 	InviteFromLink      bool          `json:"inviteFromLink"`
-	InviteTCP           string        `json:"inviteTCP"`
-	InviteUDP           string        `json:"inviteUDP"`
 	Host                TunnelState   `json:"host"`
 	Join                TunnelState   `json:"join"`
 	PendingFriends      []string      `json:"pendingFriends"`
@@ -251,21 +270,40 @@ func portList(ports []uint16) string {
 	return strings.Join(parts, ", ")
 }
 
-// setInvitePorts records which local ports joining inv would open, so the
-// Join screen shows the invite's ports and not fixed defaults.
-func setInvitePorts(state *UIState, inv invite.Invite, ok bool) {
-	state.InviteTCP, state.InviteUDP = "", ""
-	if !ok || (inv.Tagged && !inv.HasPorts) {
-		// A new invite that lost its ports has none to show; the CLI
-		// refuses to guess them.
-		return
+// joinBind is where `potato join` listens when the companion starts it.
+var joinBind = netip.MustParseAddr("127.0.0.1")
+
+// planInvite resolves pasted or clicked invite text the way `potato join`
+// will, with no port flags: the companion never passes any.
+func planInvite(text string) (joinplan.Plan, error) {
+	inv, err := invite.Parse(text)
+	if err != nil {
+		return joinplan.Plan{}, err
 	}
-	tcp, udp := inv.TCP, inv.UDP
-	if !inv.HasPorts {
-		// An invite from before ports were carried means the CLI defaults.
-		tcp, udp = []uint16{6969}, []uint16{25565}
+	return joinplan.Resolve(inv, invite.DefaultTCP, invite.DefaultUDP, nil)
+}
+
+// PreviewInvite says what joining text would do: the host ID, app, local
+// ports, next step and notes, from the plan the CLI follows. It changes
+// nothing. The Join screen asks again whenever the invite box changes, and
+// keeps Join disabled until the preview for the box's exact text is shown,
+// so nothing is joined unseen.
+func (s *PotatoService) PreviewInvite(text string) InvitePreview {
+	p := InvitePreview{Text: text}
+	if strings.TrimSpace(text) == "" {
+		return p
 	}
-	state.InviteTCP, state.InviteUDP = portList(tcp), portList(udp)
+	plan, err := planInvite(text)
+	if err != nil {
+		p.Error = err.Error()
+		return p
+	}
+	p.HostID = joinplan.HostID(plan.Invite.Addr)
+	p.App = plan.AppLabel()
+	p.TCP, p.UDP = portList(plan.TCP), portList(plan.UDP)
+	p.Then = plan.Then(joinBind)
+	p.Notes = plan.Notes()
+	return p
 }
 
 func (s *PotatoService) currentHost(id int64) bool {
@@ -477,22 +515,7 @@ func (s *PotatoService) DenyFriend(id string) error {
 	return s.answerFriend(id, "deny")
 }
 
-func launcherAddress(inv invite.Invite) string {
-	if inv.Tagged && !inv.HasPorts {
-		return ""
-	}
-	tcp := inv.TCP
-	if !inv.HasPorts {
-		tcp = []uint16{6969}
-	}
-	backend := inv.BackendPort(tcp)
-	if backend == 0 {
-		return ""
-	}
-	return netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), backend).String()
-}
-
-func (s *PotatoService) handleJoinLine(id int64, inv invite.Invite, line string) {
+func (s *PotatoService) handleJoinLine(id int64, plan joinplan.Plan, line string) {
 	shown := redactInvites(line)
 	s.emitLog("join", shown)
 	s.mu.Lock()
@@ -504,7 +527,8 @@ func (s *PotatoService) handleJoinLine(id int64, inv invite.Invite, line string)
 		return
 	}
 	if s.joinID == id && s.state.Join.Phase == PhaseStarting {
-		s.state.Join = TunnelState{Phase: PhaseReady, Message: "forwarding", LauncherAddress: launcherAddress(inv)}
+		a := plan.Access(joinBind)
+		s.state.Join = TunnelState{Phase: PhaseReady, Message: "forwarding", AccessLabel: a.Label, Access: a.Text, AccessHelp: a.Help}
 	}
 	state := s.snapshotLocked()
 	s.mu.Unlock()
@@ -538,7 +562,7 @@ func joinArgument(inviteText string) (string, error) {
 // StartJoin validates inviteText and starts the CLI only after this explicit
 // confirmation action. Presenting a URI never calls this method by itself.
 func (s *PotatoService) StartJoin(inviteText string) error {
-	inv, err := invite.Parse(inviteText)
+	plan, err := planInvite(inviteText)
 	if err != nil {
 		s.update(func(state *UIState) {
 			if state.Join.Phase != PhaseIdle && state.Join.Phase != PhaseError {
@@ -547,7 +571,6 @@ func (s *PotatoService) StartJoin(inviteText string) error {
 			}
 			state.Invite = inviteText
 			state.InviteFromLink = false
-			setInvitePorts(state, inv, false)
 			state.Join = TunnelState{Phase: PhaseError, Message: err.Error()}
 		})
 		return err
@@ -571,14 +594,15 @@ func (s *PotatoService) StartJoin(inviteText string) error {
 	s.joinID = id
 	s.joinDone = make(chan struct{})
 	s.joinLast = ""
+	// Still "from a link" only if it is the clicked link's text.
+	s.state.InviteFromLink = s.state.InviteFromLink && s.state.Invite == inviteText
 	s.state.Invite = inviteText
-	setInvitePorts(&s.state, inv, true)
 	s.state.Join = TunnelState{Phase: PhaseStarting, Message: "connecting; host approval may be required"}
 	state := s.snapshotLocked()
 	s.mu.Unlock()
 	s.emit(state)
 
-	proc, err := s.deps.Runner.StartJoin(ctx, joinArg, func(line string) { s.handleJoinLine(id, inv, line) })
+	proc, err := s.deps.Runner.StartJoin(ctx, joinArg, func(line string) { s.handleJoinLine(id, plan, line) })
 	if err != nil {
 		s.finishJoin(id, ctx.Err() != nil, fmt.Errorf("couldn't start potato: %w", err))
 		cancel()
@@ -628,7 +652,7 @@ func (s *PotatoService) StopJoin() {
 // PresentInvite stores an externally launched invite for confirmation. It is
 // deliberately side-effect free with respect to networking.
 func (s *PotatoService) PresentInvite(inviteText string) {
-	inv, err := invite.Parse(inviteText)
+	_, err := planInvite(inviteText)
 	s.update(func(state *UIState) {
 		if state.Join.Phase != PhaseIdle && state.Join.Phase != PhaseError {
 			// A join is running. Leave it, and what the screen says about
@@ -637,7 +661,6 @@ func (s *PotatoService) PresentInvite(inviteText string) {
 		}
 		state.Invite = inviteText
 		state.InviteFromLink = true
-		setInvitePorts(state, inv, err == nil)
 		if err != nil {
 			state.Join = TunnelState{Phase: PhaseError, Message: err.Error()}
 		} else {

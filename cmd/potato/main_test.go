@@ -5,7 +5,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -178,25 +177,5 @@ func TestCheckTarget(t *testing.T) {
 		if err := checkTarget(netip.MustParseAddr(addr)); (err == nil) != ok {
 			t.Errorf("checkTarget(%s) = %v, want ok=%v", addr, err, ok)
 		}
-	}
-}
-
-func TestJoinPortsFor(t *testing.T) {
-	inv := []uint16{7000}
-	got, _ := joinPortsFor("6969", false, inv, true)
-	if !slices.Equal(got, inv) {
-		t.Errorf("invite ports not used: %v", got)
-	}
-	got, _ = joinPortsFor("6969", true, inv, true)
-	if !slices.Equal(got, []uint16{6969}) {
-		t.Errorf("explicit flag not honored: %v", got)
-	}
-	got, _ = joinPortsFor("6969", false, nil, false)
-	if !slices.Equal(got, []uint16{6969}) {
-		t.Errorf("default not used for portless invite: %v", got)
-	}
-	got, _ = joinPortsFor("25565", false, nil, true)
-	if len(got) != 0 {
-		t.Errorf("invite sharing no UDP should forward none, got %v", got)
 	}
 }

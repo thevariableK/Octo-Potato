@@ -13,6 +13,7 @@ const api = {
   SendHostCommand: (...args) => runtime.Call.ByName('main.PotatoService.SendHostCommand', ...args),
   ApproveFriend: (...args) => runtime.Call.ByName('main.PotatoService.ApproveFriend', ...args),
   DenyFriend: (...args) => runtime.Call.ByName('main.PotatoService.DenyFriend', ...args),
+  PreviewInvite: (...args) => runtime.Call.ByName('main.PotatoService.PreviewInvite', ...args),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -45,9 +46,12 @@ const els = {
   stopJoin: $('stopJoin'),
   joinTCP: $('joinTCP'),
   joinUDP: $('joinUDP'),
-  launcherAddress: $('launcherAddress'),
-  copyLauncher: $('copyLauncher'),
-  copyLauncherStatus: $('copyLauncherStatus'),
+  invitePreview: $('invitePreview'),
+  accessLabel: $('accessLabel'),
+  accessAddress: $('accessAddress'),
+  accessHelp: $('accessHelp'),
+  copyAccess: $('copyAccess'),
+  copyAccessStatus: $('copyAccessStatus'),
   protocolStatus: $('protocolStatus'),
   registerProtocol: $('registerProtocol'),
   unregisterProtocol: $('unregisterProtocol'),
@@ -125,6 +129,85 @@ function setSecret(el, value, emptyText) {
 }
 
 
+// The invite preview always describes the exact text in the invite box:
+// the backend resolves it with the same plan `potato join` follows, and
+// each answer carries the text it describes. Join stays disabled until the
+// box's current text has been previewed, so nothing is joined unseen.
+let invitePreview = null; // the last answer, for invitePreview.text
+let pendingText = null; // text whose answer is awaited
+let previewTimer = 0;
+let previewSeq = 0;
+
+function currentPreview() {
+  return invitePreview && invitePreview.text === els.inviteInput.value ? invitePreview : null;
+}
+
+function updateJoinControls() {
+  const preview = currentPreview();
+  const text = els.inviteInput.value;
+  els.startJoin.disabled = activePhase(currentState?.join?.phase) || !text.trim() || !preview || Boolean(preview.error);
+  // The badge vouches for the box's text only while it is the clicked link.
+  els.linkBadge.hidden = !(currentState?.inviteFromLink && text === (currentState?.invite || ''));
+}
+
+// renderInvitePreview shows the preview for the box's text, or nothing
+// while it is being worked out. Text only: nothing from an invite is ever
+// parsed as markup.
+function renderInvitePreview() {
+  const preview = currentPreview();
+  const rows = [];
+  if (preview?.error) rows.push(["Can't join", preview.error, 'note']);
+  if (preview?.hostID) rows.push(['Host ID', preview.hostID, '']);
+  if (preview?.app) rows.push(['App', preview.app, '']);
+  if (preview?.then) rows.push(['Then', preview.then, '']);
+  for (const note of preview?.notes || []) rows.push(['Note', note, 'note']);
+  els.invitePreview.textContent = '';
+  for (const [label, value, cls] of rows) {
+    const line = document.createElement('p');
+    if (cls) line.className = cls;
+    const name = document.createElement('span');
+    name.textContent = `${label}: `;
+    line.append(name, document.createTextNode(value));
+    els.invitePreview.append(line);
+  }
+  els.invitePreview.hidden = rows.length === 0;
+  els.joinTCP.textContent = preview?.tcp || '-';
+  els.joinUDP.textContent = preview?.udp || '-';
+  updateJoinControls();
+}
+
+// requestPreview asks for the box's text to be previewed, shortly after
+// typing stops. It is called on every state update too, so it only starts
+// a request when the text changed: frequent updates must not keep putting
+// one off. Answers for older text are dropped.
+function requestPreview() {
+  renderInvitePreview();
+  const text = els.inviteInput.value;
+  const shown = currentPreview();
+  if ((shown && !shown.retry) || text === pendingText) return;
+  window.clearTimeout(previewTimer);
+  pendingText = text;
+  previewTimer = window.setTimeout(async () => {
+    const seq = ++previewSeq;
+    let preview;
+    try {
+      preview = await api.PreviewInvite(text);
+      if (preview?.text !== text) {
+        // Text that doesn't survive the trip (half a character, say)
+        // would never match the box; say so instead of waiting forever.
+        preview = { text, error: "this text contains characters potato can't read; paste the invite again" };
+      }
+    } catch (err) {
+      // The call itself failed: show why, and try again on the next update.
+      preview = { text, error: `couldn't check this invite: ${err?.message || err}`, retry: true };
+    }
+    if (pendingText === text) pendingText = null;
+    if (seq !== previewSeq) return;
+    invitePreview = preview;
+    renderInvitePreview();
+  }, 150);
+}
+
 function renderPendingFriends(ids) {
   els.pendingPanel.hidden = !ids || ids.length === 0;
   els.pendingFriends.textContent = '';
@@ -173,14 +256,14 @@ function render(state) {
     lastStateInvite = state.invite || '';
     els.inviteInput.value = lastStateInvite;
   }
-  els.joinTCP.textContent = state.inviteTCP || '-';
-  els.joinUDP.textContent = state.inviteUDP || '-';
   const joinActive = activePhase(state.join?.phase);
-  els.startJoin.disabled = joinActive || !els.inviteInput.value.trim();
   els.stopJoin.disabled = !joinActive;
-  els.linkBadge.hidden = !state.inviteFromLink;
-  setSecret(els.launcherAddress, state.join?.launcherAddress || '', 'Not connected.');
-  els.copyLauncher.disabled = !state.join?.launcherAddress;
+  requestPreview();
+  els.accessLabel.textContent = state.join?.accessLabel || 'Address';
+  setSecret(els.accessAddress, state.join?.access || '', 'Not connected.');
+  els.accessHelp.textContent = state.join?.accessHelp || '';
+  els.accessHelp.hidden = !state.join?.accessHelp;
+  els.copyAccess.disabled = !state.join?.access;
 
   const warnings = [state.settingsWarning, state.registrationWarning].filter(Boolean);
   els.warningBar.hidden = warnings.length === 0;
@@ -230,9 +313,7 @@ els.startJoin.addEventListener('click', () => {
 els.stopJoin.addEventListener('click', () => {
   runAction(() => api.StopJoin(), 'join');
 });
-els.inviteInput.addEventListener('input', () => {
-  els.startJoin.disabled = activePhase(currentState?.join?.phase) || !els.inviteInput.value.trim();
-});
+els.inviteInput.addEventListener('input', requestPreview);
 
 async function copyWithFeedback(text, method, feedbackEl, label) {
   const ok = await method(text);
@@ -243,8 +324,8 @@ async function copyWithFeedback(text, method, feedbackEl, label) {
 els.copyInvite.addEventListener('click', () => {
   runAction(() => copyWithFeedback(currentState?.host?.invite || '', api.CopyText, els.copyInviteStatus, 'invite'), 'clipboard');
 });
-els.copyLauncher.addEventListener('click', () => {
-  runAction(() => copyWithFeedback(currentState?.join?.launcherAddress || '', api.CopyText, els.copyLauncherStatus, 'address'), 'clipboard');
+els.copyAccess.addEventListener('click', () => {
+  runAction(() => copyWithFeedback(currentState?.join?.access || '', api.CopyText, els.copyAccessStatus, 'address'), 'clipboard');
 });
 els.sendHostCommand.addEventListener('click', () => {
   const command = els.hostCommand.value;

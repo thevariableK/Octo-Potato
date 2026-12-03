@@ -12,20 +12,13 @@ import (
 
 	"github.com/tailscale/tailcat"
 
-	"github.com/thevariableK/Octo-Potato/internal/access"
 	"github.com/thevariableK/Octo-Potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/joinplan"
 )
 
-// hostID is the short ID of the host's key in an invite. The host's banner
-// prints the same ID, so a friend can check a clicked link is really from
-// the host they expect.
-func hostID(addr tailcat.Addr) string {
-	ci, err := tailcat.ParseAddr(addr)
-	if err != nil {
-		return "?"
-	}
-	return access.ID(ci.ServerPublic.NodePublic)
-}
+// hostID is the short ID of the host's key in an invite; see
+// joinplan.HostID.
+func hostID(addr tailcat.Addr) string { return joinplan.HostID(addr) }
 
 // runLink handles a clicked potato:// link: the OS starts `potato link
 // <uri>` in a new console window. It confirms before connecting, because a
@@ -82,12 +75,12 @@ func runLink(ctx context.Context, args []string, in io.Reader, out io.Writer) (e
 		return err
 	}
 	// Show exactly what join will do, from the same plan join follows.
-	plan, err := planJoin(inv, defaultTCP, defaultUDP, nil)
+	plan, err := joinplan.Resolve(inv, defaultTCP, defaultUDP, nil)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Join a game server through potato?\n\n")
-	plan.preview(out, netip.MustParseAddr("127.0.0.1"))
+	plan.Preview(out, netip.MustParseAddr("127.0.0.1"))
 	// Default no: the OS can start this from a web page, not only from a
 	// link the friend chose to click.
 	fmt.Fprintf(out, "\nOnly continue if a friend sent you this link. The host's window shows the same host ID.\nJoin? [y/N] ")

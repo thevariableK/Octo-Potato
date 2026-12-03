@@ -16,6 +16,7 @@ import (
 	"tailscale.com/types/key"
 
 	"github.com/thevariableK/Octo-Potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/joinplan"
 	"github.com/thevariableK/Octo-Potato/internal/protocol"
 	"github.com/thevariableK/Octo-Potato/internal/settings"
 )
@@ -366,21 +367,82 @@ func TestLinkDuringJoinLeavesItAlone(t *testing.T) {
 	}
 }
 
-func TestInvitePortsShown(t *testing.T) {
-	s := NewPotatoService(Dependencies{Runner: &fakeRunner{}})
+func appLink(t *testing.T, app string, tcp, udp []uint16) string {
+	t.Helper()
 	ci := tailcat.ConnInfo{
 		ServerPublic: tailcat.NodePublic{NodePublic: key.NewNode().Public()},
 		RegionID:     tailcfg.DERPRegionID(1),
 		PresharedKey: tailcat.NewPresharedKey(),
 	}
-	s.PresentInvite(invite.Format(ci.Addr(), "", []uint16{7777, 8080}, nil, 7777))
-	got := s.State()
-	if got.InviteTCP != "7777, 8080" || got.InviteUDP != "none" {
-		t.Fatalf("ports = %q / %q", got.InviteTCP, got.InviteUDP)
+	return invite.Format(ci.Addr(), app, tcp, udp, 0)
+}
+
+func TestPreviewInvite(t *testing.T) {
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	link := appLink(t, "", []uint16{7777, 8080}, nil)
+	got := s.PreviewInvite(link)
+	inv, _ := invite.Parse(link)
+	if got.Text != link || got.TCP != "7777, 8080" || got.UDP != "none" || got.HostID != joinplan.HostID(inv.Addr) || got.App != "" || got.Error != "" {
+		t.Fatalf("untagged preview: %+v", got)
 	}
-	s.PresentInvite("potato://join/not-valid")
-	if got := s.State(); got.InviteTCP != "" || got.InviteUDP != "" {
-		t.Fatalf("ports kept for a bad invite: %q / %q", got.InviteTCP, got.InviteUDP)
+	// Text around the link, as pasted from chat, previews the same invite.
+	if got := s.PreviewInvite("join me: " + link + " !"); got.HostID != joinplan.HostID(inv.Addr) {
+		t.Fatalf("pasted message preview: %+v", got)
+	}
+
+	got = s.PreviewInvite(appLink(t, "jellyfin", []uint16{8096}, nil))
+	if got.App != "Jellyfin" || got.Then != "open http://127.0.0.1:8096/ in your browser" || got.UDP != "none" {
+		t.Fatalf("jellyfin preview: %+v", got)
+	}
+	got = s.PreviewInvite(appLink(t, "minecraft", nil, []uint16{19132}))
+	if len(got.Notes) != 1 || !strings.Contains(got.Notes[0], "doesn't know") {
+		t.Fatalf("unknown app notes: %q", got.Notes)
+	}
+	got = s.PreviewInvite("potato://join/not-valid")
+	if got.Error == "" || got.HostID != "" || got.TCP != "" {
+		t.Fatalf("bad invite preview: %+v", got)
+	}
+	if got := s.PreviewInvite("  "); got.Error != "" || got.HostID != "" {
+		t.Fatalf("empty box preview: %+v", got)
+	}
+	// Previewing changes nothing.
+	if st := s.State(); st.Invite != "" || st.Join.Phase != PhaseIdle || r.joinStarts != 0 {
+		t.Fatalf("preview changed state: %+v, starts %d", st, r.joinStarts)
+	}
+}
+
+func TestLinkBadgeOnlyForTheLinkJoined(t *testing.T) {
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	s.PresentInvite(testInvite(t))
+	if !s.State().InviteFromLink {
+		t.Fatal("clicked link not marked")
+	}
+	if err := s.StartJoin(testInvite(t)); err != nil {
+		t.Fatal(err)
+	}
+	if s.State().InviteFromLink {
+		t.Error("a pasted invite joined after a click is still marked as the link")
+	}
+}
+
+func TestDamagedTaggedInviteRefused(t *testing.T) {
+	good := appLink(t, "factorio", nil, []uint16{34197})
+	damaged, _, _ := strings.Cut(good, "&tcp=")
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	s.PresentInvite(damaged)
+	got := s.State()
+	if got.Join.Phase != PhaseError || !strings.Contains(got.Join.Message, "fresh invite") {
+		t.Fatalf("damaged invite presented as %+v", got)
+	}
+	// The companion can't pass port flags, so it doesn't suggest them.
+	if strings.Contains(got.Join.Message, "-tcp") {
+		t.Errorf("message suggests flags: %q", got.Join.Message)
+	}
+	if err := s.StartJoin(damaged); !errors.Is(err, joinplan.ErrDamaged) || r.joinStarts != 0 {
+		t.Fatalf("StartJoin: %v, starts %d", err, r.joinStarts)
 	}
 }
 
@@ -403,21 +465,47 @@ func TestJoinRequiresValidInviteAndDoesNotAutoStart(t *testing.T) {
 	}
 }
 
-func TestJoinLifecycleSetsLauncherAddress(t *testing.T) {
+func TestJoinLifecycleSetsAccess(t *testing.T) {
+	for name, tc := range map[string]struct {
+		link        string
+		label, text string
+	}{
+		"untagged": {testInvite(t), "Launcher address", "127.0.0.1:6969"},
+		"fika":     {appLink(t, "fika", []uint16{6969}, []uint16{25565}), "SPT launcher address", "127.0.0.1:6969"},
+		"jellyfin": {appLink(t, "jellyfin", []uint16{8096}, nil), "Browser address", "http://127.0.0.1:8096/"},
+		"factorio": {appLink(t, "factorio", nil, []uint16{34197}), "Factorio address", "127.0.0.1:34197"},
+		"custom":   {appLink(t, "custom", []uint16{7777}, nil), "TCP address", "127.0.0.1:7777"},
+		"unknown":  {appLink(t, "minecraft", nil, []uint16{19132, 19133}), "Addresses", "UDP 127.0.0.1:19132, UDP 127.0.0.1:19133"},
+	} {
+		r := &fakeRunner{}
+		s := NewPotatoService(Dependencies{Runner: r})
+		if err := s.StartJoin(tc.link); err != nil {
+			t.Fatalf("%s: StartJoin: %v", name, err)
+		}
+		r.emitJoin("Forwarding TCP 6969 and UDP 25565 on 127.0.0.1.")
+		waitFor(t, "join ready", func() bool { return s.State().Join.Phase == PhaseReady })
+		j := s.State().Join
+		if j.AccessLabel != tc.label || j.Access != tc.text {
+			t.Errorf("%s: access %q %q, want %q %q", name, j.AccessLabel, j.Access, tc.label, tc.text)
+		}
+		if name != "untagged" && j.AccessHelp == "" {
+			t.Errorf("%s: no directions", name)
+		}
+		s.StopJoin()
+		r.joinProc.waitCh <- errors.New("killed")
+		waitFor(t, "join idle", func() bool { return s.State().Join.Phase == PhaseIdle })
+		if j := s.State().Join; j.Access != "" {
+			t.Errorf("%s: access kept after stop: %q", name, j.Access)
+		}
+	}
+}
+
+func TestNoPortInviteRefused(t *testing.T) {
 	r := &fakeRunner{}
 	s := NewPotatoService(Dependencies{Runner: r})
-	link := testInvite(t)
-	if err := s.StartJoin(link); err != nil {
-		t.Fatalf("StartJoin: %v", err)
+	if err := s.StartJoin(appLink(t, "custom", nil, nil)); !errors.Is(err, joinplan.ErrNoPorts) || r.joinStarts != 0 {
+		t.Fatalf("StartJoin: %v, starts %d", err, r.joinStarts)
 	}
-	r.emitJoin("Forwarding TCP 6969 and UDP 25565 on 127.0.0.1.")
-	waitFor(t, "join ready", func() bool { return s.State().Join.Phase == PhaseReady })
-	if got := s.State().Join.LauncherAddress; got != "127.0.0.1:6969" {
-		t.Fatalf("launcher address = %q", got)
-	}
-	s.StopJoin()
-	r.joinProc.waitCh <- errors.New("killed")
-	waitFor(t, "join idle", func() bool { return s.State().Join.Phase == PhaseIdle })
 }
 
 type memorySettings struct {
