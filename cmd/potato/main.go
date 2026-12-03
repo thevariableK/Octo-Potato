@@ -71,8 +71,7 @@ func main() {
 	case "uninstall":
 		err = runUninstall(os.Args[2:])
 	case "version", "-version", "--version":
-		fmt.Println("potato " + buildVersion())
-		return
+		err = runVersion(os.Args[2:], os.Stdout)
 	case "launcher":
 		err = runLauncherCmd(os.Args[2:])
 	case "apps":
@@ -114,7 +113,8 @@ func usage() {
             [-spt folder|off] [-udp-stats] <invite>
   potato link <potato://invite>
                        confirm a clicked invite, then join (used by install)
-  potato version       print which build this is
+  potato version [-json]
+                       print which build this is (-json: and what it supports)
   potato install       make potato:// links open potato (Windows, no admin needed)
   potato uninstall     undo install
   potato launcher remove [-spt folder] [-dry-run]

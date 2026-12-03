@@ -1,6 +1,13 @@
 package main
 
-import "runtime/debug"
+import (
+	"flag"
+	"fmt"
+	"io"
+
+	"github.com/thevariableK/Octo-Potato/internal/apps"
+	"github.com/thevariableK/Octo-Potato/internal/compat"
+)
 
 // version is set at build time by the release and CI workflows
 // (-ldflags "-X main.version=..."). Local builds leave it empty.
@@ -8,29 +15,27 @@ var version string
 
 // buildVersion is the version to report: the stamped one, or for local
 // builds "dev" plus the commit Go recorded, if any.
-func buildVersion() string {
-	if version != "" {
-		return version
+func buildVersion() string { return compat.BuildVersion(version) }
+
+// eventSchema is the host and join event stream's schema; 0 until there is
+// one (programs read the log lines).
+const eventSchema = 0
+
+// runVersion is `potato version`. With -json it is the capabilities query
+// the companion runs before starting anything: it has no side effects.
+func runVersion(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("version", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "print the build, catalog revision and schemas as JSON, for programs")
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("version: unexpected argument %q", fs.Arg(0))
 	}
-	v := "dev"
-	if bi, ok := debug.ReadBuildInfo(); ok {
-		var rev, dirty string
-		for _, s := range bi.Settings {
-			switch s.Key {
-			case "vcs.revision":
-				rev = s.Value
-			case "vcs.modified":
-				if s.Value == "true" {
-					dirty = "-dirty"
-				}
-			}
-		}
-		if len(rev) > 12 {
-			rev = rev[:12]
-		}
-		if rev != "" {
-			v += " (" + rev + dirty + ")"
-		}
+	if *asJSON {
+		return writeJSON(out, compat.Info{
+			Schema: compat.Schema, Build: buildVersion(), Catalog: apps.Revision(),
+			Lists: listSchema, Events: eventSchema,
+		})
 	}
-	return v
+	_, err := fmt.Fprintln(out, "potato "+buildVersion())
+	return err
 }

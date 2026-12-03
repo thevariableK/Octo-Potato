@@ -31,8 +31,19 @@ type Runner interface {
 }
 
 // CLIProcessRunner runs a potato executable beside the UI or on PATH.
+// Before each start it checks the executable works with this window.
 type CLIProcessRunner struct {
 	Path string
+	// prefix goes before every argument list (tests run a helper).
+	prefix []string
+	compat compatCheck
+}
+
+func (r *CLIProcessRunner) start(ctx context.Context, args []string, interactive bool, onLine func(string)) (*cliProcess, error) {
+	if err := r.compat.ensure(ctx, r.Path, r.prefix); err != nil {
+		return nil, err
+	}
+	return startCLI(ctx, r.Path, append(append([]string(nil), r.prefix...), args...), interactive, onLine)
 }
 
 // maxLineBytes bounds one output line. A longer line is delivered in pieces
@@ -135,11 +146,11 @@ func startCLI(ctx context.Context, path string, args []string, interactive bool,
 
 // StartHost starts `potato host`. Clipboard copying is left to the UI so the
 // invite is copied only when the user presses Copy Invite.
-func (r CLIProcessRunner) StartHost(ctx context.Context, onLine func(string)) (HostProcess, error) {
-	return startCLI(ctx, r.Path, []string{"host", "-copy=false"}, true, onLine)
+func (r *CLIProcessRunner) StartHost(ctx context.Context, onLine func(string)) (HostProcess, error) {
+	return r.start(ctx, []string{"host", "-copy=false"}, true, onLine)
 }
 
 // StartJoin starts `potato join` with the already validated invite.
-func (r CLIProcessRunner) StartJoin(ctx context.Context, inviteText string, onLine func(string)) (Process, error) {
-	return startCLI(ctx, r.Path, []string{"join", "--", inviteText}, false, onLine)
+func (r *CLIProcessRunner) StartJoin(ctx context.Context, inviteText string, onLine func(string)) (Process, error) {
+	return r.start(ctx, []string{"join", "--", inviteText}, false, onLine)
 }

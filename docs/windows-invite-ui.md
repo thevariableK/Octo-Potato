@@ -14,7 +14,7 @@ Make Potato invites feel one-click without hiding risk or weakening the CLI's tr
 - closing the UI stops the child processes and waits for them to end, so no tunnel keeps running without a window;
 - the child processes sit in a Windows job object that ends them if the UI itself crashes or is killed.
 
-The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each other. The UI also falls back to finding `potato` on `PATH`.
+The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each other. The UI also falls back to finding `potato` on `PATH`. Before each host or join start it runs `potato version -json` and refuses a CLI that is too old to answer, speaks another event schema, or was built with a different app catalog (the two would disagree about what an invite means). The message says which program to update. A CLI that passed isn't asked again until its file changes.
 
 ## User flows
 

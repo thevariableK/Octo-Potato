@@ -40,7 +40,8 @@ Get-Content .\potato.exe.sha256
 The first line must equal the first word of the second. Windows may warn that
 the file is unrecognized, because it isn't code-signed. `potato version`
 prints which build you have (`ci-<commit>` for Actions builds, the tag for
-releases).
+releases); `potato version -json` adds its app catalog revision and the
+schemas it speaks, which the companion checks before it starts anything.
 
 Building from source instead: `go build ./cmd/potato` (Go 1.27.4 or newer,
 as `go.mod` requires). It builds on Linux too, but one-click links and
