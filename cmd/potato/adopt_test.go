@@ -497,8 +497,12 @@ func TestAdoptRefusesAnIntentWithABadTransaction(t *testing.T) {
 	if err := writeJSONFile(adoptIntentPath(), it); err != nil {
 		t.Fatal(err)
 	}
-	wantCode(t, runShareAdopt("game", &bytes.Buffer{}), "adopt-conflict")
-	_, err := prepareHost(shareOpts("", nil))
+	err := runShareAdopt("game", &bytes.Buffer{})
+	wantCode(t, err, "adopt-conflict")
+	if !strings.Contains(err.Error(), staging+" exists") {
+		t.Errorf("the refusal doesn't name the staged copy: %v", err)
+	}
+	_, err = prepareHost(shareOpts("", nil))
 	wantCode(t, err, "adopt-conflict")
 	for _, p := range []string{staging, defaultKeyFile(), adoptIntentPath(), sharesDir()} {
 		if _, err := os.Stat(p); err != nil {
@@ -550,6 +554,92 @@ func TestAdoptStaleMarkerIsCleared(t *testing.T) {
 	if _, err := os.Stat(adoptedMarkerPath()); !errors.Is(err, os.ErrNotExist) {
 		t.Error("stale marker kept")
 	}
+}
+
+// The adopted key copied back to the default path is still refused: the
+// marker isn't stale, and the identity would run from two places.
+func TestAdoptMarkerRefusesTheAdoptedKeyCopiedBack(t *testing.T) {
+	useConfigDir(t)
+	s := legacyHost(t)
+	adoptInto(t, "game")
+	os.WriteFile(defaultKeyFile(), s.keyBytes, 0o600)
+	_, err := prepareHost(shareOpts("", nil))
+	wantCode(t, err, "identity-adopted")
+}
+
+func TestAdoptDamagedMarker(t *testing.T) {
+	useConfigDir(t)
+	legacyHost(t)
+	adoptInto(t, "game")
+	for _, b := range []string{"{", `{"version":1,"name":"game","tx":"0123456789abcdef"}`} {
+		os.WriteFile(adoptedMarkerPath(), []byte(b), 0o600)
+		_, err := prepareHost(shareOpts("", nil))
+		wantCode(t, err, "adopt-conflict")
+		if err == nil || !strings.Contains(err.Error(), "delete the file") {
+			t.Errorf("%s: err = %v", b, err)
+		}
+	}
+}
+
+// A recorded move whose share was deleted by hand before cleanup finished
+// is undone while the default identity is intact, and closed if it isn't.
+func TestAdoptShareDeletedBeforeCleanup(t *testing.T) {
+	t.Run("default intact", func(t *testing.T) {
+		useConfigDir(t)
+		s := legacyHost(t)
+		crashAdoptAt(t, stepAdoptClean)
+		os.RemoveAll(shareDir("game"))
+		wantCode(t, runShareAdopt("game", &bytes.Buffer{}), "adopt-undone")
+		for _, p := range []string{adoptIntentPath(), adoptedMarkerPath()} {
+			if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s kept (%v)", p, err)
+			}
+		}
+		hs := start(t, shareOpts("", nil))
+		if !sameIdentity(hs.keys, s.keys) || approvedCount(hs.store) != 1 {
+			t.Error("the default identity or its friends changed")
+		}
+		hs.Release()
+		// And it can be adopted again.
+		adoptInto(t, "game")
+		checkAdopted(t, s, "game")
+	})
+	t.Run("default gone", func(t *testing.T) {
+		useConfigDir(t)
+		s := legacyHost(t)
+		crashAdoptAt(t, stepAdoptFinish)
+		os.RemoveAll(shareDir("game"))
+		wantCode(t, runShareAdopt("game", &bytes.Buffer{}), "identity-lost")
+		if _, err := os.Stat(adoptIntentPath()); !errors.Is(err, os.ErrNotExist) {
+			t.Error("intent kept")
+		}
+		_, err := prepareHost(shareOpts("", nil))
+		wantCode(t, err, "identity-adopted")
+		if err == nil || !strings.Contains(err.Error(), "since been removed") {
+			t.Errorf("err = %v", err)
+		}
+		o := shareOpts("", nil)
+		o.mode = keysNew
+		hs := start(t, o)
+		if sameIdentity(hs.keys, s.keys) {
+			t.Error("-new brought back the lost identity")
+		}
+		hs.Release()
+	})
+	t.Run("default replaced", func(t *testing.T) {
+		useConfigDir(t)
+		legacyHost(t)
+		crashAdoptAt(t, stepAdoptFinish)
+		os.RemoveAll(shareDir("game"))
+		b, _ := marshalKeys(newHostKeys())
+		os.WriteFile(defaultKeyFile(), b, 0o600)
+		wantCode(t, runShareAdopt("game", &bytes.Buffer{}), "adopt-conflict")
+		for _, p := range []string{adoptIntentPath(), adoptedMarkerPath(), defaultKeyFile()} {
+			if _, err := os.Stat(p); err != nil {
+				t.Errorf("%s: %v", p, err)
+			}
+		}
+	})
 }
 
 // After the adopted share is removed, the refusal doesn't send the host to

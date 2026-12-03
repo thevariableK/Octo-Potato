@@ -154,23 +154,31 @@ func validTx(tx string) bool {
 
 func readAdoptIntent() (adoptIntent, error) {
 	var it adoptIntent
-	err := readJSONFile(adoptIntentPath(), &it)
+	b, err := os.ReadFile(adoptIntentPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return it, err
+	}
+	if err != nil {
+		return it, &codedError{Code: "adopt-conflict", Err: err, Msg: fmt.Sprintf(
+			"%s, which records an unfinished `potato share adopt`, can't be read (%v); try again", adoptIntentPath(), err)}
+	}
+	err = json.Unmarshal(b, &it)
 	if err == nil && (!validTx(it.Tx) || checkShareName(it.Name) != nil || it.Keys == "" || it.Record == "") {
 		err = errors.New("fields are missing or invalid")
 	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil {
 		return it, &codedError{Code: "adopt-conflict", Msg: fmt.Sprintf(
 			"%s, which records an unfinished `potato share adopt`, is damaged (%v), so potato won't guess how far the move got. Run `potato share adopt <name>` to have it checked: if nothing was staged or published, it's cleared", adoptIntentPath(), err),
 			Err: errIntentDamaged}
 	}
-	return it, err
+	return it, nil
 }
 
 func readAdoptedMarker() (adoptedMarker, error) {
 	var m adoptedMarker
 	err := readJSONFile(adoptedMarkerPath(), &m)
-	if err == nil && checkShareName(m.Name) != nil {
-		err = errors.New("the share name is missing or invalid")
+	if err == nil && (checkShareName(m.Name) != nil || m.Public == "") {
+		err = errors.New("fields are missing or invalid")
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return m, &codedError{Code: "adopt-conflict", Msg: fmt.Sprintf(
@@ -179,27 +187,28 @@ func readAdoptedMarker() (adoptedMarker, error) {
 	return m, err
 }
 
-// adoptEvidence reports whether any share folder, staged or published,
-// carries an adoption transaction.
-func adoptEvidence() (bool, error) {
+// adoptEvidence returns a share folder, staged or published, that carries
+// an adoption transaction, or "".
+func adoptEvidence() (string, error) {
 	entries, err := os.ReadDir(sharesDir())
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	for _, e := range entries {
+		dir := filepath.Join(sharesDir(), e.Name())
 		if strings.HasPrefix(e.Name(), ".adopt-") {
-			return true, nil
+			return dir, nil
 		}
-		if _, err := os.Lstat(filepath.Join(sharesDir(), e.Name(), adoptTxFile)); err == nil {
-			return true, nil
+		if _, err := os.Lstat(filepath.Join(dir, adoptTxFile)); err == nil {
+			return dir, nil
 		} else if !errors.Is(err, os.ErrNotExist) && e.IsDir() {
-			return false, err
+			return "", err
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 // adoptionInfo is an unfinished adoption, for `potato shares -json`.
@@ -313,14 +322,21 @@ func runShareAdopt(name string, out io.Writer) error {
 		// A damaged intent with nothing staged or published means the move
 		// never got past writing it: there's nothing to undo.
 		found, eerr := adoptEvidence()
-		if eerr != nil || found {
-			return err
+		if eerr != nil {
+			return fmt.Errorf("checking %s: %w", sharesDir(), eerr)
 		}
-		if _, merr := readAdoptedMarker(); !errors.Is(merr, os.ErrNotExist) {
-			return err
+		_, merr := readAdoptedMarker()
+		if found != "" || !errors.Is(merr, os.ErrNotExist) {
+			where := found
+			if where == "" {
+				where = adoptedMarkerPath()
+			}
+			return &codedError{Code: "adopt-conflict", Err: err, Msg: fmt.Sprintf(
+				"%s is damaged, and the move it records got further: %s exists. potato won't guess which copy of the identity to keep. If %s still exists, it's the original: delete %s, %s and any shares/.adopt-* folder, and adopt again. Otherwise the identity is in the share folder with a .adopt-tx file: delete that file, %s and %s, and start it with -share",
+				adoptIntentPath(), where, defaultKeyFile(), adoptIntentPath(), adoptedMarkerPath(), adoptIntentPath(), filepath.Join(sharesDir(), ".adopt-*"))}
 		}
 		if rerr := removeIfExists(adoptIntentPath()); rerr != nil {
-			return err
+			return fmt.Errorf("clearing the damaged %s: %w", adoptIntentPath(), rerr)
 		}
 		fmt.Fprintf(out, "Cleared a damaged record of an adoption that never copied anything.\n")
 	case !pending && !errors.Is(err, os.ErrNotExist):
@@ -454,7 +470,11 @@ func adopt(name string, out io.Writer) error {
 		finished, rerr := resolveAdoption(it)
 		switch {
 		case rerr != nil:
-			return &codedError{Code: "adopt-pending", Msg: fmt.Sprintf(
+			if errorCode(rerr) != "" {
+				return &codedError{Code: errorCode(rerr), Err: rerr, Msg: fmt.Sprintf(
+					"moving into share %q: %v; sorting it out also failed: %v", name, err, rerr)}
+			}
+			return &codedError{Code: "adopt-pending", Err: rerr, Msg: fmt.Sprintf(
 				"moving into share %q: %v; sorting it out also failed: %v. Run `potato share adopt %s` again", name, err, rerr, name)}
 		case !finished:
 			return fmt.Errorf("moving into share %q: %w. Nothing was moved", name, err)
@@ -531,15 +551,15 @@ func completeAdoption(it adoptIntent) error {
 	}
 	// The default identity's files go only while the share still holds the
 	// identity: never delete the last copy, whatever happened to the share.
-	if got, err := fileDigest(filepath.Join(shareDir(it.Name), "host-key.json")); err != nil || got != it.Keys {
-		if err == nil {
-			err = errors.New("its host key isn't the one that moved")
-		}
-		return &codedError{Code: "adopt-conflict", Err: err, Msg: fmt.Sprintf(
-			"finishing the move into share %q: %v. The default identity's files are kept", it.Name, err)}
+	got, err := fileDigest(filepath.Join(shareDir(it.Name), "host-key.json"))
+	if err != nil {
+		return unfinished(err)
+	}
+	if got != it.Keys {
+		return lostShare(it)
 	}
 	k := defaultKeyFile()
-	err := step2(stepAdoptClean, func() error {
+	err = step2(stepAdoptClean, func() error {
 		for _, p := range []string{defaultRecordFile(), defaultFriendsFile(), stagingPath(k), backupPath(k), k} {
 			if err := removeIfExists(p); err != nil {
 				return err
@@ -560,6 +580,48 @@ func completeAdoption(it adoptIntent) error {
 		return unfinished(err)
 	}
 	return nil
+}
+
+// lostShare handles a recorded move whose share no longer holds the
+// identity (it was removed or changed by hand before cleanup finished).
+// If the default identity's key is intact, the move is undone: the marker
+// goes, then the intent, and the default identity starts as before (its
+// guest list and record may already be gone). If that key is gone too,
+// the identity is lost: the move is closed and the marker stays, so plain
+// starts say so. Otherwise both are kept for a person to sort out.
+func lostShare(it adoptIntent) error {
+	have, err := fileDigest(defaultKeyFile())
+	if err != nil {
+		return err
+	}
+	if have != it.Keys && have != "" {
+		return &codedError{Code: "adopt-conflict", Msg: fmt.Sprintf(
+			"share %q no longer holds the identity being moved, and %s holds a different one. potato won't guess: delete %s and %s once you've decided which to keep",
+			it.Name, defaultKeyFile(), adoptIntentPath(), adoptedMarkerPath())}
+	}
+	// The share's transaction file goes first, so an interruption from here
+	// on comes back to this function (marker) or to a plain rollback.
+	tx := filepath.Join(shareDir(it.Name), adoptTxFile)
+	if b, err := os.ReadFile(tx); err == nil && strings.TrimSpace(string(b)) == it.Tx {
+		if err := removeIfExists(tx); err != nil {
+			return err
+		}
+	}
+	if have == it.Keys {
+		if err := removeIfExists(adoptedMarkerPath()); err != nil {
+			return err
+		}
+		if err := removeIfExists(adoptIntentPath()); err != nil {
+			return err
+		}
+		return &codedError{Code: "adopt-undone", Msg: fmt.Sprintf(
+			"share %q no longer holds the identity being moved, so the move was undone: plain `potato host` uses it again (with %s if it's still there)", it.Name, defaultFriendsFile())}
+	}
+	if err := removeIfExists(adoptIntentPath()); err != nil {
+		return err
+	}
+	return &codedError{Code: "identity-lost", Msg: fmt.Sprintf(
+		"share %q no longer holds the identity being moved, and the default copy was already removed: that identity and its invite are gone. Run `potato host -new` for a fresh one", it.Name)}
 }
 
 // rollbackAdoption undoes a move that was never published: it removes the
