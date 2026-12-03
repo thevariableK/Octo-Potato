@@ -26,23 +26,35 @@ type disconnecter interface {
 }
 
 // runConsole reads host commands from r until EOF, then says so: without a
-// console nobody can approve new friends.
-func runConsole(r io.Reader, w io.Writer, store *access.Store, srv disconnecter, open bool) {
-	sc := bufio.NewScanner(r)
-	for sc.Scan() {
-		if out := handleCommand(sc.Text(), store, srv); out != "" {
-			fmt.Fprintln(w, out)
-		}
-	}
-	why := "input closed"
-	if err := sc.Err(); err != nil {
-		why = err.Error()
-	}
+// console nobody can approve new friends. after, if set, runs after each
+// command.
+func runConsole(r io.Reader, w io.Writer, store *access.Store, srv disconnecter, open bool, after func()) {
+	why := readConsole(r, w, store, srv, after)
 	if open {
 		fmt.Fprintf(w, "console stopped (%s); friends with the invite can still join, but you can't kick anyone.\n", why)
 		return
 	}
 	fmt.Fprintf(w, "console stopped (%s); new friends can't be approved. Run potato in a terminal, or use -open.\n", why)
+}
+
+// readConsole runs host commands from r, answering on w, until EOF. It
+// returns why it stopped. after, if set, runs after each command.
+func readConsole(r io.Reader, w io.Writer, store *access.Store, srv disconnecter, after func()) string {
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		out := handleCommand(sc.Text(), store, srv)
+		if out == "" {
+			continue // a blank line
+		}
+		fmt.Fprintln(w, out)
+		if after != nil {
+			after()
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return err.Error()
+	}
+	return "input closed"
 }
 
 func handleCommand(line string, store *access.Store, srv disconnecter) string {

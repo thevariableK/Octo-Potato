@@ -155,6 +155,28 @@ plain text on stderr with a nonzero exit code, so check the exit code before
 reading the output. The share list includes the paths of each share's files,
 so keep it out of logs people might share.
 
+`potato host -events json` is for programs running the host: stdout carries
+one JSON event per line, and everything meant for people goes to stderr.
+`hello` comes first (the stream's `schema`, the build and the catalog
+revision). `hosting` follows once the share is up, with the share, its `app`,
+`target`, `ports` and `primary` (shaped as in `shares -json`), the host ID and
+the invite. `guests` is the whole guest list, sent after `hosting` and after
+each change: each friend's `id`, `name` and `status` (`pending`, `allowed`,
+`blocked`, or `open` for someone `-open` let in for this run). A request the
+rate limit kept from being announced shows up within 30 seconds. `port`
+reports each shared TCP port's check once, then again when a failing port
+starts accepting; `accepting` only means something answers there, and a port
+that later stops isn't reported. `stopped` comes last, with `error` null when
+the host was stopped; otherwise it gives a stable `code` (empty if there is
+none), the `message`, and for some codes `details`, such as an
+`audience-change` refusal's share, key file, recorded and requested service
+and saved decisions. Invalid flags fail before `hello`, with nothing on
+stdout. Console commands still go to stdin, and closing stdin stops the host
+cleanly. The invite appears only in the `hosting` event, never on stderr, so
+stderr can be shown in a log window, but stdout holds the invite and file
+paths: never log it. A new event or field can appear without a new `schema`,
+so ignore what you don't know.
+
 **Upgrading from an earlier potato.** Plain `potato host` keeps using
 `host-key.json` and `friends.json` as before, so your invite and approvals
 carry over. It now also saves what it shares in `share.json` next to them and

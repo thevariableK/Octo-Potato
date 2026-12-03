@@ -13,6 +13,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/netip"
@@ -21,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tailscale/tailcat"
@@ -61,7 +63,7 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "host":
-		err = runHost(ctx, os.Args[2:])
+		err = runHost(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
 	case "join":
 		err = runJoin(ctx, os.Args[2:])
 	case "link":
@@ -99,6 +101,7 @@ func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   potato host [-app id] [-share name] [-tcp ports] [-udp ports] [-target 127.0.0.1]
             [-backend port] [-new|-restore] [-open] [-keep-guests[=digest]] [-copy=false]
+            [-events json]
   potato apps [-json]  list the apps -app knows, their ports and what friends get
   potato host -key-file path [-friends path] ...
                        scripted mode: you manage the identity and guest list
@@ -172,7 +175,10 @@ func checkBind(a netip.Addr, expose bool) error {
 	return nil
 }
 
-func runHost(ctx context.Context, args []string) error {
+// runHost hosts until ctx ends. People's output goes to out, or with
+// -events json to errOut while out carries the event stream; in is the
+// console.
+func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) (err error) {
 	fs := flag.NewFlagSet("host", flag.ExitOnError)
 	tcpFlag := fs.String("tcp", defaultTCP, "comma-separated TCP ports to share")
 	udpFlag := fs.String("udp", defaultUDP, "comma-separated UDP ports to share")
@@ -189,7 +195,21 @@ func runHost(ctx context.Context, args []string) error {
 	copyInvite := fs.Bool("copy", true, "copy the invite to the clipboard")
 	backendFlag := fs.Uint("backend", 0, "which shared TCP port is the game backend the launcher connects to (default: the first -tcp port)")
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
+	eventsFlag := fs.String("events", "", "json: write events for programs to stdout, one per line, and everything else to stderr")
 	fs.Parse(args)
+	jsonEvents, err := eventsMode(*eventsFlag)
+	if err != nil {
+		return err
+	}
+	// ev stays nil without -events, and then emits nothing.
+	var ev *events
+	if jsonEvents {
+		ev, out = newEvents(out), errOut
+		ev.emit(newHello())
+		defer func() { ev.stop(err) }()
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if fs.NArg() > 0 {
 		if validDigest(strings.ToLower(fs.Arg(0))) {
 			return fmt.Errorf("host: unexpected argument %q; to confirm a refusal, join it to the flag: -keep-guests=%s", fs.Arg(0), fs.Arg(0))
@@ -229,12 +249,22 @@ func runHost(ctx context.Context, args []string) error {
 	}
 
 	friendsPath, store := hs.friendsPath, hs.store
+	// guests sends the guest list, once the hosting event has gone out:
+	// the reader learns which share the friends belong to first, and the
+	// snapshot right after hosting includes anyone who arrived before.
+	var hosting atomic.Bool
+	guests := func() {
+		if hosting.Load() {
+			ev.emit(newGuests(store))
+		}
+	}
 	store.OnPending = func(e access.Entry) {
 		if *open {
 			log.Printf("friend %s connected (open mode; `kick %s` to remove them)", e.Label(), access.ID(e.Key))
-			return
+		} else {
+			log.Printf("friend %s wants to join. Type `allow %s [name]` to let them in, or `deny %s`.", e.Label(), access.ID(e.Key), access.ID(e.Key))
 		}
-		log.Printf("friend %s wants to join. Type `allow %s [name]` to let them in, or `deny %s`.", e.Label(), access.ID(e.Key), access.ID(e.Key))
+		guests()
 	}
 
 	h := &forward.HostTarget{Addr: target, TCPPorts: tcpPorts, UDPPorts: udpPorts, Logf: log.Printf}
@@ -268,51 +298,78 @@ func runHost(ctx context.Context, args []string) error {
 		shareName = fmt.Sprintf(" (share %q)", hs.share)
 	}
 	if p := hs.profile; p != nil {
-		fmt.Printf("\nSharing %s (%s).\nOn this side: %s\n", p.Name, p.Edition, p.Host)
+		fmt.Fprintf(out, "\nSharing %s (%s).\nOn this side: %s\n", p.Name, p.Edition, p.Host)
 	}
-	fmt.Printf("\nHosting TCP %s and UDP %s on %s%s.\nSend this to your friends:\n\n  %s\n\n",
-		joinPorts(tcpPorts), joinPorts(udpPorts), target, shareName, link)
-	if hs.resend() {
-		fmt.Printf("The ports changed since your last invite: send friends this new one, since old ones carry the earlier ports.\n")
-	}
-	hs.InviteShown()
-	fmt.Printf("Your host ID is %s; a friend opening the link sees it too.\n", hostID(s.TailcatAddr()))
-	if *open {
-		fmt.Printf("Share the invite privately: with -open, anyone who has it can join.\n")
+	if ev == nil {
+		fmt.Fprintf(out, "\nHosting TCP %s and UDP %s on %s%s.\nSend this to your friends:\n\n  %s\n\n",
+			joinPorts(tcpPorts), joinPorts(udpPorts), target, shareName, link)
 	} else {
-		fmt.Printf("Share the invite privately: anyone who has it can ask to join.\n")
+		// The hosting event carries the invite; out is the companion's
+		// visible log.
+		fmt.Fprintf(out, "\nHosting TCP %s and UDP %s on %s%s. The invite is ready to copy.\n",
+			joinPorts(tcpPorts), joinPorts(udpPorts), target, shareName)
+	}
+	if hs.resend() {
+		fmt.Fprintf(out, "The ports changed since your last invite: send friends this new one, since old ones carry the earlier ports.\n")
+	}
+	resend := hs.resend()
+	hs.InviteShown()
+	fmt.Fprintf(out, "Your host ID is %s; a friend opening the link sees it too.\n", hostID(s.TailcatAddr()))
+	if *open {
+		fmt.Fprintf(out, "Share the invite privately: with -open, anyone who has it can join.\n")
+	} else {
+		fmt.Fprintf(out, "Share the invite privately: anyone who has it can ask to join.\n")
 	}
 	if *copyInvite {
 		if err := copyToClipboard(link); err == nil {
-			fmt.Printf("(Copied to your clipboard. Clipboard history or sync may keep it; -copy=false turns this off.)\n")
+			fmt.Fprintf(out, "(Copied to your clipboard. Clipboard history or sync may keep it; -copy=false turns this off.)\n")
 		} else if !errors.Is(err, errors.ErrUnsupported) {
 			log.Printf("couldn't copy the invite to the clipboard: %v", err)
 		}
 	}
 	switch {
 	case hs.share != "":
-		fmt.Printf("(The invite stays valid across restarts. `potato host -share %s` starts this share again; add -new to revoke the invite.)\n", hs.share)
+		fmt.Fprintf(out, "(The invite stays valid across restarts. `potato host -share %s` starts this share again; add -new to revoke the invite.)\n", hs.share)
 	case keyPath != "":
-		fmt.Printf("(The invite stays valid across restarts; run with -new to revoke it.)\n")
+		fmt.Fprintf(out, "(The invite stays valid across restarts; run with -new to revoke it.)\n")
 	}
 	if *open {
-		fmt.Printf("Open mode: anyone with the invite gets in. Type `kick <id>` to remove someone.\n")
+		fmt.Fprintf(out, "Open mode: anyone with the invite gets in. Type `kick <id>` to remove someone.\n")
 	} else {
-		fmt.Printf("Each new friend needs your approval; you'll be asked here.\n")
+		fmt.Fprintf(out, "Each new friend needs your approval; you'll be asked here.\n")
 	}
 	if friendsPath == "" {
-		fmt.Printf("(No friends file: approvals last until potato exits.)\n")
+		fmt.Fprintf(out, "(No friends file: approvals last until potato exits.)\n")
 	}
-	fmt.Printf("Type `help` for commands.\n\n")
+	fmt.Fprintf(out, "Type `help` for commands.\n\n")
 
-	go runConsole(os.Stdin, os.Stdout, store, s, *open)
+	ev.emit(hostingEvent{
+		Type: "hosting", Share: hs.share, shareRecordInfo: recordInfo(hs.rec),
+		HostID: hostID(s.TailcatAddr()), Invite: link, Open: *open, Lasting: keyPath != "", Resend: resend,
+	})
+	hosting.Store(true)
+	ev.emit(newGuests(store))
+
+	if ev == nil {
+		go runConsole(in, out, store, s, *open, guests)
+	} else {
+		// A program running the host stops it by closing stdin: unlike
+		// killing the process, that lets it close the tunnel, release the
+		// share and end the stream with stopped.
+		go func() {
+			why := readConsole(in, out, store, s, guests)
+			log.Printf("stdin closed (%s); stopping", why)
+			cancel()
+		}()
+	}
 	if len(tcpPorts) > 0 {
 		what := "your server"
 		if hs.profile != nil {
 			what = hs.profile.Name
 		}
+		report := func(p uint16, problem string) { ev.emit(newPort(target, p, problem)) }
 		go func() {
-			watchReady(ctx, log.Printf, target, checkReady(ctx, log.Printf, target, tcpPorts, what), readyRecheck)
+			watchReady(ctx, log.Printf, report, target, checkReady(ctx, log.Printf, report, target, tcpPorts, what), readyRecheck)
 		}()
 	}
 
@@ -327,6 +384,7 @@ func runHost(ctx context.Context, args []string) error {
 			logPeers(s, store)
 			if n := store.Suppressed(); n > 0 {
 				log.Printf("%d more join requests weren't announced (rate limit); type `list` to see them", n)
+				guests()
 			}
 			if n := h.Oversize(); n > lastOversize {
 				log.Printf("udp: dropped %d packets from the game server in the last 30s: too big for the tunnel (max %d bytes)", n-lastOversize, tailcat.MaxUDPPayload)
