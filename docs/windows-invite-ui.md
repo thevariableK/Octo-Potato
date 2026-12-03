@@ -22,7 +22,7 @@ The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each 
 
 1. Open `potato-ui` and select Host.
 2. Press Start Hosting.
-3. The UI starts `potato host -copy=false` and extracts the displayed invite.
+3. The UI starts `potato host -copy=false` and extracts the displayed invite. That is the default identity; once `potato share adopt` has moved it into a saved share, the CLI refuses this start (code `identity-adopted`) and the UI shows why, until the companion can start saved shares.
 4. Copy Invite copies the invite only when requested.
 5. Pending friend requests are parsed from the CLI output and shown with Allow and Deny actions. When the CLI stops announcing requests (it limits how many it prints per minute), the UI asks it for `list` and adds the pending friends from the reply.
 6. The host command box can send console commands such as `list`, `allow <id> [name]`, or `kick <id>`.

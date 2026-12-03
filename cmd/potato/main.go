@@ -107,6 +107,9 @@ func usage() {
                        list saved shares and whether each is running
   potato share remove [-confirm name] <name>
                        delete a stopped share (its invites stop working)
+  potato share adopt <name>
+                       move the default identity (plain potato host's) into a
+                       saved share, keeping its invite and friends
   potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path]
             [-spt folder|off] [-udp-stats] <invite>
   potato link <potato://invite>
