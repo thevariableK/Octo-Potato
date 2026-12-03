@@ -34,7 +34,7 @@ func TestUsageDocumentsCurrentInterface(t *testing.T) {
 		"potato join -udp-stats",
 		"detailed field-test logging",
 		"[-share name]",
-		"[-keep-guests]",
+		"[-keep-guests[=digest]]",
 		"potato shares",
 		"potato share remove [-confirm name] <name>",
 	} {

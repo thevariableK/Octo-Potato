@@ -99,7 +99,7 @@ func main() {
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   potato host [-app id] [-share name] [-tcp ports] [-udp ports] [-target 127.0.0.1]
-            [-backend port] [-new|-restore] [-open] [-keep-guests] [-copy=false]
+            [-backend port] [-new|-restore] [-open] [-keep-guests[=digest]] [-copy=false]
   potato apps [-json]  list the apps -app knows, their ports and what friends get
   potato host -key-file path [-friends path] ...
                        scripted mode: you manage the identity and guest list
@@ -179,7 +179,8 @@ func runHost(ctx context.Context, args []string) error {
 	targetFlag := fs.String("target", "127.0.0.1", "address the game server listens on")
 	shareFlag := fs.String("share", "", "a saved share: its own identity, guest list and settings, reused on the next start")
 	appFlag := fs.String("app", "", "what you're sharing, from `potato apps`; custom for the ports you give (a named app is its own share)")
-	keepGuests := fs.Bool("keep-guests", false, "let approved friends (or open mode) reach a changed target or added ports")
+	var keepGuests keepFlag
+	fs.Var(&keepGuests, "keep-guests", "let approved friends (or open mode) reach a changed target or added ports; =<digest> confirms only the change a refusal showed")
 	keyFile := fs.String("key-file", defaultKeyFile(), "where to keep the host identity (empty: new invite every run); you manage the guest list yourself")
 	fresh := fs.Bool("new", false, "generate a new identity, invalidating old invites")
 	restore := fs.Bool("restore", false, "use the backup identity when the key file is missing (keeps the current invite)")
@@ -190,6 +191,9 @@ func runHost(ctx context.Context, args []string) error {
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
+		if validDigest(strings.ToLower(fs.Arg(0))) {
+			return fmt.Errorf("host: unexpected argument %q; to confirm a refusal, join it to the flag: -keep-guests=%s", fs.Arg(0), fs.Arg(0))
+		}
 		return fmt.Errorf("host: unexpected argument %q", fs.Arg(0))
 	}
 	set := map[string]bool{}
@@ -209,7 +213,7 @@ func runHost(ctx context.Context, args []string) error {
 	hs, err := prepareHost(hostOpts{
 		tcp: *tcpFlag, udp: *udpFlag, target: *targetFlag, backend: *backendFlag, set: set,
 		keyFile: *keyFile, friends: *friendsFlag, share: *shareFlag, app: *appFlag,
-		open: *open, keepGuests: *keepGuests, mode: mode,
+		open: *open, keepGuests: keepGuests.keep && keepGuests.digest == "", keepDigest: keepGuests.digest, mode: mode,
 	})
 	if err != nil {
 		return err

@@ -171,6 +171,9 @@ type codedError struct {
 	Msg  string
 	// Err, if set, is the cause, for errors.Is.
 	Err error
+	// Details, if set, describes the refusal for programs (see
+	// audienceDetails).
+	Details any
 }
 
 func (e *codedError) Error() string { return e.Msg + " [" + e.Code + "]" }
