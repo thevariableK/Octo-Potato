@@ -100,10 +100,11 @@ func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   potato host [-app id] [-share name] [-tcp ports] [-udp ports] [-target 127.0.0.1]
             [-backend port] [-new|-restore] [-open] [-keep-guests] [-copy=false]
-  potato apps          list the apps -app knows, their ports and what friends get
+  potato apps [-json]  list the apps -app knows, their ports and what friends get
   potato host -key-file path [-friends path] ...
                        scripted mode: you manage the identity and guest list
-  potato shares        list saved shares and whether each is running
+  potato shares [-json]
+                       list saved shares and whether each is running
   potato share remove [-confirm name] <name>
                        delete a stopped share (its invites stop working)
   potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path]

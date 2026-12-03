@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -356,6 +357,7 @@ func TestSharesListIsReadOnly(t *testing.T) {
 	defer running.Release()
 	addGuest(t, running)
 	os.MkdirAll(shareDir("fresh"), 0o700) // created, never recorded
+	os.WriteFile(filepath.Join(shareDir("fresh"), "friends.json"), []byte("{"), 0o600)
 
 	// A rotation in progress on "idle" must be left exactly as it is.
 	staging := stagingPath(filepath.Join(shareDir("idle"), "host-key.json"))
@@ -380,6 +382,61 @@ func TestSharesListIsReadOnly(t *testing.T) {
 			t.Errorf("busy row should count 1 friend: %q", l)
 		}
 	}
+	// The JSON form lists the same shares, for the companion.
+	out.Reset()
+	if err := runSharesCmd([]string{"-json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var list sharesList
+	if err := json.Unmarshal(out.Bytes(), &list); err != nil {
+		t.Fatalf("%v:\n%s", err, out.String())
+	}
+	if list.Schema != listSchema || len(list.Shares) != 4 {
+		t.Fatalf("schema %d, %d shares:\n%s", list.Schema, len(list.Shares), out.String())
+	}
+	byName := map[string]shareInfo{}
+	for _, s := range list.Shares {
+		byName[s.Name] = s
+	}
+	if d := byName[""]; !d.Default || d.Status != "stopped" || d.Record == nil || d.Record.App != appCustom ||
+		d.KeyFile != defaultKeyFile() || d.RecordFile != filepath.Join(configDir(), "share.json") {
+		t.Errorf("default share: %+v", d)
+	}
+	if b := byName["busy"]; b.Status != "running" || b.Friends == nil || *b.Friends != 1 || b.Record == nil ||
+		b.Record.Target != "127.0.0.1" || len(b.Record.Ports) != 2 || b.Record.Primary == nil || b.Record.Primary.Port != 6969 {
+		t.Errorf("busy share: %+v", b)
+	}
+	if i := byName["idle"]; i.Record != nil || i.RecordError != "record-invalid" || i.Default {
+		t.Errorf("idle share: %+v", i)
+	}
+	if f := byName["fresh"]; f.Record != nil || f.RecordError != "" || f.Status != "stopped" || f.Friends != nil {
+		t.Errorf("fresh share: %+v", f)
+	}
+
+	// The field names are a published contract (schema 1): pin them.
+	var raw struct {
+		Schema int              `json:"schema"`
+		Shares []map[string]any `json:"shares"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range raw.Shares {
+		if got := keysOf(s); got != "default,friends,friendsFile,keyFile,name,record,recordError,recordFile,status" {
+			t.Errorf("share keys: %s", got)
+		}
+		if rec, ok := s["record"].(map[string]any); ok {
+			if got := keysOf(rec); got != "app,ports,primary,target" {
+				t.Errorf("record keys: %s", got)
+			}
+			for _, p := range rec["ports"].([]any) {
+				if got := keysOf(p.(map[string]any)); got != "port,proto" {
+					t.Errorf("port keys: %s", got)
+				}
+			}
+		}
+	}
+
 	if b, _ := os.ReadFile(staging); string(b) != "staged" {
 		t.Error("listing touched a rotation in progress")
 	}

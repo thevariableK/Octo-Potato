@@ -11,7 +11,9 @@ package apps
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,7 +78,9 @@ type Action struct {
 	Path string `json:"path,omitempty"`
 }
 
-// Profile describes one application.
+// Profile describes one application. Its JSON tags are the catalog file
+// format and also what `potato apps -json` prints (schema 1), which the
+// companion reads: renaming or removing one is a breaking change.
 type Profile struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
@@ -192,9 +196,32 @@ func (p Profile) URL(addr netip.AddrPort) string {
 var (
 	profiles []Profile
 	loadErr  error
+	revision string
 )
 
-func init() { profiles, loadErr = load(catalogFS) }
+func init() {
+	profiles, loadErr = load(catalogFS)
+	if loadErr == nil {
+		revision = revisionOf(profiles)
+	}
+}
+
+// Revision identifies the catalog, so a program using the CLI can tell
+// whether both use the same one. It is a hash of the parsed profiles as
+// JSON, not of the files, so line endings and formatting don't change it;
+// a change to Profile's fields does, which also changes what -json prints.
+// It is "" when the catalog failed validation, and "" never counts as a
+// match.
+func Revision() string { return revision }
+
+func revisionOf(ps []Profile) string {
+	b, err := json.Marshal(ps)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:6])
+}
 
 // Err reports a catalog that failed validation. Its tests make that a
 // build-time failure; at run time, every lookup then misses.

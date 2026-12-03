@@ -539,56 +539,132 @@ func checkAudience(prev serviceRecord, havePrev bool, next serviceRecord, a audi
 		c, a, elsewhere)}
 }
 
-// runSharesCmd lists saved shares and whether each is running. It only
+// shareInfo is one row of `potato shares`, and of its JSON form.
+type shareInfo struct {
+	// Name is the share's name, started with `potato host -share <name>`.
+	// The default identity has Default set and Name "": plain `potato
+	// host`, with no -share, starts it.
+	Name    string `json:"name"`
+	Default bool   `json:"default"`
+	// KeyFile, FriendsFile and RecordFile are the share's identity, guest
+	// list and service record, for showing to the user. The default
+	// identity's files sit in the config folder beside every other
+	// share's, so there is deliberately no folder to act on.
+	KeyFile     string `json:"keyFile"`
+	FriendsFile string `json:"friendsFile"`
+	RecordFile  string `json:"recordFile"`
+	// Status is "running", "stopped" or "unknown".
+	Status string `json:"status"`
+	// Record is what the share last shared; null when nothing is recorded
+	// yet or the record can't be read (see RecordError).
+	Record *shareRecordInfo `json:"record"`
+	// RecordError is a stable code for an unreadable record:
+	// record-invalid, record-too-new, or error for anything else; "" when
+	// the record was read or doesn't exist yet.
+	RecordError string `json:"recordError"`
+	// Friends counts approved friends: 0 when there is no guest list yet,
+	// null when it exists but can't be read.
+	Friends *int `json:"friends"`
+}
+
+type shareRecordInfo struct {
+	App     string     `json:"app"`
+	Target  string     `json:"target"`
+	Ports   []endpoint `json:"ports"`
+	Primary *endpoint  `json:"primary,omitempty"`
+}
+
+// sharesList is `potato shares -json`.
+type sharesList struct {
+	Schema int         `json:"schema"`
+	Shares []shareInfo `json:"shares"`
+}
+
+// listShares reads every saved share and whether it is running. It only
 // reads: no keys are repaired and nothing is created.
+func listShares() ([]shareInfo, error) {
+	if configDir() == "" {
+		return nil, errors.New("no config folder found")
+	}
+	type row struct {
+		name, lock, dir string
+		def             bool
+	}
+	var rows []row
+	if fileExists(defaultKeyFile()) || fileExists(filepath.Join(configDir(), "share.json")) {
+		rows = append(rows, row{"", legacyLockPath(), configDir(), true})
+	}
+	ents, err := os.ReadDir(sharesDir())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, e := range ents {
+		if e.IsDir() && checkShareName(e.Name()) == nil {
+			rows = append(rows, row{e.Name(), shareLockPath(e.Name()), shareDir(e.Name()), false})
+		}
+	}
+	infos := []shareInfo{}
+	for _, r := range rows {
+		info := shareInfo{
+			Name: r.name, Default: r.def, Status: "stopped",
+			KeyFile:     filepath.Join(r.dir, "host-key.json"),
+			FriendsFile: filepath.Join(r.dir, "friends.json"),
+			RecordFile:  filepath.Join(r.dir, "share.json"),
+		}
+		if busy, err := isLocked(r.lock); err != nil {
+			info.Status = "unknown"
+		} else if busy {
+			info.Status = "running"
+		}
+		if rec, err := readRecord(info.RecordFile); err == nil {
+			info.Record = &shareRecordInfo{App: rec.App, Target: rec.Target.String(), Ports: rec.Ports, Primary: rec.Primary}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			info.RecordError = cmp.Or(errorCode(err), "error")
+		}
+		if st, err := access.Load(info.FriendsFile, false, func(string, []byte) error { return errors.New("read only") }); err == nil {
+			n := approvedCount(st)
+			info.Friends = &n
+		}
+		infos = append(infos, info)
+	}
+	return infos, nil
+}
+
+// runSharesCmd lists saved shares and whether each is running.
 func runSharesCmd(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("shares", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "print the list as JSON, for programs")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
 		return fmt.Errorf("shares: unexpected argument %q", fs.Arg(0))
 	}
-	if configDir() == "" {
-		return errors.New("shares: no config folder found")
+	infos, err := listShares()
+	if err != nil {
+		return fmt.Errorf("shares: %w", err)
 	}
-	type row struct{ name, lock, dir string }
-	var rows []row
-	if fileExists(defaultKeyFile()) || fileExists(filepath.Join(configDir(), "share.json")) {
-		rows = append(rows, row{"(default)", legacyLockPath(), configDir()})
+	if *asJSON {
+		return writeJSON(out, sharesList{Schema: listSchema, Shares: infos})
 	}
-	ents, err := os.ReadDir(sharesDir())
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	for _, e := range ents {
-		if e.IsDir() && checkShareName(e.Name()) == nil {
-			rows = append(rows, row{e.Name(), shareLockPath(e.Name()), shareDir(e.Name())})
-		}
-	}
-	if len(rows) == 0 {
+	if len(infos) == 0 {
 		fmt.Fprintln(out, "No saved shares. `potato host -share <name>` creates one.")
 		return nil
 	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tSTATUS\tAPP\tTARGET\tPORTS\tFRIENDS")
-	for _, r := range rows {
-		status := "stopped"
-		if busy, err := isLocked(r.lock); err != nil {
-			status = "unknown"
-		} else if busy {
-			status = "running"
-		}
+	for _, i := range infos {
+		name := cmp.Or(i.Name, "(default)")
 		app, target, ports := "-", "-", "(not recorded yet)"
-		if rec, err := readRecord(filepath.Join(r.dir, "share.json")); err == nil {
-			app, target, ports = rec.App, rec.Target.String(), rec.portList()
-		} else if !errors.Is(err, os.ErrNotExist) {
-			ports = "(record unreadable: " + cmp.Or(errorCode(err), "error") + ")"
+		if i.Record != nil {
+			rec := serviceRecord{Ports: i.Record.Ports}
+			app, target, ports = i.Record.App, i.Record.Target, rec.portList()
+		} else if i.RecordError != "" {
+			ports = "(record unreadable: " + i.RecordError + ")"
 		}
 		friends := "?"
-		fp := filepath.Join(r.dir, "friends.json")
-		if st, err := access.Load(fp, false, func(string, []byte) error { return errors.New("read only") }); err == nil {
-			friends = fmt.Sprint(approvedCount(st))
+		if i.Friends != nil {
+			friends = fmt.Sprint(*i.Friends)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.name, status, app, target, ports, friends)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", name, i.Status, app, target, ports, friends)
 	}
 	return tw.Flush()
 }

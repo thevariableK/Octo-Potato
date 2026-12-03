@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +17,7 @@ import (
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 
+	"github.com/thevariableK/Octo-Potato/internal/apps"
 	"github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/joinplan"
 )
@@ -254,6 +258,61 @@ func TestAppsCommand(t *testing.T) {
 	for _, want := range []string{"jellyfin", "Factorio", "backend on TCP 6969, raid on UDP 25565", "custom"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("apps output lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestAppsJSON(t *testing.T) {
+	var out strings.Builder
+	if err := runAppsCmd([]string{"-json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var list appsList
+	if err := json.Unmarshal([]byte(out.String()), &list); err != nil {
+		t.Fatalf("%v:\n%s", err, out.String())
+	}
+	if list.Schema != listSchema || list.Catalog == "" || list.Catalog != apps.Revision() || len(list.Apps) != len(apps.All()) {
+		t.Fatalf("schema %d, catalog %q, %d apps", list.Schema, list.Catalog, len(list.Apps))
+	}
+	for i, p := range apps.All() {
+		got := list.Apps[i]
+		if got.ID != p.ID || got.Name != p.Name || got.Action.Kind != p.Action.Kind || len(got.Endpoints) != len(p.Endpoints) || got.Status != p.Status {
+			t.Errorf("app %d: %+v, want %+v", i, got, p)
+		}
+	}
+}
+
+// keysOf lists a JSON object's keys, sorted and comma-separated.
+func keysOf(m map[string]any) string {
+	return strings.Join(slices.Sorted(maps.Keys(m)), ",")
+}
+
+// The field names of `potato apps -json` are a published contract
+// (schema 1), and so are the catalog's own tags: pin them.
+func TestAppsJSONKeys(t *testing.T) {
+	var out strings.Builder
+	if err := runAppsCmd([]string{"-json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(out.String()), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if got := keysOf(raw); got != "apps,catalog,schema" {
+		t.Errorf("top-level keys: %s", got)
+	}
+	for _, a := range raw["apps"].([]any) {
+		app := a.(map[string]any)
+		if got := keysOf(app); got != "action,edition,endpoints,friend,host,id,name,primary,reference,status" {
+			t.Errorf("app keys: %s", got)
+		}
+		if got := keysOf(app["action"].(map[string]any)); got != "kind" && got != "kind,path" {
+			t.Errorf("action keys: %s", got)
+		}
+		for _, e := range app["endpoints"].([]any) {
+			if got := keysOf(e.(map[string]any)); got != "name,port,proto" {
+				t.Errorf("endpoint keys: %s", got)
+			}
 		}
 	}
 }

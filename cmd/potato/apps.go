@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -14,15 +15,41 @@ import (
 	"github.com/thevariableK/Octo-Potato/internal/joinplan"
 )
 
+// listSchema versions the JSON that `potato apps -json` and `potato
+// shares -json` print. Fields may be added within a version; a change
+// that removes or redefines one needs a new version.
+const listSchema = 1
+
+// appsList is `potato apps -json`: the catalog, for programs such as the
+// companion. Profiles appear as in the catalog files. "custom" is not a
+// profile: it means ports the host gives by hand.
+type appsList struct {
+	Schema int `json:"schema"`
+	// Catalog is the catalog's revision (apps.Revision).
+	Catalog string         `json:"catalog"`
+	Apps    []apps.Profile `json:"apps"`
+}
+
+// writeJSON prints v as indented JSON.
+func writeJSON(out io.Writer, v any) error {
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
 // runAppsCmd lists the application catalog.
 func runAppsCmd(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("apps", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "print the catalog as JSON, for programs")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
 		return fmt.Errorf("apps: unexpected argument %q", fs.Arg(0))
 	}
 	if err := apps.Err(); err != nil {
 		return fmt.Errorf("this potato's app catalog is broken: %w", err)
+	}
+	if *asJSON {
+		return writeJSON(out, appsList{Schema: listSchema, Catalog: apps.Revision(), Apps: append([]apps.Profile{}, apps.All()...)})
 	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tAPP\tSHARES\tFRIENDS GET\tSTATUS")
