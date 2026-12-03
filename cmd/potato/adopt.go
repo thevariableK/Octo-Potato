@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -131,24 +132,93 @@ func readJSONFile(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(b, v); err != nil {
-		return &codedError{Code: "adopt-conflict", Msg: fmt.Sprintf("%s is damaged (%v); potato won't guess how far the move got. Both copies are kept", path, err)}
+	return json.Unmarshal(b, v)
+}
+
+// errIntentDamaged marks an intent file that can't be trusted.
+var errIntentDamaged = errors.New("adoption intent damaged")
+
+// validTx is the transaction ID adopt writes: 16 lowercase hex digits. It
+// names a folder that rollback deletes, so nothing else is accepted.
+func validTx(tx string) bool {
+	if len(tx) != 16 {
+		return false
 	}
-	return nil
+	for _, c := range tx {
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func readAdoptIntent() (adoptIntent, error) {
 	var it adoptIntent
 	err := readJSONFile(adoptIntentPath(), &it)
-	if err == nil && (it.Tx == "" || checkShareName(it.Name) != nil || it.Keys == "" || it.Record == "") {
-		err = &codedError{Code: "adopt-conflict", Msg: fmt.Sprintf("%s is incomplete; potato won't guess how far the move got. Both copies are kept", adoptIntentPath())}
+	if err == nil && (!validTx(it.Tx) || checkShareName(it.Name) != nil || it.Keys == "" || it.Record == "") {
+		err = errors.New("fields are missing or invalid")
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return it, &codedError{Code: "adopt-conflict", Msg: fmt.Sprintf(
+			"%s, which records an unfinished `potato share adopt`, is damaged (%v), so potato won't guess how far the move got. Run `potato share adopt <name>` to have it checked: if nothing was staged or published, it's cleared", adoptIntentPath(), err),
+			Err: errIntentDamaged}
 	}
 	return it, err
 }
 
 func readAdoptedMarker() (adoptedMarker, error) {
 	var m adoptedMarker
-	return m, readJSONFile(adoptedMarkerPath(), &m)
+	err := readJSONFile(adoptedMarkerPath(), &m)
+	if err == nil && checkShareName(m.Name) != nil {
+		err = errors.New("the share name is missing or invalid")
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return m, &codedError{Code: "adopt-conflict", Msg: fmt.Sprintf(
+			"%s, which says the default identity moved into a share, is damaged (%v). If it did move, start that share with `potato host -share <name>`; if it didn't, delete the file", adoptedMarkerPath(), err)}
+	}
+	return m, err
+}
+
+// adoptEvidence reports whether any share folder, staged or published,
+// carries an adoption transaction.
+func adoptEvidence() (bool, error) {
+	entries, err := os.ReadDir(sharesDir())
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".adopt-") {
+			return true, nil
+		}
+		if _, err := os.Lstat(filepath.Join(sharesDir(), e.Name(), adoptTxFile)); err == nil {
+			return true, nil
+		} else if !errors.Is(err, os.ErrNotExist) && e.IsDir() {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// adoptionInfo is an unfinished adoption, for `potato shares -json`.
+type adoptionInfo struct {
+	// Name is the destination share, or "" when the intent is damaged.
+	Name string `json:"name"`
+	// Error is the refusal code starts get meanwhile.
+	Error string `json:"error"`
+}
+
+func pendingAdoption() *adoptionInfo {
+	it, err := readAdoptIntent()
+	switch {
+	case err == nil:
+		return &adoptionInfo{Name: it.Name, Error: "adopt-pending"}
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	}
+	return &adoptionInfo{Error: cmp.Or(errorCode(err), "error")}
 }
 
 func adoptPending(it adoptIntent) error {
@@ -186,6 +256,18 @@ func checkAdoption(defaultIdentity bool, share string, newIdentity bool) (clearM
 		return false, err
 	case newIdentity:
 		return true, nil
+	}
+	// A default key other than the one that moved means -new already made
+	// a fresh identity and only failed to remove the marker: clear it now.
+	if b, err := os.ReadFile(defaultKeyFile()); err == nil {
+		if k, err := decodeKeys(b); err == nil && k.Node.Public().String() != m.Public {
+			return true, nil
+		}
+	}
+	if _, err := os.Stat(shareDir(m.Name)); errors.Is(err, os.ErrNotExist) {
+		return false, &codedError{Code: "identity-adopted", Msg: fmt.Sprintf(
+			"the default host identity moved to share %q (`potato share adopt`), which has since been removed, and its invite with it. Run `potato host -new` for a fresh default identity with a new invite",
+			m.Name)}
 	}
 	return false, &codedError{Code: "identity-adopted", Msg: fmt.Sprintf(
 		"the default host identity moved to share %q (`potato share adopt`), with its invite and friends. Start it with `potato host -share %s`, or run `potato host -new` for a fresh default identity with a new invite",
@@ -227,8 +309,31 @@ func runShareAdopt(name string, out io.Writer) error {
 	case pending && it.Name != name:
 		return &codedError{Code: "adopt-pending", Msg: fmt.Sprintf(
 			"moving the default identity into share %q is unfinished. Run `potato share adopt %s` first to finish or undo it", it.Name, it.Name)}
+	case errors.Is(err, errIntentDamaged):
+		// A damaged intent with nothing staged or published means the move
+		// never got past writing it: there's nothing to undo.
+		found, eerr := adoptEvidence()
+		if eerr != nil || found {
+			return err
+		}
+		if _, merr := readAdoptedMarker(); !errors.Is(merr, os.ErrNotExist) {
+			return err
+		}
+		if rerr := removeIfExists(adoptIntentPath()); rerr != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Cleared a damaged record of an adoption that never copied anything.\n")
 	case !pending && !errors.Is(err, os.ErrNotExist):
 		return err
+	}
+	if !pending {
+		// Report a taken name before a running one: stopping it won't help.
+		// (adopt checks both again under the lock.)
+		if _, merr := readAdoptedMarker(); errors.Is(merr, os.ErrNotExist) {
+			if _, err := os.Stat(shareDir(name)); err == nil {
+				return shareExists(name)
+			}
+		}
 	}
 	nl, err := takeLock(shareLockPath(name), fmt.Sprintf("share %q", name))
 	if err != nil {
@@ -260,7 +365,7 @@ func adopt(name string, out io.Writer) error {
 	}
 	dest := shareDir(name)
 	if _, err := os.Stat(dest); err == nil {
-		return &codedError{Code: "share-exists", Msg: fmt.Sprintf("share %q already exists; pick another name for the default identity", name)}
+		return shareExists(name)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -344,13 +449,17 @@ func adopt(name string, out io.Writer) error {
 		err = step2(stepAdoptPublish, func() error { return os.Rename(staging, dest) })
 	}
 	if err != nil {
-		// Not published: undo now rather than leave it for recovery.
-		if rerr := rollbackAdoption(it); rerr != nil {
-			return fmt.Errorf("moving into share %q: %w (undoing it also failed: %v; run `potato share adopt %s` again)", name, err, rerr, name)
+		// Probably not published, but a rename can report failure after it
+		// happened: decide from what's on disk, as recovery does.
+		finished, rerr := resolveAdoption(it)
+		switch {
+		case rerr != nil:
+			return &codedError{Code: "adopt-pending", Msg: fmt.Sprintf(
+				"moving into share %q: %v; sorting it out also failed: %v. Run `potato share adopt %s` again", name, err, rerr, name)}
+		case !finished:
+			return fmt.Errorf("moving into share %q: %w. Nothing was moved", name, err)
 		}
-		return fmt.Errorf("moving into share %q: %w. Nothing was moved", name, err)
-	}
-	if err := finishAdoption(it); err != nil {
+	} else if err := finishAdoption(it); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Moved the default host identity into share %q: its invite and %s carry over.\n", name, plural(guests, "approved friend"))
@@ -406,7 +515,8 @@ func finishAdoption(it adoptIntent) error {
 	}
 	m := adoptedMarker{Version: adoptVersion, Name: it.Name, Public: it.Public, Tx: it.Tx}
 	if err := step2(stepAdoptMark, func() error { return writeJSONFile(adoptedMarkerPath(), m) }); err != nil {
-		return fmt.Errorf("share %q is in place but the move isn't recorded yet (%w); run `potato share adopt %s` again to finish", it.Name, err, it.Name)
+		return &codedError{Code: "adopt-pending", Err: err, Msg: fmt.Sprintf(
+			"share %q is in place but the move isn't recorded yet (%v); run `potato share adopt %s` again to finish", it.Name, err, it.Name)}
 	}
 	return completeAdoption(it)
 }
@@ -416,7 +526,17 @@ func finishAdoption(it adoptIntent) error {
 // is harmless.
 func completeAdoption(it adoptIntent) error {
 	unfinished := func(err error) error {
-		return fmt.Errorf("share %q is ready, but cleaning up after the move failed (%w); run `potato share adopt %s` again to finish", it.Name, err, it.Name)
+		return &codedError{Code: "adopt-pending", Err: err, Msg: fmt.Sprintf(
+			"share %q is ready, but cleaning up after the move failed (%v); run `potato share adopt %s` again to finish", it.Name, err, it.Name)}
+	}
+	// The default identity's files go only while the share still holds the
+	// identity: never delete the last copy, whatever happened to the share.
+	if got, err := fileDigest(filepath.Join(shareDir(it.Name), "host-key.json")); err != nil || got != it.Keys {
+		if err == nil {
+			err = errors.New("its host key isn't the one that moved")
+		}
+		return &codedError{Code: "adopt-conflict", Err: err, Msg: fmt.Sprintf(
+			"finishing the move into share %q: %v. The default identity's files are kept", it.Name, err)}
 	}
 	k := defaultKeyFile()
 	err := step2(stepAdoptClean, func() error {
@@ -488,8 +608,16 @@ func resolveAdoption(it adoptIntent) (finished bool, err error) {
 
 // adoptionNote describes an unfinished move for `potato shares`, or "".
 func adoptionNote() string {
-	if it, err := readAdoptIntent(); err == nil {
+	it, err := readAdoptIntent()
+	switch {
+	case err == nil:
 		return fmt.Sprintf("Moving the default identity into share %q was interrupted; `potato share adopt %s` finishes or undoes it.", it.Name, it.Name)
+	case errors.Is(err, os.ErrNotExist):
+		return ""
 	}
-	return ""
+	return "An unfinished `potato share adopt` can't be read: " + err.Error()
+}
+
+func shareExists(name string) error {
+	return &codedError{Code: "share-exists", Msg: fmt.Sprintf("share %q already exists; pick another name for the default identity", name)}
 }

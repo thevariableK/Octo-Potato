@@ -273,7 +273,8 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 
 	// Under the lock, so an adoption can't move the identity meanwhile.
 	defaultIdentity := isDefaultKeyFile(hs.keyFile)
-	clearMarker, err := checkAdoption(defaultIdentity, o.share, o.mode == keysNew)
+	// -key-file into a share's folder is that share, for an adoption too.
+	clearMarker, err := checkAdoption(defaultIdentity, cmp.Or(o.share, shareOf(hs.keyFile)), o.mode == keysNew)
 	if err != nil {
 		return nil, err
 	}
@@ -596,6 +597,8 @@ type shareRecordInfo struct {
 type sharesList struct {
 	Schema int         `json:"schema"`
 	Shares []shareInfo `json:"shares"`
+	// Adoption is an unfinished `potato share adopt`, or null.
+	Adoption *adoptionInfo `json:"adoption"`
 }
 
 // listShares reads every saved share and whether it is running. It only
@@ -661,7 +664,7 @@ func runSharesCmd(args []string, out io.Writer) error {
 		return fmt.Errorf("shares: %w", err)
 	}
 	if *asJSON {
-		return writeJSON(out, sharesList{Schema: listSchema, Shares: infos})
+		return writeJSON(out, sharesList{Schema: listSchema, Shares: infos, Adoption: pendingAdoption()})
 	}
 	if note := adoptionNote(); note != "" {
 		defer fmt.Fprintln(out, note)

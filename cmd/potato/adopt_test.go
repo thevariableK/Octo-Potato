@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -105,7 +106,7 @@ func TestAdoptMovesTheDefaultIdentity(t *testing.T) {
 	useConfigDir(t)
 	s := legacyHost(t)
 	out := adoptInto(t, "game")
-	if !strings.Contains(out, "1 approved friend carry") && !strings.Contains(out, "1 approved friend") {
+	if !strings.Contains(out, "1 approved friend") {
 		t.Errorf("output: %s", out)
 	}
 	checkAdopted(t, s, "game")
@@ -207,6 +208,14 @@ func TestAdoptRefusals(t *testing.T) {
 		hs := start(t, shareOpts("", nil))
 		defer hs.Release()
 		wantCode(t, runShareAdopt("game", &bytes.Buffer{}), "share-busy")
+	})
+	t.Run("name taken by a running share", func(t *testing.T) {
+		// Stopping it wouldn't help, so the name is what's reported.
+		useConfigDir(t)
+		legacyHost(t)
+		hs := start(t, shareOpts("game", nil))
+		defer hs.Release()
+		wantCode(t, runShareAdopt("game", &bytes.Buffer{}), "share-exists")
 	})
 	t.Run("missing primary with a backup", func(t *testing.T) {
 		useConfigDir(t)
@@ -430,4 +439,165 @@ func TestAdoptKillHelper(t *testing.T) {
 	err := runShareAdopt("game", &bytes.Buffer{})
 	fmt.Fprintf(os.Stderr, "adopt finished without stopping at %s: %v\n", at, err)
 	os.Exit(1)
+}
+
+// A start through -key-file into the destination's folder is that share:
+// it waits for the move like -share does.
+func TestAdoptPendingCoversKeyFileStarts(t *testing.T) {
+	for _, at := range []string{stepAdoptPublish, stepAdoptMark} {
+		t.Run(at, func(t *testing.T) {
+			useConfigDir(t)
+			s := legacyHost(t)
+			crashAdoptAt(t, at)
+			_, err := prepareHost(shareOpts("", map[string]string{"key-file": filepath.Join(shareDir("game"), "host-key.json")}))
+			wantCode(t, err, "adopt-pending")
+			adoptInto(t, "game")
+			checkAdopted(t, s, "game")
+		})
+	}
+}
+
+// A rename that reports failure after it happened is finished, not undone
+// into two live copies of the identity.
+func TestAdoptPublishThatFailedLate(t *testing.T) {
+	useConfigDir(t)
+	s := legacyHost(t)
+	old := adoptStep
+	t.Cleanup(func() { adoptStep = old })
+	adoptStep = func(op string) error {
+		if op != stepAdoptPublish {
+			return nil
+		}
+		staged, _ := filepath.Glob(filepath.Join(sharesDir(), ".adopt-*"))
+		if len(staged) != 1 {
+			t.Fatalf("staged: %v", staged)
+		}
+		if err := os.Rename(staged[0], shareDir("game")); err != nil {
+			t.Fatal(err)
+		}
+		return errors.New("the rename reported a failure")
+	}
+	adoptInto(t, "game")
+	adoptStep = old
+	checkAdopted(t, s, "game")
+}
+
+// The intent names a folder that recovery deletes: one that names anything
+// else is damaged, and with a move staged nothing is touched.
+func TestAdoptRefusesAnIntentWithABadTransaction(t *testing.T) {
+	useConfigDir(t)
+	legacyHost(t)
+	crashAdoptAt(t, stepAdoptPublish)
+	var it adoptIntent
+	if err := readJSONFile(adoptIntentPath(), &it); err != nil {
+		t.Fatal(err)
+	}
+	staging := adoptStagingDir(it.Tx)
+	it.Tx = "../.."
+	if err := writeJSONFile(adoptIntentPath(), it); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, runShareAdopt("game", &bytes.Buffer{}), "adopt-conflict")
+	_, err := prepareHost(shareOpts("", nil))
+	wantCode(t, err, "adopt-conflict")
+	for _, p := range []string{staging, defaultKeyFile(), adoptIntentPath(), sharesDir()} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if !strings.Contains(adoptionNote(), "can't be read") {
+		t.Errorf("note: %q", adoptionNote())
+	}
+}
+
+// A damaged intent with nothing staged or published never moved anything:
+// adopt clears it and goes ahead.
+func TestAdoptClearsADamagedIntentThatMovedNothing(t *testing.T) {
+	useConfigDir(t)
+	s := legacyHost(t)
+	os.WriteFile(adoptIntentPath(), []byte(`{"version":1,"tx":`), 0o600)
+	_, err := prepareHost(shareOpts("", nil))
+	wantCode(t, err, "adopt-conflict")
+	out := adoptInto(t, "game")
+	if !strings.Contains(out, "Cleared a damaged record") {
+		t.Errorf("output: %s", out)
+	}
+	checkAdopted(t, s, "game")
+}
+
+// If -new made a fresh identity but couldn't remove the marker, the next
+// plain start clears it instead of asking for -new (and a new invite) again.
+func TestAdoptStaleMarkerIsCleared(t *testing.T) {
+	useConfigDir(t)
+	legacyHost(t)
+	adoptInto(t, "game")
+	marker, err := os.ReadFile(adoptedMarkerPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := shareOpts("", nil)
+	o.mode = keysNew
+	hs := start(t, o)
+	fresh := hs.keys
+	hs.Release()
+	os.WriteFile(adoptedMarkerPath(), marker, 0o600)
+
+	hs = start(t, shareOpts("", nil))
+	if !sameIdentity(hs.keys, fresh) {
+		t.Error("the default identity changed")
+	}
+	hs.Release()
+	if _, err := os.Stat(adoptedMarkerPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Error("stale marker kept")
+	}
+}
+
+// After the adopted share is removed, the refusal doesn't send the host to
+// a -share start that would mint a new identity under that name.
+func TestAdoptedShareRemoved(t *testing.T) {
+	useConfigDir(t)
+	legacyHost(t)
+	adoptInto(t, "game")
+	if err := removeShare("game", "game", nil, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := prepareHost(shareOpts("", nil))
+	wantCode(t, err, "identity-adopted")
+	if !strings.Contains(err.Error(), "since been removed") || strings.Contains(err.Error(), "-share game") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// `potato shares -json` reports an unfinished move, and null otherwise.
+func TestAdoptPendingInSharesJSON(t *testing.T) {
+	useConfigDir(t)
+	legacyHost(t)
+	list := func() map[string]any {
+		t.Helper()
+		var out bytes.Buffer
+		if err := runSharesCmd([]string{"-json"}, &out); err != nil {
+			t.Fatal(err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if got := keysOf(raw); got != "adoption,schema,shares" {
+			t.Errorf("keys: %s", got)
+		}
+		return raw
+	}
+	if a := list()["adoption"]; a != nil {
+		t.Errorf("adoption = %v with nothing pending", a)
+	}
+	crashAdoptAt(t, stepAdoptStage)
+	a, _ := list()["adoption"].(map[string]any)
+	if a == nil || a["name"] != "game" || a["error"] != "adopt-pending" || keysOf(a) != "error,name" {
+		t.Errorf("adoption = %v", a)
+	}
+	os.WriteFile(adoptIntentPath(), []byte("{"), 0o600)
+	a, _ = list()["adoption"].(map[string]any)
+	if a == nil || a["name"] != "" || a["error"] != "adopt-conflict" {
+		t.Errorf("damaged: adoption = %v", a)
+	}
 }
