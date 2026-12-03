@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -52,7 +54,7 @@ func TestCheckReadyNamesTargetAndError(t *testing.T) {
 	up, down := uint16(ln.Addr().(*net.TCPAddr).Port), freePort(t)
 
 	var r logRecorder
-	got := checkReady(r.logf, loopback, []uint16{up, down}, "Jellyfin")
+	got := checkReady(context.Background(), r.logf, loopback, []uint16{up, down}, "Jellyfin")
 	if len(got) != 1 || got[0] != down {
 		t.Fatalf("watching %v, want [%d]", got, down)
 	}
@@ -121,10 +123,32 @@ func TestWatchReadyStopsWithContext(t *testing.T) {
 	}
 }
 
-func TestDialProblemTimeout(t *testing.T) {
-	err := &net.OpError{Op: "dial", Net: "tcp", Err: timeoutErr{}}
-	if got := dialProblem(err, 2*time.Second); got != "no answer within 2s" {
-		t.Errorf("got %q", got)
+func TestCheckReadyQuietAfterExit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var r logRecorder
+	if got := checkReady(ctx, r.logf, loopback, []uint16{freePort(t)}, "your server"); got != nil {
+		t.Errorf("watching %v after the host exited", got)
+	}
+	if log := r.all(); log != "" {
+		t.Errorf("logged after the host exited: %q", log)
+	}
+}
+
+func TestDialProblem(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"timeout": {&net.OpError{Op: "dial", Net: "tcp", Err: timeoutErr{}}, "no answer within 2s"},
+		"os reason only": {
+			&net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connectex", errors.New("no route"))},
+			"no route",
+		},
+	} {
+		if got := dialProblem(tc.err, 2*time.Second); got != tc.want {
+			t.Errorf("%s: got %q, want %q", name, got, tc.want)
+		}
 	}
 }
 

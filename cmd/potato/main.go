@@ -312,7 +312,9 @@ func runHost(ctx context.Context, args []string) error {
 		if hs.profile != nil {
 			what = hs.profile.Name
 		}
-		go watchReady(ctx, log.Printf, target, checkReady(log.Printf, target, tcpPorts, what), readyRecheck)
+		go func() {
+			watchReady(ctx, log.Printf, target, checkReady(ctx, log.Printf, target, tcpPorts, what), readyRecheck)
+		}()
 	}
 
 	var lastOversize uint64
