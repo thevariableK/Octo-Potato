@@ -140,7 +140,10 @@ or `_`. Flags on a later start change just those settings. Narrowing the ports
 is always fine (potato reminds you to resend the invite). Pointing approved
 friends at a new `-target`, or at ports they couldn't reach before, needs
 `-keep-guests`; otherwise use a new share name. The same applies to an `-open`
-share even with no saved approvals. Only one potato can run a given share (or
+share even with no saved approvals. The refusal also prints
+`-keep-guests=<digest>`, which confirms only that change: if the share, the
+new service, the access mode or any approval or block differs when you retry,
+potato refuses again with a fresh digest. Only one potato can run a given share (or
 the default identity) at a time.
 
 `potato shares -json` and `potato apps -json` print the same lists as JSON

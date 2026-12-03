@@ -113,9 +113,14 @@ type hostOpts struct {
 	share            string
 	// app is -app: an ID from the catalog, or "custom". Empty when not
 	// given: a saved share keeps its app, anything else is custom.
-	app              string
-	open, keepGuests bool
-	mode             keyMode
+	app  string
+	open bool
+	// keepGuests is a bare -keep-guests: reach the existing audience with
+	// whatever this start changes. keepDigest is -keep-guests=<digest>:
+	// only the change and audience a refusal described, rechecked here.
+	keepGuests bool
+	keepDigest string
+	mode       keyMode
 }
 
 // hostSetup is a host ready to start: locked, with its guest list, keys
@@ -246,7 +251,7 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 			legacy = true
 			hs.recordPath = filepath.Join(filepath.Dir(o.keyFile), "share.json")
 		}
-		if o.keepGuests && hs.recordPath == "" {
+		if (o.keepGuests || o.keepDigest != "") && hs.recordPath == "" {
 			return nil, errors.New("host: -keep-guests applies to saved shares; with -key-file or -friends you manage the guest list yourself")
 		}
 	}
@@ -336,7 +341,8 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 		a := audience{guests: approvedCount(hs.store), open: o.open && existingInvite}
 		baseline := legacy && !havePrev && hs.rec.equal(defaultRecord())
 		if !baseline {
-			if err := checkAudience(prev, havePrev, hs.rec, a, o.keepGuests, o.share); err != nil {
+			d := newAudienceDetails(o.share, hs.keyFile, prev, havePrev, hs.rec, o.open, a.open, hs.store)
+			if err := checkAudience(prev, havePrev, hs.rec, a, o, d); err != nil {
 				return nil, err
 			}
 		}
@@ -523,39 +529,47 @@ func (a audience) String() string {
 }
 
 // checkAudience refuses to reach an existing audience with something new
-// unless the host says so (-keep-guests).
-func checkAudience(prev serviceRecord, havePrev bool, next serviceRecord, a audience, keep bool, share string) error {
+// unless the host says so: a bare -keep-guests, or -keep-guests=<digest>
+// naming exactly the change and audience d describes.
+func checkAudience(prev serviceRecord, havePrev bool, next serviceRecord, a audience, o hostOpts, d audienceDetails) error {
 	elsewhere := "or use `-share <name>` for a separate identity and guest list"
-	if share != "" {
+	if o.share != "" {
 		elsewhere = "or use a different -share name for a separate identity and guest list"
 	}
 	if a.empty() {
 		return nil
 	}
+	var change string
 	if !havePrev {
-		if keep {
+		change = fmt.Sprintf("there's no record of what this host shared before, and %s would reach %s on %v", a, next.portList(), next.Target)
+	} else {
+		c := compareRecords(prev, next)
+		if p, ok := apps.Lookup(next.App); ok && prev.App == next.App && p.Fits(next.ports("tcp"), next.ports("udp")) {
+			// The same app on new ports is the same service: its friends
+			// keep access (they need the new invite).
+			c.added = nil
+		}
+		if !c.any() {
 			return nil
 		}
-		return &codedError{Code: "audience-change", Msg: fmt.Sprintf(
-			"there's no record of what this host shared before, and %s would reach %s on %v. Add -keep-guests to share that with them, %s",
-			a, next.portList(), next.Target, elsewhere)}
+		change = fmt.Sprintf("this start would %s, and %s would reach it", c, a)
 	}
-	c := compareRecords(prev, next)
-	if p, ok := apps.Lookup(next.App); ok && prev.App == next.App && p.Fits(next.ports("tcp"), next.ports("udp")) {
-		// The same app on new ports is the same service: its friends
-		// keep access (they need the new invite).
-		c.added = nil
-	}
-	if !c.any() {
+	digest := d.digest()
+	switch {
+	case o.keepDigest == digest:
+		log.Printf("keeping access, as confirmed: %s", change)
+		return nil
+	case o.keepDigest != "":
+		return &codedError{Code: "audience-change", Details: &d, Msg: fmt.Sprintf(
+			"%s, which isn't what was confirmed: the share, the change or who it reaches differs from -keep-guests=%s. To confirm this instead, add -keep-guests=%s, %s",
+			change, o.keepDigest, digest, elsewhere)}
+	case o.keepGuests:
+		log.Printf("keeping access, as asked: %s", change)
 		return nil
 	}
-	if keep {
-		log.Printf("keeping %s for the changed share: %s", a, c)
-		return nil
-	}
-	return &codedError{Code: "audience-change", Msg: fmt.Sprintf(
-		"this start would %s, and %s would reach it. Add -keep-guests to keep them, %s",
-		c, a, elsewhere)}
+	return &codedError{Code: "audience-change", Details: &d, Msg: fmt.Sprintf(
+		"%s. Add -keep-guests to keep them (-keep-guests=%s confirms exactly this change), %s",
+		change, digest, elsewhere)}
 }
 
 // shareInfo is one row of `potato shares`, and of its JSON form.
