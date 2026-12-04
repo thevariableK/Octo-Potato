@@ -189,7 +189,10 @@ type Dependencies struct {
 	Launches LaunchStore
 	Picker   ProgramPicker
 	// Reports asks where to save a field-test report.
-	Reports   ReportSaver
+	Reports ReportSaver
+	// Notifier tells the user, outside the window, that friends ask to
+	// join; without it they see so only in the window.
+	Notifier  Notifier
 	EmitState func(UIState)
 	EmitLog   func(LogEntry)
 }
@@ -234,6 +237,10 @@ type PotatoService struct {
 	hostDown map[string]string
 	// hostPeers is the host's latest peers report, by friend ID.
 	hostPeers map[string]stream.PeerTraffic
+	// hostAsked holds the friends whose request this run has announced,
+	// and hostNotifyFailed says announcing failed once already.
+	hostAsked        map[string]bool
+	hostNotifyFailed bool
 	// joinPath is what the join's latest direct or relayed report says,
 	// for when forwarding starts.
 	joinPath string
@@ -517,6 +524,14 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 		}
 		s.state.PendingFriends, s.state.Friends = pending, friends
 		s.mergePeersLocked()
+		if s.newRequestsLocked(pending) {
+			waiting := len(pending)
+			state := s.snapshotLocked()
+			s.mu.Unlock()
+			s.emit(state)
+			s.notifyWaiting(id, waiting)
+			return
+		}
 	case *stream.Peers:
 		s.hostPeers = map[string]stream.PeerTraffic{}
 		for _, p := range e.Peers {
@@ -636,6 +651,7 @@ func (s *PotatoService) startHost(opts HostOptions) error {
 	s.hostDone = make(chan struct{})
 	s.hostLast, s.hostErr, s.hostEnded, s.hostDown = "", "", false, map[string]string{}
 	s.hostPeers = map[string]stream.PeerTraffic{}
+	s.hostAsked, s.hostNotifyFailed = map[string]bool{}, false
 	s.hostCommands, s.hostAcks = 0, map[string]chan *stream.Ack{}
 	s.state.Host = TunnelState{Phase: PhaseStarting, Run: id, Message: "starting potato host"}
 	s.state.PendingFriends, s.state.Friends = []string{}, []FriendRow{}

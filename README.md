@@ -320,8 +320,9 @@ the tunnel engine: host and join actions run the `potato.exe` beside it, so
 approval persistence, reconnects, launcher setup, key recovery, and packet
 hardening stay in one implementation. The window adds confirmation-first link
 handling, invite/address copy buttons, a visible signal log, clickable
-approve/deny actions for pending friends, a friends list with kick, allow
-and rename, a host-console command box, a redacted field-test report to save
+approve/deny actions for pending friends, a Windows notification when a
+friend asks to join while the window isn't in front, a friends list with
+kick, allow and rename, a host-console command box, a redacted field-test report to save
 from the log, and four themes (Ditherfield Sunset, Ember Glass, Dark Glass,
 Retro 95).
 
