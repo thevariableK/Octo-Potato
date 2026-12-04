@@ -142,6 +142,14 @@ func TestJoinEvents(t *testing.T) {
 			if e["code"] != c.code || strings.Contains(fmt.Sprint(e["message"]), "["+c.code+"]") {
 				t.Errorf("stopped: %v", rest[len(rest)-1])
 			}
+			// A port refusal names the port, for a program to show.
+			if c.code == "port-busy" {
+				d, _ := e["details"].(map[string]any)
+				port := float64(busy.Addr().(*net.TCPAddr).Port)
+				if d["proto"] != "tcp" || d["port"] != port || d["bind"] != "127.0.0.1" {
+					t.Errorf("port-busy details: %v", e["details"])
+				}
+			}
 		})
 	}
 

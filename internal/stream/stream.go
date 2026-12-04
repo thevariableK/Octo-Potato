@@ -224,7 +224,8 @@ type Stopped struct {
 // Error is an error for programs: Code is stable (empty when the error has
 // none: show Message), Message is for people, and Details, for some codes,
 // describes the refusal: an AudienceChange for "audience-change", an
-// IdentityAdopted for "identity-adopted".
+// IdentityAdopted for "identity-adopted", and a LocalPort for a join's
+// "port-busy" and "port-unavailable".
 type Error struct {
 	Code    string          `json:"code"`
 	Message string          `json:"message"`
@@ -264,6 +265,14 @@ type AudienceChange struct {
 	Blocked  []string `json:"blocked"`
 	// Digest confirms this refusal, as -keep-guests=<Digest>.
 	Digest string `json:"digest,omitempty"`
+}
+
+// LocalPort is the port a join couldn't listen on, on this machine: Proto
+// "tcp" or "udp", Port, and Bind, the address it listens on.
+type LocalPort struct {
+	Proto string `json:"proto"`
+	Port  uint16 `json:"port"`
+	Bind  string `json:"bind"`
 }
 
 // IdentityAdopted describes an "identity-adopted" refusal: the default

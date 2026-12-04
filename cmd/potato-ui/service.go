@@ -89,14 +89,17 @@ type UIState struct {
 	// AdoptionPending says the shares panel can finish an interrupted
 	// move of the default identity. SharesBusy says a share is being
 	// removed or moved: nothing starts until it is done.
-	AdoptionPending     bool        `json:"adoptionPending"`
-	SharesBusy          bool        `json:"sharesBusy"`
-	SharesNote          string      `json:"sharesNote,omitempty"`
-	Apps                []AppOption `json:"apps"`
-	Join                TunnelState `json:"join"`
-	PendingFriends      []string    `json:"pendingFriends"`
-	SettingsWarning     string      `json:"settingsWarning,omitempty"`
-	RegistrationWarning string      `json:"registrationWarning,omitempty"`
+	AdoptionPending bool        `json:"adoptionPending"`
+	SharesBusy      bool        `json:"sharesBusy"`
+	SharesNote      string      `json:"sharesNote,omitempty"`
+	Apps            []AppOption `json:"apps"`
+	Join            TunnelState `json:"join"`
+	// JoinRefusal, when set, is why potato refused the last join, until
+	// the next join, another invite or Dismiss.
+	JoinRefusal         *JoinRefusal `json:"joinRefusal,omitempty"`
+	PendingFriends      []string     `json:"pendingFriends"`
+	SettingsWarning     string       `json:"settingsWarning,omitempty"`
+	RegistrationWarning string       `json:"registrationWarning,omitempty"`
 }
 
 // LogEntry is a process output line forwarded to the frontend.
@@ -177,6 +180,11 @@ type PotatoService struct {
 	// joinPath is what the join's latest direct or relayed report says,
 	// for when forwarding starts.
 	joinPath string
+	// joinStopErr is the join run's stopped error; joinPlan and
+	// joinRunInvite are the plan and invite text it started with.
+	joinStopErr   *stream.Error
+	joinPlan      joinplan.Plan
+	joinRunInvite string
 	// hostCommands numbers the host run's commands, and hostAcks holds,
 	// by ID, where each command still waiting wants its ack.
 	hostCommands int64
@@ -775,6 +783,7 @@ func (s *PotatoService) handleJoinEvent(id int64, plan joinplan.Plan, ev any) {
 		s.joinEnded = true
 		if e.Error != nil {
 			s.joinErr = e.Error.Message
+			s.joinStopErr = e.Error
 		}
 	default:
 		s.mu.Unlock()
@@ -822,6 +831,7 @@ func (s *PotatoService) StartJoin(inviteText string) error {
 			state.Invite = inviteText
 			state.InviteFromLink = false
 			state.Join = TunnelState{Phase: PhaseError, Message: err.Error()}
+			state.JoinRefusal = nil
 		})
 		return err
 	}
@@ -844,6 +854,8 @@ func (s *PotatoService) StartJoin(inviteText string) error {
 	s.joinID = id
 	s.joinDone = make(chan struct{})
 	s.joinLast, s.joinErr, s.joinEnded, s.joinPath = "", "", false, ""
+	s.joinStopErr, s.joinPlan, s.joinRunInvite = nil, plan, inviteText
+	s.state.JoinRefusal = nil
 	// Still "from a link" only if it is the clicked link's text.
 	s.state.InviteFromLink = s.state.InviteFromLink && s.state.Invite == inviteText
 	s.state.Invite = inviteText
@@ -880,6 +892,11 @@ func (s *PotatoService) finishJoin(id int64, stopped bool, err error) {
 	s.joinCancel = nil
 	close(s.joinDone)
 	if failed(stopped, err, s.joinErr, s.joinEnded) {
+		// A coded error before forwarding is a refusal, with its own
+		// panel; one later is a connection that ended.
+		if s.state.Join.Phase == PhaseStarting {
+			s.state.JoinRefusal = describeJoinRefusal(s.joinStopErr, s.joinPlan)
+		}
 		s.state.Join = TunnelState{Phase: PhaseError, Message: exitMessage(s.joinErr, s.joinLast, err)}
 	} else {
 		s.state.Join = TunnelState{Phase: PhaseIdle}
@@ -887,6 +904,27 @@ func (s *PotatoService) finishJoin(id int64, stopped bool, err error) {
 	state := s.snapshotLocked()
 	s.mu.Unlock()
 	s.emit(state)
+}
+
+// RetryJoin joins the refused invite again, as the refusal offered.
+func (s *PotatoService) RetryJoin() error {
+	s.mu.Lock()
+	r, text := s.state.JoinRefusal, s.joinRunInvite
+	s.mu.Unlock()
+	if r == nil || !r.Retry {
+		return errors.New("there's no refused join to try again")
+	}
+	return s.StartJoin(text)
+}
+
+// DismissJoinRefusal clears the join refusal.
+func (s *PotatoService) DismissJoinRefusal() {
+	s.update(func(state *UIState) {
+		state.JoinRefusal = nil
+		if state.Join.Phase == PhaseError {
+			state.Join = TunnelState{Phase: PhaseIdle}
+		}
+	})
 }
 
 // StopJoin requests join forwarding shutdown.
@@ -914,6 +952,7 @@ func (s *PotatoService) PresentInvite(inviteText string) {
 		}
 		state.Invite = inviteText
 		state.InviteFromLink = true
+		state.JoinRefusal = nil
 		if err != nil {
 			state.Join = TunnelState{Phase: PhaseError, Message: err.Error()}
 		} else {

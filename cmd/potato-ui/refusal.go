@@ -6,8 +6,58 @@ import (
 	"strings"
 
 	"github.com/thevariableK/Octo-Potato/internal/apps"
+	"github.com/thevariableK/Octo-Potato/internal/joinplan"
 	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
+
+// JoinRefusal is why potato refused to join, as the Join screen shows it:
+// what happened and what to do. Like HostRefusal, it always carries the
+// CLI's own message.
+type JoinRefusal struct {
+	Code    string `json:"code"`
+	Title   string `json:"title"`
+	Message string `json:"message"`
+	Advice  string `json:"advice,omitempty"`
+	// Retry offers to join the same invite again: the problem is on this
+	// PC or its network, and may be gone by then.
+	Retry bool `json:"retry,omitempty"`
+}
+
+// describeJoinRefusal turns the stopped error of a join that never
+// started forwarding into what the Join screen shows. It is nil for an
+// error without a code, which the status line shows as it is. plan is
+// the invite's, for naming its app.
+func describeJoinRefusal(e *stream.Error, plan joinplan.Plan) *JoinRefusal {
+	if e == nil || e.Code == "" {
+		return nil
+	}
+	r := &JoinRefusal{Code: e.Code, Title: "potato couldn't join", Message: e.Message}
+	server := "a server"
+	if plan.Profile != nil {
+		server = "a " + plan.Profile.Name + " server"
+	}
+	// port names the port a port refusal is about, if its details say.
+	port, proto := "One of the invite's ports", "tcp"
+	var lp stream.LocalPort
+	if json.Unmarshal(e.Details, &lp) == nil && lp.Port != 0 && (lp.Proto == "tcp" || lp.Proto == "udp") {
+		port, proto = fmt.Sprintf("%s port %d on %s", strings.ToUpper(lp.Proto), lp.Port, lp.Bind), lp.Proto
+	}
+	switch e.Code {
+	case "port-busy":
+		r.Title, r.Retry = "A port this invite needs is in use", true
+		r.Advice = fmt.Sprintf("%s is already taken by another program on this PC: perhaps %s, or another potato join. Close it, then try again. If the server runs on this PC, you don't need to join: point your app at it directly.", port, server)
+	case "port-unavailable":
+		r.Title, r.Retry = "Windows won't let potato open a port", true
+		r.Advice = fmt.Sprintf("%s can't be opened. Windows may have reserved it (Hyper-V, WSL and Docker reserve port ranges; `netsh int ipv4 show excludedportrange protocol=%s` lists them), or security software blocks it.", port, proto)
+	case "connect-failed":
+		r.Title, r.Retry = "potato couldn't reach its network", true
+		r.Advice = "Check this PC's internet connection, and that a firewall or VPN isn't blocking potato.exe, then try again. A host that is offline doesn't cause this: potato would wait for them."
+	case "invite-invalid":
+		r.Title = "This invite can't be used"
+		r.Advice = "Ask the host to send the invite again, and paste the whole link."
+	}
+	return r
+}
 
 // HostRefusal is why potato refused to start hosting, as the window shows
 // it: what happened, what it advises, and what it offers to do. The CLI's
