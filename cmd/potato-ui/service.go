@@ -64,18 +64,24 @@ type InvitePreview struct {
 
 // UIState is the complete state rendered by the frontend.
 type UIState struct {
-	Theme               string        `json:"theme"`
-	Themes              []ThemeOption `json:"themes"`
-	ProtocolRegistered  bool          `json:"protocolRegistered"`
-	ProtocolHolder      string        `json:"protocolHolder,omitempty"`
-	ProtocolSupported   bool          `json:"protocolSupported"`
-	Invite              string        `json:"invite"`
-	InviteFromLink      bool          `json:"inviteFromLink"`
-	Host                TunnelState   `json:"host"`
-	Join                TunnelState   `json:"join"`
-	PendingFriends      []string      `json:"pendingFriends"`
-	SettingsWarning     string        `json:"settingsWarning,omitempty"`
-	RegistrationWarning string        `json:"registrationWarning,omitempty"`
+	Theme              string        `json:"theme"`
+	Themes             []ThemeOption `json:"themes"`
+	ProtocolRegistered bool          `json:"protocolRegistered"`
+	ProtocolHolder     string        `json:"protocolHolder,omitempty"`
+	ProtocolSupported  bool          `json:"protocolSupported"`
+	Invite             string        `json:"invite"`
+	InviteFromLink     bool          `json:"inviteFromLink"`
+	Host               TunnelState   `json:"host"`
+	// HostShare is the saved share Start Hosting starts; "" is the
+	// default identity.
+	HostShare string `json:"hostShare"`
+	// HostRefusal is why potato last refused to start hosting, until the
+	// next start or Dismiss.
+	HostRefusal         *HostRefusal `json:"hostRefusal,omitempty"`
+	Join                TunnelState  `json:"join"`
+	PendingFriends      []string     `json:"pendingFriends"`
+	SettingsWarning     string       `json:"settingsWarning,omitempty"`
+	RegistrationWarning string       `json:"registrationWarning,omitempty"`
 }
 
 // LogEntry is a process output line forwarded to the frontend.
@@ -150,6 +156,14 @@ type PotatoService struct {
 	// by ID, where each command still waiting wants its ack.
 	hostCommands int64
 	hostAcks     map[string]chan *stream.Ack
+	// hostStopErr is the host run's stopped error, and hostRunShare the
+	// share it started.
+	hostStopErr  *stream.Error
+	hostRunShare string
+	// keepDigest confirms the audience change HostRefusal shows, for that
+	// share; "" when it shows none.
+	keepDigest string
+	keepShare  string
 }
 
 // shutdownWait bounds how long closing the window waits for the CLI
@@ -394,6 +408,7 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 		s.hostEnded = true
 		if e.Error != nil {
 			s.hostErr = e.Error.Message
+			s.hostStopErr = e.Error
 		}
 	default:
 		s.mu.Unlock()
@@ -404,8 +419,54 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 	s.emit(state)
 }
 
-// StartHost starts hosting through the current potato CLI.
+// StartHost starts hosting through the current potato CLI: the share this
+// window hosts, the default identity until one is chosen.
 func (s *PotatoService) StartHost() error {
+	s.mu.Lock()
+	share := s.state.HostShare
+	s.mu.Unlock()
+	return s.startHost(HostOptions{Share: share})
+}
+
+// KeepAccessAndStart starts hosting again, confirming exactly the audience
+// change the refusal showed. If anything in it changed meanwhile, potato
+// refuses again and shows the new change.
+func (s *PotatoService) KeepAccessAndStart() error {
+	s.mu.Lock()
+	digest, share := s.keepDigest, s.keepShare
+	s.mu.Unlock()
+	if digest == "" {
+		return errors.New("there's no audience change to confirm")
+	}
+	return s.startHost(HostOptions{Share: share, KeepGuests: digest})
+}
+
+// StartAdoptedShare starts the saved share the default identity moved to,
+// as the refusal offered, and hosts that share from now on.
+func (s *PotatoService) StartAdoptedShare() error {
+	s.mu.Lock()
+	r := s.state.HostRefusal
+	s.mu.Unlock()
+	if r == nil || r.StartShare == "" {
+		return errors.New("there's no saved share to start")
+	}
+	return s.startHost(HostOptions{Share: r.StartShare})
+}
+
+// DismissRefusal clears the refusal: Cancel changes nothing else.
+func (s *PotatoService) DismissRefusal() {
+	s.mu.Lock()
+	s.state.HostRefusal = nil
+	s.keepDigest, s.keepShare = "", ""
+	if s.state.Host.Phase == PhaseError {
+		s.state.Host = TunnelState{Phase: PhaseIdle}
+	}
+	state := s.snapshotLocked()
+	s.mu.Unlock()
+	s.emit(state)
+}
+
+func (s *PotatoService) startHost(opts HostOptions) error {
 	if s.deps.Runner == nil {
 		return errors.New("potato CLI runner is unavailable")
 	}
@@ -414,6 +475,10 @@ func (s *PotatoService) StartHost() error {
 		s.mu.Unlock()
 		return errors.New("hosting is already running")
 	}
+	s.state.HostShare = opts.Share
+	s.state.HostRefusal = nil
+	s.keepDigest, s.keepShare = "", ""
+	s.hostStopErr, s.hostRunShare = nil, opts.Share
 	s.nextID++
 	id := s.nextID
 	ctx, cancel := context.WithCancel(context.Background())
@@ -428,7 +493,7 @@ func (s *PotatoService) StartHost() error {
 	s.mu.Unlock()
 	s.emit(state)
 
-	proc, err := s.deps.Runner.StartHost(ctx, Output{
+	proc, err := s.deps.Runner.StartHost(ctx, opts, Output{
 		Line:  func(line string) { s.handleHostLine(id, line) },
 		Event: func(ev any) { s.handleHostEvent(id, ev) },
 	})
@@ -467,6 +532,13 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 	s.state.PendingFriends = []string{}
 	if failed(stopped, err, s.hostErr, s.hostEnded) {
 		s.state.Host = TunnelState{Phase: PhaseError, Message: exitMessage(s.hostErr, s.hostLast, err)}
+		if e := s.hostStopErr; e != nil && e.Code != "" {
+			var keep string
+			s.state.HostRefusal, keep = describeRefusal(e)
+			if keep != "" {
+				s.keepDigest, s.keepShare = keep, s.hostRunShare
+			}
+		}
 	} else {
 		s.state.Host = TunnelState{Phase: PhaseIdle}
 	}

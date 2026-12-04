@@ -21,6 +21,7 @@ import (
 	"github.com/thevariableK/Octo-Potato/internal/access"
 	"github.com/thevariableK/Octo-Potato/internal/apps"
 	"github.com/thevariableK/Octo-Potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 // A named share (potato host -share <name>) keeps its own host identity,
@@ -555,6 +556,7 @@ func checkAudience(prev serviceRecord, havePrev bool, next serviceRecord, a audi
 		change = fmt.Sprintf("this start would %s, and %s would reach it", c, a)
 	}
 	digest := d.digest()
+	d.Digest = digest
 	proceed := "Add -keep-guests to keep them"
 	if !havePrev {
 		proceed = "Add -keep-guests to share that with them"
@@ -604,12 +606,7 @@ type shareInfo struct {
 	Friends *int `json:"friends"`
 }
 
-type shareRecordInfo struct {
-	App     string     `json:"app"`
-	Target  string     `json:"target"`
-	Ports   []endpoint `json:"ports"`
-	Primary *endpoint  `json:"primary,omitempty"`
-}
+type shareRecordInfo = stream.Service
 
 // sharesList is `potato shares -json`.
 type sharesList struct {

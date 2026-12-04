@@ -13,6 +13,7 @@ import (
 	"tailscale.com/types/key"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 // refusal returns an audience-change refusal's details and digest.
@@ -126,7 +127,7 @@ func TestKeepGuestsDigestCoversTheIdentity(t *testing.T) {
 
 // Friend IDs abbreviate keys; the digest covers the full keys.
 func TestKeepGuestsDigestUsesFullKeys(t *testing.T) {
-	a := audienceDetails{Approved: []string{"abcde"}, Blocked: []string{}, approvedKeys: []string{"nodekey:1"}}
+	a := audienceDetails{AudienceChange: stream.AudienceChange{Approved: []string{"abcde"}, Blocked: []string{}}, approvedKeys: []string{"nodekey:1"}}
 	b := a
 	b.approvedKeys = []string{"nodekey:2"}
 	if a.digest() == b.digest() {
@@ -210,7 +211,7 @@ func TestKeepGuestsDigestWithoutABaseline(t *testing.T) {
 // The details are what the event stream will give the companion: pin the
 // keys.
 func TestAudienceDetailsKeys(t *testing.T) {
-	d := audienceDetails{Approved: []string{}, Blocked: []string{}}
+	d := audienceDetails{AudienceChange: stream.AudienceChange{Approved: []string{}, Blocked: []string{}}}
 	var raw map[string]any
 	b, _ := json.Marshal(d)
 	json.Unmarshal(b, &raw)
@@ -219,6 +220,16 @@ func TestAudienceDetailsKeys(t *testing.T) {
 	}
 	if raw["recorded"] != nil || raw["approved"] == nil {
 		t.Errorf("an unknown baseline must be null and empty lists []: %s", b)
+	}
+	// The refusal adds its digest, which the digest itself leaves out.
+	before := d.digest()
+	d.Digest = before
+	if d.digest() != before {
+		t.Error("the digest covers itself")
+	}
+	b, _ = json.Marshal(d)
+	if !strings.Contains(string(b), `"digest":"`+before+`"`) {
+		t.Errorf("the refusal's details lack the digest: %s", b)
 	}
 }
 

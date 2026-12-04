@@ -42,9 +42,31 @@
         <div class="eyebrow"><span id="hostDot" class="status-dot"></span><span id="hostPhase">idle</span></div>
         <h2 id="hostTitle">Host a server</h2>
         <p class="copy">Share TCP 6969 and UDP 25565 through a private tailcat tunnel. The invite is stable across restarts unless the host identity is regenerated.</p>
+        <p id="hostShare" class="microcopy" hidden></p>
         <div class="actions">
           <button id="startHost" class="primary" type="button">Start hosting</button>
           <button id="stopHost" type="button" disabled>Stop</button>
+        </div>
+      </div>
+
+      <div id="refusalPanel" class="panel refusal-panel" role="alert" hidden>
+        <div id="refusalTitle" class="panel-label">potato refused to start</div>
+        <p id="refusalMessage" class="copy"></p>
+        <p id="refusalAdvice" class="copy" hidden></p>
+        <div id="refusalAudience" hidden>
+          <dl class="refusal-change">
+            <dt>Identity</dt><dd id="audienceShare"></dd>
+            <dt>Shared before</dt><dd id="audienceRecorded"></dd>
+            <dt>This start</dt><dd id="audienceRequested"></dd>
+          </dl>
+          <p id="audienceWho" class="copy"></p>
+          <div id="audienceFriends" class="friend-list"></div>
+          <p id="audienceBlocked" class="microcopy" hidden></p>
+        </div>
+        <div class="actions">
+          <button id="keepAccess" class="primary" type="button" hidden>Keep access and start</button>
+          <button id="startAdopted" class="primary" type="button" hidden>Start share</button>
+          <button id="dismissRefusal" type="button">Dismiss</button>
         </div>
       </div>
 

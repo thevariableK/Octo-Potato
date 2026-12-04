@@ -80,6 +80,7 @@ type fakeRunner struct {
 	hostProc     *fakeProcess
 	joinProc     *fakeProcess
 	hostOut      Output
+	hostOpts     HostOptions
 	joinOut      Output
 	joinInvite   string
 	hostStarts   int
@@ -88,10 +89,11 @@ type fakeRunner struct {
 	startJoinErr error
 }
 
-func (r *fakeRunner) StartHost(ctx context.Context, out Output) (HostProcess, error) {
+func (r *fakeRunner) StartHost(ctx context.Context, opts HostOptions, out Output) (HostProcess, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.hostStarts++
+	r.hostOpts = opts
 	if r.startHostErr != nil {
 		return nil, r.startHostErr
 	}
@@ -735,7 +737,7 @@ type stoppingRunner struct {
 }
 
 // StartHost presses Stop before the process exists, as a fast click would.
-func (r *stoppingRunner) StartHost(ctx context.Context, out Output) (HostProcess, error) {
+func (r *stoppingRunner) StartHost(ctx context.Context, opts HostOptions, out Output) (HostProcess, error) {
 	r.s.StopHost()
 	return nil, ctx.Err()
 }

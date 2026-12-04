@@ -1,0 +1,131 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/thevariableK/Octo-Potato/internal/stream"
+)
+
+// HostRefusal is why potato refused to start hosting, as the window shows
+// it: what happened, what it advises, and what it offers to do. The CLI's
+// own message is always shown, so a code this window doesn't know still
+// says what to do.
+type HostRefusal struct {
+	Code    string `json:"code"`
+	Title   string `json:"title"`
+	Message string `json:"message"`
+	Advice  string `json:"advice,omitempty"`
+	// Audience, for an audience change, says exactly which service would
+	// become reachable and by whom. The window then offers Keep access
+	// and start, which confirms this change and nothing else.
+	Audience *AudienceView `json:"audience,omitempty"`
+	// StartShare, when set, offers to start that saved share instead.
+	StartShare string `json:"startShare,omitempty"`
+}
+
+// AudienceView is an audience-change refusal's details, for people.
+type AudienceView struct {
+	// Share names the identity: a saved share, or the default one.
+	Share string `json:"share"`
+	// Recorded is what it shared before ("unknown" without a record), and
+	// Requested what this start would share.
+	Recorded  string `json:"recorded"`
+	Requested string `json:"requested"`
+	// Who says who would reach the new service, and Friends lists the
+	// approved friends who keep access.
+	Who     string   `json:"who"`
+	Friends []string `json:"friends"`
+	// Blocked counts friends who stay blocked.
+	Blocked int `json:"blocked"`
+}
+
+// inviteHoldersNote is what an open share's audience change means: open
+// mode admits whoever holds the invite, so nobody is listed.
+const inviteHoldersNote = "Anyone with the existing invite can connect to the new destination unless you have blocked them."
+
+// describeRefusal turns a host run's stopped error into what the window
+// shows. keep is the -keep-guests digest that confirms an audience change,
+// "" for any other refusal (or one whose details can't be read: the
+// window then shows the message and offers nothing it can't bind to).
+func describeRefusal(e *stream.Error) (r *HostRefusal, keep string) {
+	r = &HostRefusal{Code: e.Code, Title: "potato refused to start", Message: e.Message}
+	switch e.Code {
+	case "audience-change":
+		r.Title = "Starting would change what friends can reach"
+		var d stream.AudienceChange
+		if json.Unmarshal(e.Details, &d) != nil || d.Digest == "" {
+			return r, ""
+		}
+		r.Audience = describeAudience(d)
+		r.Advice = "Keep access and start lets them reach the new service. Cancel changes nothing."
+		return r, d.Digest
+	case "identity-adopted":
+		r.Title = "Your invite moved to a saved share"
+		var d stream.IdentityAdopted
+		if json.Unmarshal(e.Details, &d) != nil || d.Share == "" {
+			return r, ""
+		}
+		if d.Removed {
+			r.Advice = fmt.Sprintf("Share %q, and its invite, was removed since. This window can't make a new identity yet: run `potato host -new` in a terminal.", d.Share)
+			return r, ""
+		}
+		r.StartShare = d.Share
+		r.Advice = fmt.Sprintf("Start share %q to keep your invite and approved friends.", d.Share)
+	case "share-busy":
+		r.Title = "Already hosting outside this window"
+		r.Advice = "Another potato is hosting this share. Stop it there, then start again here."
+	case "record-invalid", "record-too-new":
+		r.Title = "The share's record can't be read"
+		r.Advice = "Nothing was changed. The message names the file: fix or remove it, or use the potato that wrote it."
+	}
+	return r, ""
+}
+
+func describeAudience(d stream.AudienceChange) *AudienceView {
+	v := &AudienceView{
+		Share:     "the default identity",
+		Recorded:  "unknown: nothing was recorded before",
+		Requested: describeService(d.Requested),
+		Friends:   append([]string{}, d.Approved...),
+		Blocked:   len(d.Blocked),
+	}
+	if d.Share != "" {
+		v.Share = fmt.Sprintf("share %q", d.Share)
+	}
+	if d.Recorded != nil {
+		v.Recorded = describeService(*d.Recorded)
+	}
+	switch {
+	case d.InviteHolders:
+		v.Who = inviteHoldersNote
+	case len(d.Approved) == 0:
+		v.Who = "No approved friends yet, but the new service would be shared with whoever you approve."
+	default:
+		v.Who = "These approved friends keep access:"
+	}
+	return v
+}
+
+// describeService says what a share serves: "fika at 127.0.0.1 · TCP 6969 ·
+// UDP 25565".
+func describeService(s stream.Service) string {
+	var tcp, udp []string
+	for _, p := range s.Ports {
+		switch p.Proto {
+		case "tcp":
+			tcp = append(tcp, fmt.Sprint(p.Port))
+		case "udp":
+			udp = append(udp, fmt.Sprint(p.Port))
+		}
+	}
+	parts := []string{s.App + " at " + s.Target}
+	if len(tcp) > 0 {
+		parts = append(parts, "TCP "+strings.Join(tcp, ", "))
+	}
+	if len(udp) > 0 {
+		parts = append(parts, "UDP "+strings.Join(udp, ", "))
+	}
+	return strings.Join(parts, " · ")
+}

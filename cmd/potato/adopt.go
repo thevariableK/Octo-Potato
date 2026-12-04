@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 // `potato share adopt <name>` moves the default host identity (the one
@@ -274,11 +275,11 @@ func checkAdoption(defaultIdentity bool, share string, newIdentity bool) (clearM
 		}
 	}
 	if _, err := os.Stat(shareDir(m.Name)); errors.Is(err, os.ErrNotExist) {
-		return false, &codedError{Code: "identity-adopted", Msg: fmt.Sprintf(
+		return false, &codedError{Code: "identity-adopted", Details: stream.IdentityAdopted{Share: m.Name, Removed: true}, Msg: fmt.Sprintf(
 			"the default host identity moved to share %q (`potato share adopt`), which has since been removed, and its invite with it. Run `potato host -new` for a fresh default identity with a new invite",
 			m.Name)}
 	}
-	return false, &codedError{Code: "identity-adopted", Msg: fmt.Sprintf(
+	return false, &codedError{Code: "identity-adopted", Details: stream.IdentityAdopted{Share: m.Name}, Msg: fmt.Sprintf(
 		"the default host identity moved to share %q (`potato share adopt`), with its invite and friends. Start it with `potato host -share %s`, or run `potato host -new` for a fresh default identity with a new invite",
 		m.Name, m.Name)}
 }

@@ -14,6 +14,9 @@ const api = {
   ApproveFriend: (...args) => runtime.Call.ByName('main.PotatoService.ApproveFriend', ...args),
   DenyFriend: (...args) => runtime.Call.ByName('main.PotatoService.DenyFriend', ...args),
   PreviewInvite: (...args) => runtime.Call.ByName('main.PotatoService.PreviewInvite', ...args),
+  KeepAccessAndStart: (...args) => runtime.Call.ByName('main.PotatoService.KeepAccessAndStart', ...args),
+  StartAdoptedShare: (...args) => runtime.Call.ByName('main.PotatoService.StartAdoptedShare', ...args),
+  DismissRefusal: (...args) => runtime.Call.ByName('main.PotatoService.DismissRefusal', ...args),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -30,6 +33,21 @@ const els = {
   hostMessage: $('hostMessage'),
   startHost: $('startHost'),
   stopHost: $('stopHost'),
+  hostShare: $('hostShare'),
+  refusalPanel: $('refusalPanel'),
+  refusalTitle: $('refusalTitle'),
+  refusalMessage: $('refusalMessage'),
+  refusalAdvice: $('refusalAdvice'),
+  refusalAudience: $('refusalAudience'),
+  audienceShare: $('audienceShare'),
+  audienceRecorded: $('audienceRecorded'),
+  audienceRequested: $('audienceRequested'),
+  audienceWho: $('audienceWho'),
+  audienceFriends: $('audienceFriends'),
+  audienceBlocked: $('audienceBlocked'),
+  keepAccess: $('keepAccess'),
+  startAdopted: $('startAdopted'),
+  dismissRefusal: $('dismissRefusal'),
   hostInvite: $('hostInvite'),
   copyInvite: $('copyInvite'),
   copyInviteStatus: $('copyInviteStatus'),
@@ -244,6 +262,44 @@ function renderPendingFriends(ids) {
   }
 }
 
+// renderRefusal shows why potato refused to start hosting, and what this
+// window can do about it. An audience change shows exactly which service
+// would become reachable, and by whom, before Keep access and start.
+function renderRefusal(ref) {
+  els.refusalPanel.hidden = !ref;
+  if (!ref) return;
+  els.refusalTitle.textContent = ref.title;
+  els.refusalMessage.textContent = ref.message;
+  els.refusalAdvice.textContent = ref.advice || '';
+  els.refusalAdvice.hidden = !ref.advice;
+
+  const audience = ref.audience;
+  els.refusalAudience.hidden = !audience;
+  els.audienceFriends.textContent = '';
+  if (audience) {
+    els.audienceShare.textContent = audience.share;
+    els.audienceRecorded.textContent = audience.recorded;
+    els.audienceRequested.textContent = audience.requested;
+    els.audienceWho.textContent = audience.who;
+    for (const id of audience.friends || []) {
+      const row = document.createElement('div');
+      row.className = 'friend-row';
+      const label = document.createElement('code');
+      label.textContent = id;
+      row.append(label);
+      els.audienceFriends.append(row);
+    }
+    els.audienceBlocked.hidden = !audience.blocked;
+    els.audienceBlocked.textContent = audience.blocked === 1
+      ? '1 blocked friend stays blocked.'
+      : `${audience.blocked} blocked friends stay blocked.`;
+  }
+  els.keepAccess.hidden = !audience;
+  els.startAdopted.hidden = !ref.startShare;
+  els.startAdopted.textContent = ref.startShare ? `Start share "${ref.startShare}"` : 'Start share';
+  els.dismissRefusal.textContent = audience ? 'Cancel' : 'Dismiss';
+}
+
 function render(state) {
   currentState = state;
   document.body.dataset.theme = state.theme || 'ditherfield';
@@ -259,6 +315,9 @@ function render(state) {
   els.copyInvite.disabled = !state.host?.invite;
   els.sendHostCommand.disabled = !hostActive;
   renderPendingFriends(state.pendingFriends || []);
+  els.hostShare.hidden = !state.hostShare;
+  els.hostShare.textContent = state.hostShare ? `Hosting saved share "${state.hostShare}".` : '';
+  renderRefusal(state.hostRefusal);
 
   // Only replace the box when the backend's invite changed (a clicked link,
   // say). Unrelated state updates must not wipe an invite being typed.
@@ -316,6 +375,15 @@ els.startHost.addEventListener('click', () => {
 });
 els.stopHost.addEventListener('click', () => {
   runAction(() => api.StopHost(), 'host');
+});
+els.keepAccess.addEventListener('click', () => {
+  runAction(() => api.KeepAccessAndStart(), 'host');
+});
+els.startAdopted.addEventListener('click', () => {
+  runAction(() => api.StartAdoptedShare(), 'host');
+});
+els.dismissRefusal.addEventListener('click', () => {
+  runAction(() => api.DismissRefusal(), 'host');
 });
 els.startJoin.addEventListener('click', () => {
   runAction(() => api.StartJoin(els.inviteInput.value), 'join');

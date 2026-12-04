@@ -223,12 +223,58 @@ type Stopped struct {
 
 // Error is an error for programs: Code is stable (empty when the error has
 // none: show Message), Message is for people, and Details, for some codes,
-// describes the refusal (audience-change: the share, its recorded and
-// requested service, the access mode and the saved decisions).
+// describes the refusal: an AudienceChange for "audience-change", an
+// IdentityAdopted for "identity-adopted".
 type Error struct {
 	Code    string          `json:"code"`
 	Message string          `json:"message"`
 	Details json.RawMessage `json:"details,omitempty"`
+}
+
+// Service is what a share serves, as `potato shares -json` also writes it.
+type Service struct {
+	App     string     `json:"app"`
+	Target  string     `json:"target"`
+	Ports   []Endpoint `json:"ports"`
+	Primary *Endpoint  `json:"primary,omitempty"`
+}
+
+// AudienceChange describes an "audience-change" refusal: starting would
+// let friends who already have access (or, in open mode, anyone with the
+// existing invite) reach a service they couldn't before. Starting again
+// with -keep-guests=<Digest> confirms exactly this change; if anything in
+// it changed meanwhile, potato refuses again with a fresh digest.
+type AudienceChange struct {
+	// Share is the share's name; "" is the default identity.
+	Share string `json:"share"`
+	// KeyFile is the share's identity.
+	KeyFile string `json:"keyFile"`
+	// Recorded is what the share last shared; null when nothing was
+	// recorded (an unknown baseline).
+	Recorded *Service `json:"recorded"`
+	// Requested is what this start would share.
+	Requested Service `json:"requested"`
+	// Open is the requested access mode (-open). InviteHolders is whether
+	// anyone holding the current invite gets in: open mode on an identity
+	// that already has an invite.
+	Open          bool `json:"open"`
+	InviteHolders bool `json:"inviteHolders"`
+	// Approved and Blocked are the saved decisions, as friend IDs, sorted.
+	Approved []string `json:"approved"`
+	Blocked  []string `json:"blocked"`
+	// Digest confirms this refusal, as -keep-guests=<Digest>.
+	Digest string `json:"digest,omitempty"`
+}
+
+// IdentityAdopted describes an "identity-adopted" refusal: the default
+// identity moved to a saved share (`potato share adopt`), with its invite
+// and friends.
+type IdentityAdopted struct {
+	// Share is where it moved: start that with -share Share.
+	Share string `json:"share"`
+	// Removed says the share has since been removed, and its invite with
+	// it: only a new identity (-new) is left.
+	Removed bool `json:"removed"`
 }
 
 // ErrNotEvent is a line that isn't a JSON object with a type.
