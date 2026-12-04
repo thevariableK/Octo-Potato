@@ -14,6 +14,7 @@ import (
 	"github.com/tailscale/tailcat"
 	"tailscale.com/tstest/integration"
 
+	"github.com/thevariableK/Octo-Potato/internal/apps"
 	"github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/lists"
 )
@@ -21,7 +22,8 @@ import (
 func TestLaunchConfig(t *testing.T) {
 	useConfigDir(t)
 	dir := t.TempDir()
-	exe := filepath.Join(dir, "factorio.exe")
+	factorio, _ := apps.Lookup("factorio")
+	exe := filepath.Join(dir, exeName(factorio)) // factorio.exe on Windows
 	other := filepath.Join(dir, "game.bin")
 	for _, f := range []string{exe, other} {
 		if err := os.WriteFile(f, nil, 0o700); err != nil {
@@ -40,7 +42,7 @@ func TestLaunchConfig(t *testing.T) {
 	if out, err := run("set", "factorio", exe); err != nil || strings.Contains(out, "note:") {
 		t.Fatalf("set: %v\n%s", err, out)
 	}
-	if out, err := run("set", "factorio", other); err != nil || !strings.Contains(out, "usually factorio.exe") {
+	if out, err := run("set", "factorio", other); err != nil || !strings.Contains(out, "usually "+exeName(factorio)) {
 		t.Fatalf("set another name: %v\n%s", err, out)
 	}
 	for name, args := range map[string][]string{
@@ -65,7 +67,7 @@ func TestLaunchConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	i := slices.IndexFunc(l.Apps, func(a lists.Launch) bool { return a.App == "factorio" })
-	if l.Schema != listSchema || i < 0 || l.Apps[i].Path != other || l.Apps[i].Executable != "factorio.exe" {
+	if l.Schema != listSchema || i < 0 || l.Apps[i].Path != other || l.Apps[i].Executable != exeName(factorio) {
 		t.Fatalf("list -json: %+v", l)
 	}
 
