@@ -37,7 +37,13 @@ type ThemeOption struct {
 
 // TunnelState describes one host or join process in the UI.
 type TunnelState struct {
-	Phase   string `json:"phase"`
+	Phase string `json:"phase"`
+	// Run is the session token of the run this describes, fresh for every
+	// process the window starts: the one going, or in the error phase the
+	// one that failed; 0 when idle. Stop and the host's commands carry it
+	// back, so a click meant for a run that has ended can't act on the
+	// next one.
+	Run     int64  `json:"run,omitempty"`
 	Message string `json:"message,omitempty"`
 	Invite  string `json:"invite,omitempty"`
 	// AccessLabel, Access and AccessHelp say what a joined friend uses
@@ -108,7 +114,10 @@ type UIState struct {
 
 // LogEntry is a process output line forwarded to the frontend.
 type LogEntry struct {
-	Scope   string `json:"scope"`
+	Scope string `json:"scope"`
+	// Run is the session token of the run that logged it; 0 for the
+	// window's own lines.
+	Run     int64  `json:"run,omitempty"`
 	Message string `json:"message"`
 }
 
@@ -293,9 +302,9 @@ func (s *PotatoService) State() UIState {
 	return s.snapshotLocked()
 }
 
-func (s *PotatoService) emitLog(scope, message string) {
+func (s *PotatoService) emitLog(scope string, run int64, message string) {
 	if s.deps.EmitLog != nil {
-		s.deps.EmitLog(LogEntry{Scope: scope, Message: message})
+		s.deps.EmitLog(LogEntry{Scope: scope, Run: run, Message: message})
 	}
 }
 
@@ -392,7 +401,7 @@ func (s *PotatoService) currentHost(id int64) bool {
 
 func (s *PotatoService) handleHostLine(id int64, line string) {
 	shown := redactInvites(line)
-	s.emitLog("host", shown)
+	s.emitLog("host", id, shown)
 	s.mu.Lock()
 	if s.hostID == id && strings.TrimSpace(shown) != "" {
 		s.hostLast = shown
@@ -428,7 +437,7 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 	switch e := ev.(type) {
 	case *stream.Hosting:
 		if s.state.Host.Phase == PhaseStarting {
-			s.state.Host = TunnelState{Phase: PhaseReady, Message: s.hostMessageLocked(), Invite: e.Invite}
+			s.state.Host = TunnelState{Phase: PhaseReady, Run: id, Message: s.hostMessageLocked(), Invite: e.Invite}
 		}
 		// The share now shows as running, and a new one is listed. One
 		// that went online is the one to host next time too.
@@ -557,7 +566,7 @@ func (s *PotatoService) startHost(opts HostOptions) error {
 	s.hostDone = make(chan struct{})
 	s.hostLast, s.hostErr, s.hostEnded, s.hostDown = "", "", false, map[string]string{}
 	s.hostCommands, s.hostAcks = 0, map[string]chan *stream.Ack{}
-	s.state.Host = TunnelState{Phase: PhaseStarting, Message: "starting potato host"}
+	s.state.Host = TunnelState{Phase: PhaseStarting, Run: id, Message: "starting potato host"}
 	s.state.PendingFriends = []string{}
 	state := s.snapshotLocked()
 	s.mu.Unlock()
@@ -604,7 +613,7 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 		// A coded error before the share went online is a refusal to
 		// start; one after it is just why the run ended.
 		refused := s.state.Host.Phase == PhaseStarting
-		s.state.Host = TunnelState{Phase: PhaseError, Message: exitMessage(s.hostErr, s.hostLast, err)}
+		s.state.Host = TunnelState{Phase: PhaseError, Run: id, Message: exitMessage(s.hostErr, s.hostLast, err)}
 		if e := s.hostStopErr; refused && e != nil && e.Code != "" {
 			var keep string
 			s.state.HostRefusal, keep = describeRefusal(e)
@@ -621,10 +630,16 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 	s.refreshSharesLater()
 }
 
-// StopHost requests host shutdown.
-func (s *PotatoService) StopHost() {
+// StopHost stops host run run, the one the window showed when Stop was
+// pressed. A click meant for a run that has ended doesn't stop the next.
+// Either way the window gets the current state back, so it shows which
+// run is going.
+func (s *PotatoService) StopHost(run int64) { s.stopHost(run, false) }
+
+// stopHost stops host run run, or with anyRun whichever is going.
+func (s *PotatoService) stopHost(run int64, anyRun bool) {
 	s.mu.Lock()
-	if s.hostCancel != nil {
+	if s.hostCancel != nil && (anyRun || run == s.hostID) {
 		s.hostCancel()
 		s.state.Host.Phase = PhaseStopping
 		s.state.Host.Message = "stopping"
@@ -651,7 +666,11 @@ var commandWait = 30 * time.Second
 // command changed, so the approval rows are current when this returns.
 // It answers every command it read before stopping; this run ending
 // first means potato stopped before reading it.
-func (s *PotatoService) sendHostCommand(command string) error {
+//
+// run is the host run the command is for: a command for one that has
+// ended isn't sent to the next, which may be another share with other
+// friends.
+func (s *PotatoService) sendHostCommand(run int64, command string) error {
 	if len(command) > maxHostCommand {
 		return fmt.Errorf("host command is too long (over %d bytes)", maxHostCommand)
 	}
@@ -660,6 +679,14 @@ func (s *PotatoService) sendHostCommand(command string) error {
 	if proc == nil {
 		s.mu.Unlock()
 		return errors.New("hosting is not running")
+	}
+	if run == 0 {
+		s.mu.Unlock()
+		return errors.New("the window doesn't show a host session yet, so the command wasn't sent")
+	}
+	if run != s.hostID {
+		s.mu.Unlock()
+		return errors.New("hosting restarted since, so the command wasn't sent: check it against the new run")
 	}
 	s.hostCommands++
 	id := strconv.FormatInt(s.hostCommands, 10)
@@ -692,11 +719,11 @@ func (s *PotatoService) sendHostCommand(command string) error {
 	}
 	for _, line := range strings.Split(ack.Message, "\n") {
 		if strings.TrimSpace(line) != "" {
-			s.emitLog("host", line)
+			s.emitLog("host", run, line)
 		}
 	}
 	if ack.Warning != "" {
-		s.emitLog("host", "warning: "+ack.Warning)
+		s.emitLog("host", run, "warning: "+ack.Warning)
 	}
 	return nil
 }
@@ -704,7 +731,7 @@ func (s *PotatoService) sendHostCommand(command string) error {
 // SendHostCommand runs one command in the host CLI's approval console. A
 // typed allow, deny or kick answers a pending request like the buttons do:
 // the guest list the CLI sends with its answer replaces the rows.
-func (s *PotatoService) SendHostCommand(command string) error {
+func (s *PotatoService) SendHostCommand(run int64, command string) error {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return errors.New("host command is empty")
@@ -712,30 +739,31 @@ func (s *PotatoService) SendHostCommand(command string) error {
 	if strings.ContainsAny(command, "\r\n") {
 		return errors.New("host command must be one line")
 	}
-	return s.sendHostCommand(command)
+	return s.sendHostCommand(run, command)
 }
 
-func (s *PotatoService) answerFriend(id, verb string) error {
+func (s *PotatoService) answerFriend(run int64, id, verb string) error {
 	id = strings.TrimSpace(id)
 	if id == "" || strings.ContainsAny(id, " \t\r\n") {
 		return fmt.Errorf("invalid friend ID %q", id)
 	}
-	return s.sendHostCommand(verb + " " + id)
+	return s.sendHostCommand(run, verb+" "+id)
 }
 
-// ApproveFriend approves a pending friend through the host CLI.
-func (s *PotatoService) ApproveFriend(id string) error {
-	return s.answerFriend(id, "allow")
+// ApproveFriend approves a pending friend of host run run through the
+// host CLI.
+func (s *PotatoService) ApproveFriend(run int64, id string) error {
+	return s.answerFriend(run, id, "allow")
 }
 
-// DenyFriend denies a pending friend through the host CLI.
-func (s *PotatoService) DenyFriend(id string) error {
-	return s.answerFriend(id, "deny")
+// DenyFriend denies a pending friend of host run run through the host CLI.
+func (s *PotatoService) DenyFriend(run int64, id string) error {
+	return s.answerFriend(run, id, "deny")
 }
 
 func (s *PotatoService) handleJoinLine(id int64, line string) {
 	shown := redactInvites(line)
-	s.emitLog("join", shown)
+	s.emitLog("join", id, shown)
 	s.mu.Lock()
 	if s.joinID == id && strings.TrimSpace(shown) != "" {
 		s.joinLast = shown
@@ -821,7 +849,7 @@ func (s *PotatoService) handleJoinEvent(id int64, plan joinplan.Plan, ev any) {
 	case *stream.Forwarding:
 		if j.Phase == PhaseStarting {
 			a := plan.Access(joinBind)
-			*j = TunnelState{Phase: PhaseReady, Message: cmp.Or(s.joinPath, "forwarding"), AccessLabel: a.Label, Access: a.Text, AccessHelp: a.Help}
+			*j = TunnelState{Phase: PhaseReady, Run: id, Message: cmp.Or(s.joinPath, "forwarding"), AccessLabel: a.Label, Access: a.Text, AccessHelp: a.Help}
 		}
 	case *stream.Stopped:
 		s.joinEnded = true
@@ -914,7 +942,7 @@ func (s *PotatoService) startJoin(inviteText string, retry bool) error {
 	// Still "from a link" only if it is the clicked link's text.
 	s.state.InviteFromLink = s.state.InviteFromLink && s.state.Invite == inviteText
 	s.state.Invite = inviteText
-	s.state.Join = TunnelState{Phase: PhaseStarting, Message: "connecting; host approval may be required"}
+	s.state.Join = TunnelState{Phase: PhaseStarting, Run: id, Message: "connecting; host approval may be required"}
 	state := s.snapshotLocked()
 	s.mu.Unlock()
 	s.emit(state)
@@ -952,7 +980,7 @@ func (s *PotatoService) finishJoin(id int64, stopped bool, err error) {
 		if s.state.Join.Phase == PhaseStarting {
 			s.state.JoinRefusal = describeJoinRefusal(s.joinStopErr, s.joinPlan)
 		}
-		s.state.Join = TunnelState{Phase: PhaseError, Message: exitMessage(s.joinErr, s.joinLast, err)}
+		s.state.Join = TunnelState{Phase: PhaseError, Run: id, Message: exitMessage(s.joinErr, s.joinLast, err)}
 	} else {
 		s.state.Join = TunnelState{Phase: PhaseIdle}
 	}
@@ -982,10 +1010,13 @@ func (s *PotatoService) DismissJoinRefusal() {
 	})
 }
 
-// StopJoin requests join forwarding shutdown.
-func (s *PotatoService) StopJoin() {
+// StopJoin stops join run run; see StopHost.
+func (s *PotatoService) StopJoin(run int64) { s.stopJoin(run, false) }
+
+// stopJoin stops join run run, or with anyRun whichever is going.
+func (s *PotatoService) stopJoin(run int64, anyRun bool) {
 	s.mu.Lock()
-	if s.joinCancel != nil {
+	if s.joinCancel != nil && (anyRun || run == s.joinID) {
 		s.joinCancel()
 		s.state.Join.Phase = PhaseStopping
 		s.state.Join.Message = "stopping"
@@ -1136,8 +1167,8 @@ func (s *PotatoService) CopyText(text string) bool {
 // sharing or forwarding with no window to stop it.
 func (s *PotatoService) ServiceShutdown() error {
 	s.closing.Store(true)
-	s.StopHost()
-	s.StopJoin()
+	s.stopHost(0, true)
+	s.stopJoin(0, true)
 	s.mu.Lock()
 	waits := []chan struct{}{}
 	if s.hostCancel != nil {

@@ -56,7 +56,7 @@ func details(t *testing.T, v any) json.RawMessage {
 
 func stopRun(t *testing.T, r *fakeRunner, s *PotatoService) {
 	t.Helper()
-	s.StopHost()
+	s.StopHost(s.State().Host.Run)
 	r.hostProc.waitCh <- nil
 	waitFor(t, "the run to end", func() bool { return s.State().Host.Phase == PhaseIdle })
 }

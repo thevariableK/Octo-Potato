@@ -44,7 +44,7 @@ func TestJoinLauncherHelp(t *testing.T) {
 			t.Errorf("%s/%s: %q", c.state, c.reason, got.AccessHelp)
 		}
 	}
-	s.StopJoin()
+	s.StopJoin(s.State().Join.Run)
 	r.joinProc.waitCh <- errors.New("killed")
 	waitFor(t, "idle", func() bool { return s.State().Join.Phase == PhaseIdle })
 }

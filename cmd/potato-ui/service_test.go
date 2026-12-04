@@ -238,7 +238,7 @@ func TestHostLifecycleFollowsEvents(t *testing.T) {
 		}
 		return &stream.Ack{Error: &stream.Error{Message: "no friend \"" + strings.Fields(line)[1] + "\""}}
 	})
-	if err := s.ApproveFriend("abcdef123456"); err != nil {
+	if err := s.ApproveFriend(s.State().Host.Run, "abcdef123456"); err != nil {
 		t.Fatalf("ApproveFriend: %v", err)
 	}
 	if cmds := r.hostProc.sent(); len(cmds) != 1 || cmds[0] != "allow abcdef123456" {
@@ -251,10 +251,10 @@ func TestHostLifecycleFollowsEvents(t *testing.T) {
 		t.Errorf("the reply didn't reach the log: %v", logs.all())
 	}
 	// A command potato refuses fails with its reason; a warning is logged.
-	if err := s.DenyFriend("1111aaaa"); err == nil || err.Error() != `no friend "1111aaaa"` {
+	if err := s.DenyFriend(s.State().Host.Run, "1111aaaa"); err == nil || err.Error() != `no friend "1111aaaa"` {
 		t.Fatalf("DenyFriend = %v", err)
 	}
-	if err := s.SendHostCommand("kick Alice"); err != nil || !logs.has("host", "warning: not saved") {
+	if err := s.SendHostCommand(s.State().Host.Run, "kick Alice"); err != nil || !logs.has("host", "warning: not saved") {
 		t.Fatalf("SendHostCommand = %v; log %v", err, logs.all())
 	}
 	// Each guest list replaces the rows: a request answered in the
@@ -274,7 +274,7 @@ func TestHostLifecycleFollowsEvents(t *testing.T) {
 		t.Fatalf("message = %q", got)
 	}
 
-	s.StopHost()
+	s.StopHost(s.State().Host.Run)
 	r.hostProc.waitCh <- errors.New("killed")
 	waitFor(t, "host idle", func() bool { return s.State().Host.Phase == PhaseIdle })
 }
@@ -606,7 +606,7 @@ func TestJoinLifecycleSetsAccess(t *testing.T) {
 		if name != "untagged" && j.AccessHelp == "" {
 			t.Errorf("%s: no directions", name)
 		}
-		s.StopJoin()
+		s.StopJoin(s.State().Join.Run)
 		r.joinProc.waitCh <- errors.New("killed")
 		waitFor(t, "join idle", func() bool { return s.State().Join.Phase == PhaseIdle })
 		if j := s.State().Join; j.Access != "" {
@@ -656,7 +656,7 @@ func TestThemeClipboardAndHostCommandValidation(t *testing.T) {
 	if !s.CopyText("hello") || clip.text != "hello" {
 		t.Fatalf("clipboard text = %q", clip.text)
 	}
-	if err := s.SendHostCommand("help"); err == nil {
+	if err := s.SendHostCommand(s.State().Host.Run, "help"); err == nil {
 		t.Fatal("host command succeeded while stopped")
 	}
 }
@@ -669,14 +669,14 @@ func TestBlockedCommandDoesNotFreezeTheWindow(t *testing.T) {
 	}
 	r.hostProc.block = make(chan struct{})
 	sent := make(chan error, 1)
-	go func() { sent <- s.SendHostCommand("list") }()
+	go func() { sent <- s.SendHostCommand(s.State().Host.Run, "list") }()
 	waitFor(t, "the write to block", func() bool { return r.hostProc.blocked.Load() == 1 })
 
 	// While the CLI isn't reading, state and Stop must still work.
 	done := make(chan struct{})
 	go func() {
 		s.State()
-		s.StopHost()
+		s.StopHost(s.State().Host.Run)
 		close(done)
 	}()
 	select {
@@ -691,7 +691,7 @@ func TestBlockedCommandDoesNotFreezeTheWindow(t *testing.T) {
 	if err := <-sent; err == nil || !strings.Contains(err.Error(), "stopped before running") {
 		t.Fatalf("SendHostCommand = %v", err)
 	}
-	if err := s.SendHostCommand("allow " + strings.Repeat("x", maxHostCommand)); err == nil {
+	if err := s.SendHostCommand(s.State().Host.Run, "allow "+strings.Repeat("x", maxHostCommand)); err == nil {
 		t.Fatal("oversized command accepted")
 	}
 }
@@ -707,7 +707,7 @@ func TestCommandWithoutAnswer(t *testing.T) {
 	if err := s.StartHost(); err != nil {
 		t.Fatalf("StartHost: %v", err)
 	}
-	if err := s.SendHostCommand("list"); err == nil || !strings.Contains(err.Error(), "didn't answer") {
+	if err := s.SendHostCommand(s.State().Host.Run, "list"); err == nil || !strings.Contains(err.Error(), "didn't answer") {
 		t.Fatalf("SendHostCommand = %v", err)
 	}
 	r.hostEvent(&stream.Ack{Type: stream.TypeAck, ID: "1", Message: "late"})
@@ -726,7 +726,7 @@ func TestCommandWithoutAnswer(t *testing.T) {
 		earlier.Event(&stream.Ack{Type: stream.TypeAck, ID: "1", Error: &stream.Error{Message: "stale"}})
 		return &stream.Ack{Message: "fresh"}
 	})
-	if err := s.SendHostCommand("list"); err != nil {
+	if err := s.SendHostCommand(s.State().Host.Run, "list"); err != nil {
 		t.Fatalf("SendHostCommand: %v", err)
 	}
 }
@@ -738,7 +738,7 @@ type stoppingRunner struct {
 
 // StartHost presses Stop before the process exists, as a fast click would.
 func (r *stoppingRunner) StartHost(ctx context.Context, opts HostOptions, out Output) (HostProcess, error) {
-	r.s.StopHost()
+	r.s.StopHost(r.s.State().Host.Run)
 	return nil, ctx.Err()
 }
 
@@ -760,7 +760,7 @@ func TestHostingEventDoesNotUndoStopping(t *testing.T) {
 	if err := s.StartHost(); err != nil {
 		t.Fatalf("StartHost: %v", err)
 	}
-	s.StopHost()
+	s.StopHost(s.State().Host.Run)
 	r.hostEvent(hostingEvent(testInvite(t)))
 	if got := s.State().Host; got.Phase != PhaseStopping || got.Invite != "" {
 		t.Fatalf("host state = %+v, want stopping without an invite", got)
