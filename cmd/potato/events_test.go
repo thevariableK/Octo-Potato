@@ -341,6 +341,25 @@ func TestHostEvents(t *testing.T) {
 		t.Errorf("stderr lacks the banner or the console's answer:\n%s", r.stderr.String())
 	}
 
+	// stdin closed before the share is up (the companion pressing Stop
+	// during startup) stops potato cleanly before it goes online.
+	r = startHost(t, "-share", "ev")
+	r.stdin.Close()
+	if err := <-r.done; err != nil {
+		t.Fatalf("host stopped during startup: %v", err)
+	}
+	r.rest(t)
+	checkOrder(t, r.seen, "hosting", "guests", "port")
+	for _, m := range r.seen {
+		if m["type"] == "hosting" {
+			t.Errorf("a host stopped during startup went online: %v", r.seen)
+		}
+	}
+	if last := r.seen[len(r.seen)-1]; last["error"] != nil {
+		t.Errorf("stopping during startup was reported as a failure: %v", last)
+	}
+	r.seen = nil
+
 	// Sharing another port would reach the approved friend with more.
 	other, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

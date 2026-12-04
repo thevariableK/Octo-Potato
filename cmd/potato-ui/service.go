@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -136,9 +137,15 @@ type PotatoService struct {
 	// why the run ended, for the window to show.
 	hostErr string
 	joinErr string
+	// hostEnded and joinEnded say the run's stopped event arrived.
+	hostEnded bool
+	joinEnded bool
 	// hostDown holds the shared ports nothing answers on yet, as the CLI
 	// reported them, by address.
 	hostDown map[string]string
+	// joinPath is what the join's latest direct or relayed report says,
+	// for when forwarding starts.
+	joinPath string
 }
 
 // shutdownWait bounds how long closing the window waits for the CLI
@@ -252,21 +259,31 @@ func redactInvites(line string) string {
 	return inviteLinkPattern.ReplaceAllString(line, "potato://join/[hidden]")
 }
 
-// exitMessage explains a failed run: the stopped event's error, else the
-// CLI's last log line, says why; the exit status alone ("exit status 1")
-// does not. A run that ended without either and without an exit error
-// ended unexpectedly, as far as this window can tell.
+// exitMessage explains a failed run. The stopped event's error says why;
+// failing that, a stream this window couldn't use (potato's later log
+// lines are about being stopped for it); then the CLI's last log line,
+// since the exit status alone ("exit status 1") says little. A run that
+// ended with none of these ended unexpectedly, as far as this window can
+// tell.
 func exitMessage(stopped, last string, err error) string {
-	if stopped != "" {
+	var broken *brokenStream
+	switch {
+	case stopped != "":
 		return stopped
-	}
-	if last = strings.TrimSpace(last); last != "" && err != nil {
-		return last
-	}
-	if err != nil {
+	case errors.As(err, &broken):
+		return broken.Error()
+	case strings.TrimSpace(last) != "" && err != nil:
+		return strings.TrimSpace(last)
+	case err != nil:
 		return err.Error()
 	}
 	return "potato ended without saying why"
+}
+
+// failed reports whether a run that ended unasked failed: it exited with
+// an error, its stopped event carried one, or it never sent stopped.
+func failed(stopped bool, err error, stoppedErr string, ended bool) bool {
+	return !stopped && (err != nil || stoppedErr != "" || !ended)
 }
 
 func portList(ports []uint16) string {
@@ -382,6 +399,7 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 			s.state.Host.Message = s.hostMessageLocked()
 		}
 	case *stream.Stopped:
+		s.hostEnded = true
 		if e.Error != nil {
 			s.hostErr = e.Error.Message
 		}
@@ -410,7 +428,7 @@ func (s *PotatoService) StartHost() error {
 	s.hostCancel = cancel
 	s.hostID = id
 	s.hostDone = make(chan struct{})
-	s.hostLast, s.hostErr, s.hostDown = "", "", map[string]string{}
+	s.hostLast, s.hostErr, s.hostEnded, s.hostDown = "", "", false, map[string]string{}
 	s.state.Host = TunnelState{Phase: PhaseStarting, Message: "starting potato host"}
 	s.state.PendingFriends = []string{}
 	state := s.snapshotLocked()
@@ -454,7 +472,7 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 	s.hostProc = nil
 	close(s.hostDone)
 	s.state.PendingFriends = []string{}
-	if !stopped && (err != nil || s.hostErr != "") {
+	if failed(stopped, err, s.hostErr, s.hostEnded) {
 		s.state.Host = TunnelState{Phase: PhaseError, Message: exitMessage(s.hostErr, s.hostLast, err)}
 	} else {
 		s.state.Host = TunnelState{Phase: PhaseIdle}
@@ -607,15 +625,20 @@ func (s *PotatoService) handleJoinEvent(id int64, plan joinplan.Plan, ev any) {
 			j.Message = "connected; opening the local ports"
 		case j.Phase == PhaseStarting && e.State == stream.StateLost:
 			j.Message = connectionMessage(e)
+		case j.Phase == PhaseStarting && (e.State == stream.StateDirect || e.State == stream.StateRelayed):
+			// The path can be known before the ports are: keep it for
+			// the forwarding message.
+			s.joinPath = connectionMessage(e)
 		case j.Phase == PhaseReady:
 			j.Message = connectionMessage(e)
 		}
 	case *stream.Forwarding:
 		if j.Phase == PhaseStarting {
 			a := plan.Access(joinBind)
-			*j = TunnelState{Phase: PhaseReady, Message: "forwarding", AccessLabel: a.Label, Access: a.Text, AccessHelp: a.Help}
+			*j = TunnelState{Phase: PhaseReady, Message: cmp.Or(s.joinPath, "forwarding"), AccessLabel: a.Label, Access: a.Text, AccessHelp: a.Help}
 		}
 	case *stream.Stopped:
+		s.joinEnded = true
 		if e.Error != nil {
 			s.joinErr = e.Error.Message
 		}
@@ -686,7 +709,7 @@ func (s *PotatoService) StartJoin(inviteText string) error {
 	s.joinCancel = cancel
 	s.joinID = id
 	s.joinDone = make(chan struct{})
-	s.joinLast, s.joinErr = "", ""
+	s.joinLast, s.joinErr, s.joinEnded, s.joinPath = "", "", false, ""
 	// Still "from a link" only if it is the clicked link's text.
 	s.state.InviteFromLink = s.state.InviteFromLink && s.state.Invite == inviteText
 	s.state.Invite = inviteText
@@ -722,7 +745,7 @@ func (s *PotatoService) finishJoin(id int64, stopped bool, err error) {
 	s.joinID = 0
 	s.joinCancel = nil
 	close(s.joinDone)
-	if !stopped && (err != nil || s.joinErr != "") {
+	if failed(stopped, err, s.joinErr, s.joinEnded) {
 		s.state.Join = TunnelState{Phase: PhaseError, Message: exitMessage(s.joinErr, s.joinLast, err)}
 	} else {
 		s.state.Join = TunnelState{Phase: PhaseIdle}

@@ -8,6 +8,7 @@
 package main
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"errors"
@@ -211,6 +212,34 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Stopping (Ctrl+C, or stdin closing with -events) isn't a failure,
+	// even during startup. This runs before the stopped event above.
+	defer func() {
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			err = nil
+		}
+	}()
+	// With -events, a program stops the host by closing stdin, so stdin
+	// is read from the start: closing it during startup stops potato
+	// before it goes online. Commands wait in the channel until the
+	// console runs.
+	var commands chan string
+	if jsonEvents {
+		commands = make(chan string, 256)
+		go func() {
+			sc := bufio.NewScanner(in)
+			for sc.Scan() {
+				commands <- sc.Text()
+			}
+			why := "input closed"
+			if err := sc.Err(); err != nil {
+				why = err.Error()
+			}
+			log.Printf("stdin closed (%s); stopping", why)
+			cancel()
+			close(commands)
+		}()
+	}
 	if fs.NArg() > 0 {
 		if validDigest(strings.ToLower(fs.Arg(0))) {
 			return fmt.Errorf("host: unexpected argument %q; to confirm a refusal, join it to the flag: -keep-guests=%s", fs.Arg(0), fs.Arg(0))
@@ -280,9 +309,17 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		log.Printf("no key file; this invite only works until potato exits")
 	}
 	if err := s.StartContext(ctx); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err() // stopped while starting
+		}
 		return fmt.Errorf("starting tunnel: %w", err)
 	}
 	defer s.Close()
+	if ctx.Err() != nil {
+		// Stopped while the tunnel started: don't announce it, or mark
+		// the invite as shown.
+		return ctx.Err()
+	}
 
 	if keyPath != "" && keys.Region == nil {
 		if ci, err := tailcat.ParseAddr(s.TailcatAddr()); err == nil && len(ci.Region) == 1 {
@@ -353,13 +390,16 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	if ev == nil {
 		go runConsole(in, out, store, s, *open, guests)
 	} else {
-		// A program running the host stops it by closing stdin: unlike
+		// stdin closing stops the host (see commands above): unlike
 		// killing the process, that lets it close the tunnel, release the
 		// share and end the stream with stopped.
 		go func() {
-			why := readConsole(in, out, store, s, guests)
-			log.Printf("stdin closed (%s); stopping", why)
-			cancel()
+			for line := range commands {
+				if answer := handleCommand(line, store, s); answer != "" {
+					fmt.Fprintln(out, answer)
+					guests()
+				}
+			}
 		}()
 	}
 	if len(tcpPorts) > 0 {

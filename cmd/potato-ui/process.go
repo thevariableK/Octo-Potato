@@ -117,6 +117,13 @@ func (w *lineWriter) flush() {
 	}
 }
 
+// brokenStream is why a run's event stream couldn't be used. It explains
+// the run's end better than anything potato logged afterwards.
+type brokenStream struct{ err error }
+
+func (b *brokenStream) Error() string { return b.err.Error() }
+func (b *brokenStream) Unwrap() error { return b.err }
+
 type cliProcess struct {
 	stdin  io.WriteCloser
 	waitCh chan error
@@ -144,7 +151,7 @@ func (p *cliProcess) Send(command string) error {
 func (p *cliProcess) fail(err error) {
 	p.mu.Lock()
 	if p.failed == nil {
-		p.failed = err
+		p.failed = &brokenStream{err}
 	}
 	p.mu.Unlock()
 	p.stop()

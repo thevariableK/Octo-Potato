@@ -705,6 +705,55 @@ func TestSettingsWarningClearsAfterSave(t *testing.T) {
 
 // A join says where it stands: its ID while it waits for approval, then
 // forwarding, then a lost connection, and the stopped event's error.
+// Why a run ended: a stream this window rejected explains it better than
+// potato's last log line (which is about being stopped for it), and a run
+// that ends unasked with no stopped event failed.
+func TestRunEndReasons(t *testing.T) {
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	if err := s.StartHost(); err != nil {
+		t.Fatalf("StartHost: %v", err)
+	}
+	r.emitHost("stdin closed (input closed); stopping")
+	r.hostProc.waitCh <- &brokenStream{errors.New("potato.exe (v2) doesn't match this window")}
+	waitFor(t, "host error", func() bool { return s.State().Host.Phase == PhaseError })
+	if got := s.State().Host.Message; got != "potato.exe (v2) doesn't match this window" {
+		t.Fatalf("message = %q", got)
+	}
+
+	if err := s.StartJoin(testInvite(t)); err != nil {
+		t.Fatalf("StartJoin: %v", err)
+	}
+	r.joinProc.waitCh <- nil
+	waitFor(t, "join error", func() bool { return s.State().Join.Phase == PhaseError })
+	if got := s.State().Join.Message; got != "potato ended without saying why" {
+		t.Fatalf("message = %q", got)
+	}
+
+	// A clean stopped event, though, is a clean end.
+	if err := s.StartJoin(testInvite(t)); err != nil {
+		t.Fatalf("StartJoin: %v", err)
+	}
+	r.joinEvent(&stream.Stopped{Type: stream.TypeStopped})
+	r.joinProc.waitCh <- nil
+	waitFor(t, "join idle", func() bool { return s.State().Join.Phase == PhaseIdle })
+}
+
+// A path reported before forwarding starts isn't lost.
+func TestJoinKeepsAnEarlyPath(t *testing.T) {
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	if err := s.StartJoin(testInvite(t)); err != nil {
+		t.Fatalf("StartJoin: %v", err)
+	}
+	r.joinEvent(&stream.Connection{Type: stream.TypeConnection, State: stream.StateConnected})
+	r.joinEvent(&stream.Connection{Type: stream.TypeConnection, State: stream.StateDirect, Path: "198.51.100.7:41641"})
+	r.joinEvent(forwarding)
+	if got := s.State().Join; got.Phase != PhaseReady || !strings.Contains(got.Message, "direct") {
+		t.Fatalf("join = %+v", got)
+	}
+}
+
 func TestJoinFollowsEvents(t *testing.T) {
 	r := &fakeRunner{}
 	s := NewPotatoService(Dependencies{Runner: r})
