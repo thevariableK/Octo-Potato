@@ -191,13 +191,14 @@ type PotatoService struct {
 	hostCommands int64
 	hostAcks     map[string]chan *stream.Ack
 	// hostStopErr is the host run's stopped error, and hostRunShare and
-	// hostRunApp the share and app it started.
+	// hostRunNew the share it started and the service it passed.
 	hostStopErr  *stream.Error
 	hostRunShare string
-	hostRunApp   string
-	// hostApp is the app Start hosting passes with HostShare: set for a
-	// share this window created, whose record may not exist yet.
-	hostApp string
+	hostRunNew   HostOptions
+	// hostNew is the service (HostOptions.service) Start hosting passes
+	// with HostShare: set for a share this window created, whose record
+	// may not exist yet.
+	hostNew HostOptions
 	// savedShare is the host share settings.json holds.
 	savedShare string
 	// pendingAdoption is the share an interrupted adoption moves into.
@@ -206,7 +207,7 @@ type PotatoService struct {
 	// share; "" when it shows none.
 	keepDigest string
 	keepShare  string
-	keepApp    string
+	keepNew    HostOptions
 }
 
 // shutdownWait bounds how long closing the window waits for the CLI
@@ -475,9 +476,10 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 // window hosts, the default identity until one is chosen.
 func (s *PotatoService) StartHost() error {
 	s.mu.Lock()
-	share, app := s.state.HostShare, s.hostApp
+	opts := s.hostNew
+	opts.Share = s.state.HostShare
 	s.mu.Unlock()
-	return s.startHost(HostOptions{Share: share, App: app})
+	return s.startHost(opts)
 }
 
 // KeepAccessAndStart starts hosting again, confirming exactly the audience
@@ -485,12 +487,13 @@ func (s *PotatoService) StartHost() error {
 // refuses again and shows the new change.
 func (s *PotatoService) KeepAccessAndStart() error {
 	s.mu.Lock()
-	digest, share, app := s.keepDigest, s.keepShare, s.keepApp
+	opts := s.keepNew
+	opts.Share, opts.KeepGuests = s.keepShare, s.keepDigest
 	s.mu.Unlock()
-	if digest == "" {
+	if opts.KeepGuests == "" {
 		return errors.New("there's no audience change to confirm")
 	}
-	return s.startHost(HostOptions{Share: share, App: app, KeepGuests: digest})
+	return s.startHost(opts)
 }
 
 // StartAdoptedShare starts the saved share the default identity moved to,
@@ -531,10 +534,10 @@ func (s *PotatoService) startHost(opts HostOptions) error {
 		s.mu.Unlock()
 		return errors.New("wait for the share change to finish")
 	}
-	s.state.HostShare, s.hostApp = opts.Share, opts.App
+	s.state.HostShare, s.hostNew = opts.Share, opts.service()
 	s.state.HostRefusal = nil
-	s.keepDigest, s.keepShare, s.keepApp = "", "", ""
-	s.hostStopErr, s.hostRunShare, s.hostRunApp = nil, opts.Share, opts.App
+	s.keepDigest, s.keepShare, s.keepNew = "", "", HostOptions{}
+	s.hostStopErr, s.hostRunShare, s.hostRunNew = nil, opts.Share, opts.service()
 	s.nextID++
 	id := s.nextID
 	ctx, cancel := context.WithCancel(context.Background())
@@ -595,7 +598,7 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 			var keep string
 			s.state.HostRefusal, keep = describeRefusal(e)
 			if keep != "" {
-				s.keepDigest, s.keepShare, s.keepApp = keep, s.hostRunShare, s.hostRunApp
+				s.keepDigest, s.keepShare, s.keepNew = keep, s.hostRunShare, s.hostRunNew
 			}
 		}
 	} else {

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/thevariableK/Octo-Potato/internal/apps"
 	"github.com/thevariableK/Octo-Potato/internal/compat"
 	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
@@ -42,11 +43,22 @@ type Output struct {
 type HostOptions struct {
 	// Share is a saved share's name; "" starts the default identity.
 	Share string
-	// App, if set, is the catalog app a new share serves (-app).
+	// App, if set, is what a new share serves (-app): a catalog app, or
+	// apps.Custom for the ports in TCP and UDP.
 	App string
+	// TCP and UDP are a custom share's ports, comma-separated (-tcp, -udp;
+	// both are passed, so a protocol left empty shares nothing), and
+	// Target, if set, the address its server listens on (-target).
+	TCP, UDP, Target string
 	// KeepGuests, if set, is the digest of the audience change this start
 	// confirms (-keep-guests=<digest>).
 	KeepGuests string
+}
+
+// service is the part of o that says what a new share serves: what Start
+// hosting passes again until potato records the share.
+func (o HostOptions) service() HostOptions {
+	return HostOptions{App: o.App, TCP: o.TCP, UDP: o.UDP, Target: o.Target}
 }
 
 // Runner starts the existing potato CLI. The CLI owns approvals, launcher
@@ -272,6 +284,12 @@ func hostArgs(opts HostOptions) []string {
 	}
 	if opts.App != "" {
 		args = append(args, "-app", opts.App)
+	}
+	if opts.App == apps.Custom {
+		args = append(args, "-tcp="+opts.TCP, "-udp="+opts.UDP)
+	}
+	if opts.Target != "" {
+		args = append(args, "-target="+opts.Target)
 	}
 	if opts.KeepGuests != "" {
 		args = append(args, "-keep-guests="+opts.KeepGuests)

@@ -88,6 +88,15 @@
           <input id="newShareName" type="text" maxlength="32" spellcheck="false" autocomplete="off" placeholder="lowercase letters, digits, - or _">
           <label class="invite-input-label" for="newShareApp">App</label>
           <select id="newShareApp"></select>
+          <div id="customPorts" class="new-share" hidden>
+            <label class="invite-input-label" for="newShareTCP">TCP ports</label>
+            <input id="newShareTCP" type="text" maxlength="200" spellcheck="false" autocomplete="off" placeholder="for example 7777, 7778">
+            <label class="invite-input-label" for="newShareUDP">UDP ports</label>
+            <input id="newShareUDP" type="text" maxlength="200" spellcheck="false" autocomplete="off" placeholder="leave empty to share none">
+            <label class="invite-input-label" for="newShareTarget">Server address</label>
+            <input id="newShareTarget" type="text" maxlength="64" spellcheck="false" autocomplete="off" placeholder="127.0.0.1 (this PC)">
+            <p class="microcopy">Friends get plain addresses for these ports. Give the server's LAN address only if it runs on another machine.</p>
+          </div>
           <p class="microcopy">A new share gets its own invite and guest list: nobody who has access to another share reaches it.</p>
           <div class="actions">
             <button id="createShare" class="primary small" type="submit">Create and start</button>

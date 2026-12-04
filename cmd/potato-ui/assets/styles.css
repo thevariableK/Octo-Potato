@@ -1,5 +1,8 @@
 * { box-sizing: border-box; }
 
+/* hidden wins over a class that sets display (.new-share, .actions, ...). */
+[hidden] { display: none !important; }
+
 :root {
   color-scheme: dark;
   font-family: "Cascadia Code", "SF Mono", Consolas, monospace;

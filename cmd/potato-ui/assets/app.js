@@ -20,6 +20,7 @@ const api = {
   RetryJoin: (...args) => runtime.Call.ByName('main.PotatoService.RetryJoin', ...args),
   DismissJoinRefusal: (...args) => runtime.Call.ByName('main.PotatoService.DismissJoinRefusal', ...args),
   RefreshShares: (...args) => runtime.Call.ByName('main.PotatoService.RefreshShares', ...args),
+  CreateCustomShare: (...args) => runtime.Call.ByName('main.PotatoService.CreateCustomShare', ...args),
   RemoveShare: (...args) => runtime.Call.ByName('main.PotatoService.RemoveShare', ...args),
   AdoptShare: (...args) => runtime.Call.ByName('main.PotatoService.AdoptShare', ...args),
   ResumeAdoption: (...args) => runtime.Call.ByName('main.PotatoService.ResumeAdoption', ...args),
@@ -68,6 +69,10 @@ const els = {
   newShareForm: $('newShareForm'),
   newShareName: $('newShareName'),
   newShareApp: $('newShareApp'),
+  customPorts: $('customPorts'),
+  newShareTCP: $('newShareTCP'),
+  newShareUDP: $('newShareUDP'),
+  newShareTarget: $('newShareTarget'),
   createShare: $('createShare'),
   cancelNewShare: $('cancelNewShare'),
   hostTCP: $('hostTCP'),
@@ -509,6 +514,12 @@ function renderShares(state, hostActive) {
       option.textContent = `${app.name} (${app.ports})${app.status === 'candidate' ? ' · candidate' : ''}`;
       els.newShareApp.append(option);
     }
+    // Ports that aren't a catalog app's: the window asks for them.
+    const custom = document.createElement('option');
+    custom.value = 'custom';
+    custom.textContent = 'Custom ports…';
+    els.newShareApp.append(custom);
+    showCustomPorts();
   }
 
   const current = shares.find((share) => share.name === (state.hostShare || ''));
@@ -520,7 +531,13 @@ function renderShares(state, hostActive) {
 function showNewShare(appID) {
   els.newShareForm.hidden = false;
   if (appID) els.newShareApp.value = appID;
+  showCustomPorts();
   els.newShareName.focus();
+}
+
+// showCustomPorts asks for ports when the new share serves custom ones.
+function showCustomPorts() {
+  els.customPorts.hidden = els.newShareApp.value !== 'custom';
 }
 
 function render(state) {
@@ -620,6 +637,7 @@ els.refreshShares.addEventListener('click', () => {
   runAction(() => api.RefreshShares(), 'host');
 });
 els.newShareToggle.addEventListener('click', () => showNewShare());
+els.newShareApp.addEventListener('change', showCustomPorts);
 els.resumeAdoption.addEventListener('click', () => startFromRefusal(els.resumeAdoption, () => api.ResumeAdoption()));
 els.cancelNewShare.addEventListener('click', () => {
   els.newShareForm.hidden = true;
@@ -630,9 +648,16 @@ els.newShareForm.addEventListener('submit', async (event) => {
   creatingShare = true;
   els.createShare.disabled = true;
   try {
-    await api.CreateShare(els.newShareName.value, els.newShareApp.value);
+    if (els.newShareApp.value === 'custom') {
+      await api.CreateCustomShare(els.newShareName.value, els.newShareTCP.value, els.newShareUDP.value, els.newShareTarget.value);
+    } else {
+      await api.CreateShare(els.newShareName.value, els.newShareApp.value);
+    }
     els.newShareForm.hidden = true;
     els.newShareName.value = '';
+    els.newShareTCP.value = '';
+    els.newShareUDP.value = '';
+    els.newShareTarget.value = '';
   } catch (err) {
     appendLog('host', errorText(err));
   } finally {
