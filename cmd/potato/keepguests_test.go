@@ -82,7 +82,7 @@ func TestKeepGuestsDigestConfirmsExactlyTheRefusal(t *testing.T) {
 // reaches, so the confirmation no longer applies.
 func TestKeepGuestsDigestCoversApprovals(t *testing.T) {
 	useConfigDir(t)
-	hs := start(t, shareOpts("game", nil))
+	hs := start(t, shareOpts("game", ports()))
 	addGuest(t, hs)
 	hs.Release()
 	o := shareOpts("game", map[string]string{"tcp": "6969,8080"})
@@ -109,7 +109,8 @@ func TestKeepGuestsDigestCoversTheIdentity(t *testing.T) {
 	o := shareOpts("lan", map[string]string{"target": "10.0.0.8"})
 	o.open = true
 	base := o
-	base.set, base.target = map[string]bool{}, "127.0.0.1"
+	base.set, base.target = map[string]bool{"tcp": true, "udp": true}, "127.0.0.1"
+	base.tcp, base.udp = "6969", "25565"
 	start(t, base).Release()
 	_, err := prepareHost(o)
 	_, digest := refusal(t, err)
@@ -164,7 +165,7 @@ func TestKeepGuestsDigestCoversBlocks(t *testing.T) {
 		o.open = true
 		return o
 	}
-	hs := start(t, open(nil))
+	hs := start(t, open(ports()))
 	blocked := key.NewNode().Public()
 	hs.store.Allow(blocked)
 	if _, err := hs.store.Block(access.ID(blocked)); err != nil {

@@ -85,9 +85,12 @@ there yet), keeps checking every 10 seconds, and logs when the port starts
 accepting connections. That only shows something is listening, not that it's
 the right app or that the app is ready. UDP ports can't be checked this way.
 
-The defaults, if you give neither `-app` nor `-tcp`/`-udp`, are TCP 6969 and
-UDP 25565, the ports of the first test target (potato says so when it uses
-them). Giving only one of `-tcp` and `-udp` shares only that protocol. The invite carries the shared ports
+potato serves any app, so it doesn't guess what to share: the first
+`potato host` (or `potato host -share <name>`) needs `-app` or `-tcp`/`-udp`
+(`potato apps` lists the catalog), and refuses without them. After that, a
+start without them shares what it shared last, and flags state the whole
+port set again. Giving only one of
+`-tcp` and `-udp` shares only that protocol. The invite carries the shared ports
 (`potato://join/tc...?v=1&tcp=7777&udp=7777`), so friends don't have to
 match them by hand.
 
@@ -128,8 +131,8 @@ potato share adopt mygame                       # move plain `potato host`'s ide
 `potato host` uses) into a saved share, with its invite, approved and blocked
 friends and what it shares. Stop `potato host` first, and run it once on this
 version so it has recorded what it shares. Afterwards start it with
-`potato host -share <name>`; plain `potato host` then asks for `-new` before
-making a fresh default identity with a new invite. If the move is
+`potato host -share <name>`; plain `potato host` then asks for `-new`, with
+what to share, before making a fresh default identity with a new invite. If the move is
 interrupted, nothing starts either identity until `potato share adopt <name>`
 is run again, which finishes or undoes it. (Interrupted means potato was
 stopped or crashed; a power cut mid-move isn't covered.)
@@ -210,13 +213,15 @@ so ignore what you don't know.
 **Upgrading from an earlier potato.** Plain `potato host` keeps using
 `host-key.json` and `friends.json` as before, so your invite and approvals
 carry over. It now also saves what it shares in `share.json` next to them and
-compares later starts against it, but never replays it: plain `potato host`
-still means the default ports, and flags state the whole port set. The first
-start after upgrading records the defaults without asking. If that first start
+compares later starts against it. An identity from before this version keeps
+the ports it always shared, TCP 6969 and UDP 25565 (SPT/Fika's), when started
+with no flags, and plain `potato host` repeats the record from then on; flags
+state the whole port set. The first start after upgrading records those ports
+without asking. If that first start
 uses other ports or another `-target` and you have approved friends, potato
 asks for `-keep-guests` first. `-key-file`/`-friends` remain for scripts: they
-skip the record and you manage the guest list yourself; they can't be combined
-with `-share` or `-app`.
+skip the record, so every start gives `-tcp`/`-udp`, and you manage the guest
+list yourself; they can't be combined with `-share` or `-app`.
 
 Changes in this version:
 
@@ -226,7 +231,12 @@ Changes in this version:
 - Invites now name their app whenever you give the ports: from a saved share,
   and from plain `potato host -tcp ... -udp ...` (`app=custom`). A friend's
   potato then shows plain addresses and doesn't touch the SPT launcher. Plain
-  `potato host` with no ports is unchanged and still means Fika.
+  `potato host` on an identity from before this version still shares Fika's
+  ports with an untagged invite, as before.
+- A new identity or share no longer defaults to Fika's ports: give `-app` or
+  `-tcp`/`-udp` on its first start (`potato host -app fika` for Fika).
+  `-key-file`/`-friends` starts, which keep no record, give `-tcp`/`-udp`
+  every time (`-tcp 6969 -udp 25565` for what they used to share).
 - Hosting Fika on other ports? To keep friends' launcher setup and your
   invite, move the identity into a share and bind it to Fika once:
   `potato share adopt fika`, then `potato host -app fika`. Binding keeps the
@@ -355,9 +365,9 @@ every 30s.
 ## First test target: SPT/Tushonka + Fika
 
 SPT/Tushonka is a community single-player version of Escape from Tarkov, and
-Fika is its co-op mod. Its backend is TCP 6969 and raid traffic is UDP 25565,
-which are potato's defaults. It needs two extra steps, and potato automates
-one of them.
+Fika is its co-op mod. Its backend is TCP 6969 and raid traffic is UDP 25565:
+host it with `potato host -app fika`. It needs two extra steps, and potato
+automates one of them.
 
 **Launcher setup (friend, automated).** Put `potato.exe` in your SPT folder
 (next to `SPT_Runtime`), or pass `-spt <folder>`. When you join, potato adds

@@ -17,7 +17,7 @@ You need two PCs on **different networks**, for example one at home and one at a
    ```
    The headless client then advertises 127.0.0.1 first. Each friend's potato listens there and forwards to the host. Don't confuse this with the headless *launch script's* `forceIp`, which sets the backend URL the headless client starts with, not the raid address.
    - Source: Fika's [`FikaConfig.cs`](https://github.com/project-fika/Fika-Plugin/blob/main/Fika.Core/FikaConfig.cs) (`Network` / `Force IP`), and the Fika wiki's [raid connection guide](https://github.com/project-fika/gitbook-wiki/blob/main/faqandguides/advanced-how-fika-establishes-raid-connections.md).
-3. Run `potato host` and send the friend the invite. Approve them in the console when asked (`allow <id>`).
+3. Run `potato host -app fika` and send the friend the invite. Approve them in the console when asked (`allow <id>`).
 
 **Friend PC:**
 

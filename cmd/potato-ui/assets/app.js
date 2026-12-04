@@ -58,6 +58,8 @@ const els = {
   startAdopted: $('startAdopted'),
   dismissRefusal: $('dismissRefusal'),
   separateShare: $('separateShare'),
+  chooseShare: $('chooseShare'),
+  newShareNote: $('newShareNote'),
   shareList: $('shareList'),
   sharesLoading: $('sharesLoading'),
   sharesError: $('sharesError'),
@@ -348,6 +350,7 @@ function renderRefusal(ref) {
   }
   els.keepAccess.hidden = !audience;
   els.separateShare.hidden = !ref.separateApp;
+  els.chooseShare.hidden = !ref.choose;
   els.startAdopted.hidden = !ref.startShare;
   els.startAdopted.textContent = ref.startShare ? `Start share "${ref.startShare}"` : 'Start share';
   els.dismissRefusal.textContent = audience ? 'Cancel' : 'Dismiss';
@@ -528,8 +531,9 @@ function renderShares(state, hostActive) {
   els.hostTarget.textContent = current?.target || '—';
 }
 
-function showNewShare(appID) {
+function showNewShare(appID, choosing) {
   els.newShareForm.hidden = false;
+  els.newShareNote.hidden = !choosing;
   if (appID) els.newShareApp.value = appID;
   showCustomPorts();
   els.newShareName.focus();
@@ -555,8 +559,11 @@ function render(state) {
   els.copyInvite.disabled = !state.host?.invite;
   els.sendHostCommand.disabled = !hostActive;
   renderPendingFriends(state.pendingFriends || []);
-  els.hostShare.hidden = !state.hostShare;
-  els.hostShare.textContent = state.hostShare ? `Start hosting starts saved share "${state.hostShare}".` : '';
+  const unset = state.defaultUnset && !state.hostShare;
+  els.hostShare.hidden = !state.hostShare && !unset;
+  els.hostShare.textContent = state.hostShare
+    ? `Start hosting starts saved share "${state.hostShare}".`
+    : unset ? 'Nothing is chosen to share yet: Start hosting asks what to share.' : '';
   renderRefusal(state.hostRefusal);
   renderShares(state, hostActive);
 
@@ -613,8 +620,14 @@ els.themeSelect.addEventListener('change', async () => {
 });
 
 els.startHost.addEventListener('click', () => {
+  // Nothing chosen yet: potato serves any app, so ask what to share.
+  if (currentState?.defaultUnset && !currentState?.hostShare) {
+    showNewShare('', true);
+    return;
+  }
   runAction(() => api.StartHost(), 'host');
 });
+els.chooseShare.addEventListener('click', () => showNewShare('', true));
 els.stopHost.addEventListener('click', () => {
   runAction(() => api.StopHost(), 'host');
 });

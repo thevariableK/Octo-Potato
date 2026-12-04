@@ -89,11 +89,14 @@ type UIState struct {
 	// AdoptionPending says the shares panel can finish an interrupted
 	// move of the default identity. SharesBusy says a share is being
 	// removed or moved: nothing starts until it is done.
-	AdoptionPending bool        `json:"adoptionPending"`
-	SharesBusy      bool        `json:"sharesBusy"`
-	SharesNote      string      `json:"sharesNote,omitempty"`
-	Apps            []AppOption `json:"apps"`
-	Join            TunnelState `json:"join"`
+	AdoptionPending bool `json:"adoptionPending"`
+	// DefaultUnset says the default identity has never shared anything:
+	// Start hosting then asks what to share instead of starting it.
+	DefaultUnset bool        `json:"defaultUnset"`
+	SharesBusy   bool        `json:"sharesBusy"`
+	SharesNote   string      `json:"sharesNote,omitempty"`
+	Apps         []AppOption `json:"apps"`
+	Join         TunnelState `json:"join"`
 	// JoinRefusal, when set, is why potato refused the last join, until
 	// the next join, a clicked link, an invite that can't be joined, or
 	// Dismiss.
@@ -478,9 +481,17 @@ func (s *PotatoService) StartHost() error {
 	s.mu.Lock()
 	opts := s.hostNew
 	opts.Share = s.state.HostShare
+	unset := opts == (HostOptions{}) && s.state.DefaultUnset
 	s.mu.Unlock()
+	if unset {
+		// potato would refuse: nothing says what to share.
+		return errChooseFirst
+	}
 	return s.startHost(opts)
 }
+
+// errChooseFirst is Start hosting with nothing chosen to share.
+var errChooseFirst = errors.New("choose what to share first: create a share for an app or your own ports")
 
 // KeepAccessAndStart starts hosting again, confirming exactly the audience
 // change the refusal showed. If anything in it changed meanwhile, potato

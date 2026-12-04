@@ -66,6 +66,7 @@
         <div class="actions">
           <button id="keepAccess" class="primary" type="button" hidden>Keep access and start</button>
           <button id="separateShare" type="button" hidden>Create a separate share</button>
+          <button id="chooseShare" class="primary" type="button" hidden>Choose what to share</button>
           <button id="startAdopted" class="primary" type="button" hidden>Start share</button>
           <button id="dismissRefusal" type="button">Dismiss</button>
         </div>
@@ -84,6 +85,7 @@
           <button id="newShareToggle" class="small" type="button">New share…</button>
         </div>
         <form id="newShareForm" class="new-share" hidden>
+          <p id="newShareNote" class="microcopy" hidden>Choose what to share first: an app from the catalog, or your server's own ports. Start hosting starts this share from then on.</p>
           <label class="invite-input-label" for="newShareName">Name</label>
           <input id="newShareName" type="text" maxlength="32" spellcheck="false" autocomplete="off" placeholder="lowercase letters, digits, - or _">
           <label class="invite-input-label" for="newShareApp">App</label>

@@ -22,7 +22,7 @@ func TestSharesKeepSeparateGuestLists(t *testing.T) {
 
 	friend := key.NewNode()
 	serve := func(name string) (*tailcat.Server, *hostSetup) {
-		hs := start(t, shareOpts(name, nil))
+		hs := start(t, shareOpts(name, ports()))
 		t.Cleanup(hs.Release)
 		s := &tailcat.Server{
 			Key: hs.keys.Node, PresharedKey: hs.keys.PSK, Region: reg,
