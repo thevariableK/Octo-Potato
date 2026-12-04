@@ -240,6 +240,26 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			close(commands)
 		}()
 	}
+	if jsonEvents {
+		// Commands that came with an ID and won't run now are refused
+		// before stopped. The console (below) has ended by then: it is
+		// stopped before the tunnel closes and the share is released.
+		defer func() {
+			for {
+				select {
+				case line, ok := <-commands:
+					if !ok {
+						return
+					}
+					if cmd, ok := parseCommand(line); ok && cmd.ID != "" {
+						ev.emit(newAck(cmd.ID, answer{err: errors.New("potato is stopping"), code: codeStopping}))
+					}
+				default:
+					return
+				}
+			}
+		}()
+	}
 	if fs.NArg() > 0 {
 		if validDigest(strings.ToLower(fs.Arg(0))) {
 			return fmt.Errorf("host: unexpected argument %q; to confirm a refusal, join it to the flag: -keep-guests=%s", fs.Arg(0), fs.Arg(0))
@@ -393,13 +413,38 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		// stdin closing stops the host (see commands above): unlike
 		// killing the process, that lets it close the tunnel, release the
 		// share and end the stream with stopped.
+		quit, consoleDone := make(chan struct{}), make(chan struct{})
 		go func() {
-			for line := range commands {
-				if answer := handleCommand(line, store, s); answer != "" {
-					fmt.Fprintln(out, answer)
-					guests()
+			defer close(consoleDone)
+			for {
+				// Stopping wins over queued commands: they are refused
+				// instead (see the defer above).
+				select {
+				case <-ctx.Done():
+					return
+				case <-quit:
+					return
+				default:
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-quit:
+					return
+				case line, ok := <-commands:
+					if !ok {
+						return
+					}
+					runEventsCommand(line, store, s, ev, out, guests)
 				}
 			}
+		}()
+		// Registered after the tunnel's and the share lock's defers, so
+		// it runs before them: no command changes the guest list once
+		// the share is released.
+		defer func() {
+			close(quit)
+			<-consoleDone
 		}()
 	}
 	if len(tcpPorts) > 0 {

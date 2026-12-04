@@ -49,7 +49,7 @@ const helperInvite = "potato://join/helper-secret"
 
 // TestHelperProcess is the child that TestStartCLI runs: it stands in for
 // `potato host -events json`. POTATO_UI_HELPER picks how it behaves:
-// "events" says hello, reports hosting, answers commands on stderr and
+// "events" says hello, reports hosting, logs and acknowledges commands and
 // stops when stdin closes; "hang" ignores stdin closing; "bad-hello",
 // "no-hello" and "garbage" break the stream in those ways.
 func TestHelperProcess(t *testing.T) {
@@ -75,7 +75,10 @@ func TestHelperProcess(t *testing.T) {
 	fmt.Fprintln(os.Stderr, "ready")
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {
-		fmt.Fprintln(os.Stderr, "got "+in.Text())
+		var cmd stream.Command
+		json.Unmarshal(in.Bytes(), &cmd)
+		fmt.Fprintln(os.Stderr, "got "+cmd.Line)
+		event(stream.Ack{Type: stream.TypeAck, ID: cmd.ID, Message: "ok"})
 	}
 	if mode == "hang" {
 		fmt.Fprintln(os.Stderr, "ignoring stdin")
@@ -161,14 +164,14 @@ func TestStartCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("startCLI: %v", err)
 	}
-	waitFor(t, "ready", func() bool { return log.has("ready") })
-	if !log.hasEvent(stream.TypeHello) || !log.hasEvent(stream.TypeHosting) {
-		t.Fatalf("events = %v", log.events)
-	}
-	if err := p.Send("list"); err != nil {
+	// stdout and stderr are separate pipes: neither waits for the other.
+	waitFor(t, "ready and the stream's start", func() bool {
+		return log.has("ready") && log.hasEvent(stream.TypeHello) && log.hasEvent(stream.TypeHosting)
+	})
+	if err := p.Send(stream.Command{ID: "1", Line: "list"}); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
-	waitFor(t, "the command's answer", func() bool { return log.has("got list") })
+	waitFor(t, "the command's answer", func() bool { return log.has("got list") && log.hasEvent(stream.TypeAck) })
 	start := time.Now()
 	cancel()
 	waitErr(t, p, 10*time.Second)

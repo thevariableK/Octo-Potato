@@ -321,6 +321,45 @@ func TestHostEvents(t *testing.T) {
 	}
 	r.next(t, "guests", func(m map[string]any) bool { return guestStatus(m, id) == "allowed" })
 
+	// A program's commands carry IDs and are answered by acks, after the
+	// guest list they changed, instead of on stderr.
+	for _, line := range []string{
+		`{"id":"1","line":"kick ` + id[:6] + `"}`,
+		`{"line":"list"}`, // no ID: ignored
+		`{"id":"2","line":"dance"}`,
+		`{"id":"3","line":"allow nobody"}`,
+		// Undo the kick: the restart below needs an approved friend.
+		`{"id":"4","line":"allow ` + id + `"}`,
+	} {
+		if _, err := io.WriteString(r.stdin, line+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ack := r.next(t, "ack", nil)
+	if ack["id"] != "1" || ack["friend"] != id || ack["error"] != nil || !strings.Contains(fmt.Sprint(ack["message"]), "blocked") {
+		t.Errorf("kick's ack: %v", ack)
+	}
+	var last map[string]any // the latest guest list before the ack
+	for _, m := range r.seen[:len(r.seen)-1] {
+		if m["type"] == "guests" {
+			last = m
+		}
+	}
+	if last == nil || guestStatus(last, id) != "blocked" {
+		t.Errorf("the ack didn't follow the guest list it changed: %v", last)
+	}
+	ack = r.next(t, "ack", nil)
+	if e, _ := ack["error"].(map[string]any); ack["id"] != "2" || e["code"] != "unknown-command" {
+		t.Errorf("unknown command's ack: %v", ack)
+	}
+	ack = r.next(t, "ack", nil)
+	if e, _ := ack["error"].(map[string]any); ack["id"] != "3" || e["code"] != "" || !strings.Contains(fmt.Sprint(e["message"]), "no friend") {
+		t.Errorf("failed allow's ack: %v", ack)
+	}
+	if ack = r.next(t, "ack", nil); ack["id"] != "4" || ack["friend"] != id || ack["error"] != nil {
+		t.Errorf("allow's ack: %v", ack)
+	}
+
 	// The companion stops the host by closing stdin.
 	r.stdin.Close()
 	if err := <-r.done; err != nil {
@@ -340,10 +379,20 @@ func TestHostEvents(t *testing.T) {
 	if !strings.Contains(r.stderr.String(), "ready to copy") || !strings.Contains(r.stderr.String(), "allowed ") {
 		t.Errorf("stderr lacks the banner or the console's answer:\n%s", r.stderr.String())
 	}
+	if strings.Contains(r.stderr.String(), "blocked ") || strings.Contains(r.stderr.String(), "unknown command") {
+		t.Errorf("an acknowledged command was answered on stderr too:\n%s", r.stderr.String())
+	}
+	if !strings.Contains(logs.String(), "isn't a command with an ID") {
+		t.Errorf("a command without an ID wasn't reported:\n%s", logs.String())
+	}
 
 	// stdin closed before the share is up (the companion pressing Stop
 	// during startup) stops potato cleanly before it goes online.
+	// A command waiting for the console is refused before stopped.
 	r = startHost(t, "-share", "ev")
+	if _, err := io.WriteString(r.stdin, `{"id":"9","line":"list"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
 	r.stdin.Close()
 	if err := <-r.done; err != nil {
 		t.Fatalf("host stopped during startup: %v", err)
@@ -354,6 +403,11 @@ func TestHostEvents(t *testing.T) {
 		if m["type"] == "hosting" {
 			t.Errorf("a host stopped during startup went online: %v", r.seen)
 		}
+	}
+	if len(r.seen) < 2 || r.seen[len(r.seen)-2]["type"] != "ack" {
+		t.Errorf("the waiting command wasn't answered before stopped: %v", r.seen)
+	} else if e, _ := r.seen[len(r.seen)-2]["error"].(map[string]any); e["code"] != "stopping" {
+		t.Errorf("the waiting command's ack: %v", r.seen[len(r.seen)-2])
 	}
 	if last := r.seen[len(r.seen)-1]; last["error"] != nil {
 		t.Errorf("stopping during startup was reported as a failure: %v", last)

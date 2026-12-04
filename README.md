@@ -179,8 +179,19 @@ addresses, and `stopped`; its refusal codes include `invite-invalid`,
 `port-busy`, `port-unavailable` and `connect-failed`. Flags potato can't parse,
 and a bad `-events` value, fail before `hello` with nothing on stdout; other
 problems with the command end in `stopped`. The host's console commands still
-go to stdin, and for both commands closing stdin stops potato cleanly, so give
-it a pipe and keep it open: the null device stops potato at once. The invite appears only in the `hosting` event, never on stderr, so
+go to stdin. A program writes each as a JSON line, `{"id":"7","line":"allow
+1a2b3c Alice"}`, with an ID it picks; potato runs commands in order once it is
+hosting and answers each with an `ack` event carrying the same `id`, after any
+`guests` list the command changed. An `ack` has `error` null and the reply
+people would see in `message`, the full `friend` ID the command acted on, and a
+`warning` (a block that couldn't be saved lasts only until restart); or an
+`error` whose `code` is `unknown-command`, `stopping` (potato stopped before
+running it) or empty (no such friend, a name in use, an approval that couldn't
+be saved). A command potato has read is answered before `stopped`; one
+written once potato is stopping may get no answer, and a JSON line without an
+`id` is ignored. A plain line still runs as typed, answered on stderr. For both commands closing stdin
+stops potato cleanly, so give it a pipe and keep it open: the null device stops
+potato at once. The invite appears only in the `hosting` event, never on stderr, so
 stderr can be shown in a log window, but stdout holds the invite and file
 paths: never log it. On a direct connection, `connection`'s `path` (and the
 matching stderr line) is the host's IP address and port. A new event or field can appear without a new `schema`,

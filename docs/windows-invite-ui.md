@@ -11,7 +11,7 @@ Make Potato invites feel one-click without hiding risk or weakening the CLI's tr
 - the CLI remains the single implementation of host identity persistence and recovery, friend approval persistence, tunnel health and reconnection, launcher setup, safe bind/target validation, and UDP hardening;
 - the UI owns presentation, confirmation-first invite handling, theme persistence, clipboard actions, and process lifecycle;
 - the UI runs the CLI with `-events json` and follows its event stream (package `internal/stream`, which both programs build from): the invite, guest lists, port checks and connection state come from events on stdout, never from parsing log text. Only stderr reaches the visible log; stdout holds the invite and never does. The first event must be a `hello` that passes the same check as `potato version -json`, and a line the UI can't read ends the run, since it could no longer tell what the CLI is doing;
-- host approval commands are sent to the child process standard input, using the same command language as the CLI console;
+- host approval commands go to the child's standard input in the CLI console's command language, each with an ID; the CLI answers each with an `ack` event, so Allow, Deny and typed commands report whether they worked (and why not) when the call returns, and the console's reply goes to the log. A command the CLI never read, because it stopped first, fails as such; one unanswered for 30 seconds fails too;
 - Stop closes the child's standard input, which the CLI takes as a request to stop: it closes its tunnel, releases its share and ends its stream. A child still running 3 seconds later is killed. Closing the UI stops the child processes the same way and waits for them to end, so no tunnel keeps running without a window;
 - the child processes sit in a Windows job object that ends them if the UI itself crashes or is killed.
 
@@ -26,7 +26,7 @@ The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each 
 3. The UI starts `potato host -events json -copy=false` and takes the invite from its `hosting` event. That is the default identity; once `potato share adopt` has moved it into a saved share, the CLI refuses this start (code `identity-adopted`) and the UI shows why, until the companion can start saved shares.
 4. Copy Invite copies the invite only when requested.
 5. Pending friend requests come from the CLI's `guests` events, each a whole guest list, and are shown with Allow and Deny actions. A request answered in the console, or one the CLI didn't announce because of its rate limit, is shown as the latest list has it. While a shared TCP port doesn't accept connections, the status names it and the reason.
-6. The host command box can send console commands such as `list`, `allow <id> [name]`, or `kick <id>`.
+6. The host command box can send console commands such as `list`, `allow <id> [name]`, or `kick <id>`. Its reply, or why it failed, appears in the log; the CLI sends the guest list a command changed before answering it, so the Allow and Deny rows are current by then.
 
 ### Join
 
