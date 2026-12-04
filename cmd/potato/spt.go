@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -131,6 +132,11 @@ func setupLauncher(ctx context.Context, out io.Writer, ev *events, spec, hostID 
 			if running, err := launcherRunning(); err != nil || running {
 				continue
 			}
+			// The ticker and the end of the join can be due together:
+			// a join that is ending leaves the settings alone.
+			if ctx.Err() != nil {
+				return
+			}
 			applyLauncher(out, ev, path, entry, manual)
 			return
 		}
@@ -141,16 +147,18 @@ func setupLauncher(ctx context.Context, out io.Writer, ev *events, spec, hostID 
 // applyLauncher writes entry and reports the result, to out and as a
 // launcher event.
 func applyLauncher(out io.Writer, ev *events, path string, entry launcher.Server, manual string) bool {
-	report := func(state, reason string) {
-		ev.emit(stream.Launcher{Type: stream.TypeLauncher, State: state, Reason: reason, Name: entry.Name, Address: entry.IpAddress})
+	report := func(state, reason, name string) {
+		ev.emit(stream.Launcher{Type: stream.TypeLauncher, State: state, Reason: reason, Name: name, Address: entry.IpAddress})
 	}
 	ch, err := launcher.Add(path, entry, false)
 	if err != nil {
 		log.Printf("launcher setup failed: %v", err)
 		fmt.Fprintln(out, "To play, "+manual)
-		report(stream.LauncherManual, stream.LauncherError)
+		report(stream.LauncherManual, stream.LauncherError, entry.Name)
 		return false
 	}
+	// The entry may have been renamed in the launcher: name it as it is.
+	name := cmp.Or(ch.Entry.Name, entry.Name)
 	if ch.Backup != "" {
 		log.Printf("saved your original launcher settings to %s", ch.Backup)
 	}
@@ -160,13 +168,13 @@ func applyLauncher(out io.Writer, ev *events, path string, entry launcher.Server
 	switch {
 	case len(ch.Added) > 0:
 		fmt.Fprintf(out, "Added %q (%s) to the SPT launcher. Open the launcher, pick it, and play.\n", entry.Name, entry.IpAddress)
-		report(stream.LauncherAdded, "")
+		report(stream.LauncherAdded, "", name)
 	case len(ch.Updated) > 0:
-		fmt.Fprintf(out, "Updated %q in the SPT launcher to %s. Open the launcher, pick it, and play.\n", ch.Updated[0].Name, entry.IpAddress)
-		report(stream.LauncherUpdated, "")
+		fmt.Fprintf(out, "Updated %q in the SPT launcher to %s. Open the launcher, pick it, and play.\n", name, entry.IpAddress)
+		report(stream.LauncherUpdated, "", name)
 	default:
-		fmt.Fprintf(out, "This host is already in the SPT launcher (%s). Open the launcher, pick it, and play.\n", entry.IpAddress)
-		report(stream.LauncherPresent, "")
+		fmt.Fprintf(out, "This host is already in the SPT launcher as %q (%s). Open the launcher, pick it, and play.\n", name, entry.IpAddress)
+		report(stream.LauncherPresent, "", name)
 	}
 	return true
 }

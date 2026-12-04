@@ -139,6 +139,9 @@ type Change struct {
 	Updated []Server
 	Removed []string // ServerIds
 	Backup  string   // backup written, if any
+	// Entry, from Add, is srv's entry as the list now holds it: an
+	// existing one keeps the name the user may have given it.
+	Entry Server
 }
 
 // Changed reports whether the file was (or would be) modified.
@@ -187,6 +190,7 @@ func Add(path string, srv Server, dryRun bool) (Change, error) {
 				cur.IpAddress = srv.IpAddress
 				ch.Updated = append(ch.Updated, cur)
 			}
+			ch.Entry = cur
 		case strings.HasPrefix(cur.ServerId, IDPrefix) && cur.IpAddress == srv.IpAddress:
 			ch.Removed = append(ch.Removed, cur.ServerId)
 			continue
@@ -201,6 +205,7 @@ func Add(path string, srv Server, dryRun bool) (Change, error) {
 		}
 		s.servers = append(s.servers, entry)
 		ch.Added = append(ch.Added, srv)
+		ch.Entry = srv
 	}
 	return ch, s.write(path, raw, &ch, dryRun)
 }

@@ -25,8 +25,10 @@ import (
 )
 
 // Schema is the stream's version: 1 had host events only, 2 adds join, 3
-// adds host commands with acknowledgements, 4 adds join's launcher event.
-const Schema = 4
+// adds host commands with acknowledgements. New events, such as join's
+// launcher event, appear within a version: a reader that doesn't know one
+// ignores it.
+const Schema = 3
 
 // Event types.
 const (
@@ -297,10 +299,13 @@ const (
 	LauncherError = "error"
 )
 
-// Launcher is what join did with the SPT launcher, after forwarding, for
-// an invite whose app the launcher plays (or an older untagged one).
-// Name is potato's entry for the host and Address what it points at (and
-// what to add by hand); neither names files.
+// Launcher is what join did with the SPT launcher, after forwarding: for
+// an invite whose app the launcher plays, an older untagged invite with
+// TCP ports, and an invite for custom ports when -spt names a folder.
+// Name is the host's entry: as it is in the launcher (renamed, perhaps)
+// once potato added or found it, otherwise the name potato would give it.
+// Address is what it points at, and what to add by hand. Neither names
+// files. Older potato versions don't send it.
 type Launcher struct {
 	Type    string `json:"type"`
 	State   string `json:"state"`
