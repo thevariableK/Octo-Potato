@@ -178,7 +178,8 @@ function tunnelElements(prefix) {
 function renderTunnel(prefix, tunnel) {
   const parts = tunnelElements(prefix);
   parts.dot.className = `status-dot ${tunnel.phase || 'idle'}`;
-  parts.phase.textContent = tunnel.phase || 'idle';
+  // The session number matches its lines in the log.
+  parts.phase.textContent = (tunnel.phase || 'idle') + (tunnel.run ? ` #${tunnel.run}` : '');
   parts.message.textContent = tunnel.message || 'waiting';
 }
 

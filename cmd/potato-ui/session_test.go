@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/thevariableK/Octo-Potato/internal/stream"
@@ -124,6 +125,9 @@ func TestStaleHostSessionLeavesTheNextAlone(t *testing.T) {
 	}
 	if err := s.SendHostCommand(a, "kick Alice"); err == nil {
 		t.Error("a command for session A was sent to B")
+	}
+	if err := s.SendHostCommand(0, "kick Alice"); err == nil || !strings.Contains(err.Error(), "doesn't show") {
+		t.Errorf("a command for no session: %v", err)
 	}
 	got := s.State()
 	if got.Host.Phase != PhaseReady || got.Host.Run != b || got.HostRefusal != nil || !slices.Equal(got.PendingFriends, []string{"bbbb2222"}) {

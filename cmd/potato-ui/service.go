@@ -39,9 +39,10 @@ type ThemeOption struct {
 type TunnelState struct {
 	Phase string `json:"phase"`
 	// Run is the session token of the run this describes, fresh for every
-	// process the window starts; 0 when none is going. Stop and the
-	// host's commands carry it back, so a click meant for a run that has
-	// ended can't act on the next one.
+	// process the window starts: the one going, or in the error phase the
+	// one that failed; 0 when idle. Stop and the host's commands carry it
+	// back, so a click meant for a run that has ended can't act on the
+	// next one.
 	Run     int64  `json:"run,omitempty"`
 	Message string `json:"message,omitempty"`
 	Invite  string `json:"invite,omitempty"`
@@ -631,16 +632,14 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 
 // StopHost stops host run run, the one the window showed when Stop was
 // pressed. A click meant for a run that has ended doesn't stop the next.
-func (s *PotatoService) StopHost(run int64) {
-	if run != 0 {
-		s.stopHost(run)
-	}
-}
+// Either way the window gets the current state back, so it shows which
+// run is going.
+func (s *PotatoService) StopHost(run int64) { s.stopHost(run, false) }
 
-// stopHost stops host run run, or with 0 whichever is going.
-func (s *PotatoService) stopHost(run int64) {
+// stopHost stops host run run, or with anyRun whichever is going.
+func (s *PotatoService) stopHost(run int64, anyRun bool) {
 	s.mu.Lock()
-	if s.hostCancel != nil && (run == 0 || run == s.hostID) {
+	if s.hostCancel != nil && (anyRun || run == s.hostID) {
 		s.hostCancel()
 		s.state.Host.Phase = PhaseStopping
 		s.state.Host.Message = "stopping"
@@ -680,6 +679,10 @@ func (s *PotatoService) sendHostCommand(run int64, command string) error {
 	if proc == nil {
 		s.mu.Unlock()
 		return errors.New("hosting is not running")
+	}
+	if run == 0 {
+		s.mu.Unlock()
+		return errors.New("the window doesn't show a host session yet, so the command wasn't sent")
 	}
 	if run != s.hostID {
 		s.mu.Unlock()
@@ -1008,16 +1011,12 @@ func (s *PotatoService) DismissJoinRefusal() {
 }
 
 // StopJoin stops join run run; see StopHost.
-func (s *PotatoService) StopJoin(run int64) {
-	if run != 0 {
-		s.stopJoin(run)
-	}
-}
+func (s *PotatoService) StopJoin(run int64) { s.stopJoin(run, false) }
 
-// stopJoin stops join run run, or with 0 whichever is going.
-func (s *PotatoService) stopJoin(run int64) {
+// stopJoin stops join run run, or with anyRun whichever is going.
+func (s *PotatoService) stopJoin(run int64, anyRun bool) {
 	s.mu.Lock()
-	if s.joinCancel != nil && (run == 0 || run == s.joinID) {
+	if s.joinCancel != nil && (anyRun || run == s.joinID) {
 		s.joinCancel()
 		s.state.Join.Phase = PhaseStopping
 		s.state.Join.Message = "stopping"
@@ -1168,8 +1167,8 @@ func (s *PotatoService) CopyText(text string) bool {
 // sharing or forwarding with no window to stop it.
 func (s *PotatoService) ServiceShutdown() error {
 	s.closing.Store(true)
-	s.stopHost(0)
-	s.stopJoin(0)
+	s.stopHost(0, true)
+	s.stopJoin(0, true)
 	s.mu.Lock()
 	waits := []chan struct{}{}
 	if s.hostCancel != nil {
