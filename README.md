@@ -177,7 +177,12 @@ refusal's `share`, and `removed`, true when that share is gone; a join's
 hasn't approved them yet, or is offline), `connection` events (`connected`,
 then `relayed` or `direct` with the path, `lost` while it retries, and
 `connecting` once a new connection answers), `forwarding` with the local
-addresses, and `stopped`; its refusal codes include `invite-invalid`,
+addresses, `launcher` for an SPT invite (schema 4: the `state` is `added`,
+`updated` or `present` when the server is in the SPT launcher, `waiting`
+while the launcher is open, then another `launcher` event once it closes,
+or `manual` with a `reason`, `not-found`, `off`, `undetectable` or `error`,
+when the friend adds the `address` by hand; `name` is potato's entry), and
+`stopped`; its refusal codes include `invite-invalid`,
 `port-busy`, `port-unavailable` and `connect-failed`. Flags potato can't parse,
 and a bad `-events` value, fail before `hello` with nothing on stdout; other
 problems with the command end in `stopped`. The host's console commands still

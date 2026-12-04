@@ -25,8 +25,8 @@ import (
 )
 
 // Schema is the stream's version: 1 had host events only, 2 adds join, 3
-// adds host commands with acknowledgements.
-const Schema = 3
+// adds host commands with acknowledgements, 4 adds join's launcher event.
+const Schema = 4
 
 // Event types.
 const (
@@ -38,6 +38,7 @@ const (
 	TypeWaiting    = "waiting"
 	TypeConnection = "connection"
 	TypeForwarding = "forwarding"
+	TypeLauncher   = "launcher"
 	TypeAck        = "ack"
 	TypeStopped    = "stopped"
 )
@@ -267,6 +268,47 @@ type AudienceChange struct {
 	Digest string `json:"digest,omitempty"`
 }
 
+// Launcher states: what join did with the SPT launcher's server list.
+const (
+	// LauncherAdded, LauncherUpdated and LauncherPresent: the entry is
+	// there, new, changed to Address, or as it was.
+	LauncherAdded   = "added"
+	LauncherUpdated = "updated"
+	LauncherPresent = "present"
+	// LauncherWaiting: the launcher is open and would undo a change. join
+	// adds the entry once it closes, and sends another launcher event.
+	LauncherWaiting = "waiting"
+	// LauncherManual: potato didn't add it; Reason says why.
+	LauncherManual = "manual"
+)
+
+// Launcher reasons, for LauncherManual.
+const (
+	// LauncherNotFound: no SPT folder beside potato.exe or in the working
+	// directory (-spt auto).
+	LauncherNotFound = "not-found"
+	// LauncherOff: -spt off.
+	LauncherOff = "off"
+	// LauncherUndetectable: off Windows potato can't tell whether the
+	// launcher is open, so with -spt auto it doesn't edit its settings.
+	LauncherUndetectable = "undetectable"
+	// LauncherError: finding, checking or changing its settings failed;
+	// stderr says how.
+	LauncherError = "error"
+)
+
+// Launcher is what join did with the SPT launcher, after forwarding, for
+// an invite whose app the launcher plays (or an older untagged one).
+// Name is potato's entry for the host and Address what it points at (and
+// what to add by hand); neither names files.
+type Launcher struct {
+	Type    string `json:"type"`
+	State   string `json:"state"`
+	Reason  string `json:"reason,omitempty"`
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
 // LocalPort is the port a join couldn't listen on, on this machine: Proto
 // "tcp" or "udp", Port, and Bind, the address it listens on.
 type LocalPort struct {
@@ -290,8 +332,8 @@ type IdentityAdopted struct {
 var ErrNotEvent = errors.New("not an event")
 
 // Decode reads one line of the stream. It returns a *Hello, *Hosting,
-// *Guests, *Port, *Joining, *Waiting, *Connection, *Forwarding, *Ack or
-// *Stopped; nil, with no error, for a type this package doesn't know (a
+// *Guests, *Port, *Joining, *Waiting, *Connection, *Forwarding, *Launcher,
+// *Ack or *Stopped; nil, with no error, for a type this package doesn't know (a
 // newer CLI's); and an error wrapping ErrNotEvent for anything else.
 func Decode(line []byte) (any, error) {
 	var head struct {
@@ -318,6 +360,8 @@ func Decode(line []byte) (any, error) {
 		ev = new(Connection)
 	case TypeForwarding:
 		ev = new(Forwarding)
+	case TypeLauncher:
+		ev = new(Launcher)
 	case TypeAck:
 		ev = new(Ack)
 	case TypeStopped:

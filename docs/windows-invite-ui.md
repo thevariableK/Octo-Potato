@@ -46,7 +46,7 @@ The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each 
      - **`connect-failed`**: potato couldn't reach its relay network; an offline host doesn't cause this, since potato waits for one.
      - **`invite-invalid`**: the window read the invite before starting potato, so potato.exe reads invites differently, most likely because it is older: install both from the same release.
      - Any other code shows the CLI's message. **Try again** joins the same invite again, for the first three; **Dismiss**, a clicked link or the next join clears the panel. An error after forwarding started is a connection that ended, and shows in the status only.
-4. Once the CLI reports forwarding, the UI shows the address to use and can copy it, headed by what it is for: the SPT launcher address for Fika and older untagged invites, a browser address for Jellyfin, the game's address for Factorio, or plain protocol-labeled addresses for custom ports and apps this build doesn't know.
+4. Once the CLI reports forwarding, the UI shows the address to use and can copy it, headed by what it is for: the SPT launcher address for Fika and older untagged invites (with what potato did there, from the CLI's `launcher` event: added the server, waiting for the open launcher to close, or why it didn't, so the friend adds it by hand), a browser address for Jellyfin, the game's address for Factorio, or plain protocol-labeled addresses for custom ports and apps this build doesn't know.
 5. The status follows the connection: direct or relayed, lost while the CLI retries, and reconnected. The CLI's own messages remain visible in the signal log.
 6. A link clicked while a join is running is ignored, so it cannot disturb the live session.
 

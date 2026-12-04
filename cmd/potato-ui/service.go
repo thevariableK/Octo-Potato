@@ -747,6 +747,29 @@ func connectionMessage(c *stream.Connection) string {
 	return "forwarding"
 }
 
+// launcherHelp says what to do in the SPT launcher, given what potato did
+// with it.
+func launcherHelp(e *stream.Launcher) string {
+	const play = " Open the launcher, pick it, log in, and play."
+	switch e.State {
+	case stream.LauncherAdded:
+		return fmt.Sprintf("potato added this server to your SPT launcher as %q.", e.Name) + play
+	case stream.LauncherUpdated:
+		return fmt.Sprintf("potato pointed %q in your SPT launcher at this address.", e.Name) + play
+	case stream.LauncherPresent:
+		return fmt.Sprintf("This server is in your SPT launcher already, as %q.", e.Name) + play
+	case stream.LauncherWaiting:
+		return "Your SPT launcher is open, so potato can't add this server yet: close the launcher and potato adds it, then open it again. Or add this address in the launcher yourself."
+	}
+	switch e.Reason {
+	case stream.LauncherNotFound:
+		return "potato didn't find SPT beside potato.exe, so add this address in the SPT launcher yourself. With potato.exe in your SPT folder, potato adds it for you."
+	case stream.LauncherError:
+		return "potato couldn't add this server to your SPT launcher (the signal log says why): add this address there yourself."
+	}
+	return "Add this address in the SPT launcher yourself."
+}
+
 // handleJoinEvent follows run id's event stream. plan is what the invite
 // asks for, from which the window says how to use the forwarded ports.
 func (s *PotatoService) handleJoinEvent(id int64, plan joinplan.Plan, ev any) {
@@ -777,6 +800,12 @@ func (s *PotatoService) handleJoinEvent(id int64, plan joinplan.Plan, ev any) {
 			s.joinPath = connectionMessage(e)
 		case j.Phase == PhaseReady:
 			j.Message = connectionMessage(e)
+		}
+	case *stream.Launcher:
+		// What potato did with the SPT launcher replaces the directions'
+		// "if potato added it" guess.
+		if j.Phase == PhaseReady {
+			j.AccessHelp = launcherHelp(e)
 		}
 	case *stream.Forwarding:
 		if j.Phase == PhaseStarting {
