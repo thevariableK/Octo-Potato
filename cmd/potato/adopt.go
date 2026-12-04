@@ -227,6 +227,19 @@ func pendingAdoption() *adoptionInfo {
 	return &adoptionInfo{Error: cmp.Or(errorCode(err), "error")}
 }
 
+// adoptedTo is where the default identity moved, for `potato shares
+// -json`; nil when plain `potato host` isn't refused for it. It only reads.
+func adoptedTo() *stream.IdentityAdopted {
+	_, err := checkAdoption(true, "", false)
+	var ce *codedError
+	if errors.As(err, &ce) && ce.Code == "identity-adopted" {
+		if d, ok := ce.Details.(stream.IdentityAdopted); ok {
+			return &d
+		}
+	}
+	return nil
+}
+
 func adoptPending(it adoptIntent) error {
 	return &codedError{Code: "adopt-pending", Msg: fmt.Sprintf(
 		"moving the default identity into share %q was interrupted. Run `potato share adopt %s` to finish or undo it", it.Name, it.Name)}

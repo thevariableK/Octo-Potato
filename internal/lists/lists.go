@@ -18,6 +18,9 @@ type Shares struct {
 	Shares []Share `json:"shares"`
 	// Adoption is an unfinished `potato share adopt`, or null.
 	Adoption *Adoption `json:"adoption"`
+	// Adopted, when set, is where the default identity moved: plain
+	// `potato host` is refused with identity-adopted.
+	Adopted *stream.IdentityAdopted `json:"adopted,omitempty"`
 }
 
 // Share statuses.

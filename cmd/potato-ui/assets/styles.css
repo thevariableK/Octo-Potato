@@ -717,12 +717,12 @@ body[data-theme="retro95"] .log-panel summary {
 .refusal-panel,
 .shares-panel,
 .command-panel { margin-top: 10px; }
-.share-row.current { border-color: var(--cream); }
-.share-row strong { color: var(--cream); }
+.share-row.current { border-color: var(--text); }
+.share-row strong { color: var(--text); }
 .warning-text { color: var(--warning); }
 .new-share { display: grid; gap: 6px; margin-top: 8px; }
 .new-share input,
-.new-share select { min-width: 0; color: var(--cream); background: var(--panel); border: 1px solid var(--line); padding: 6px; }
+.new-share select { min-width: 0; color: var(--text); background: var(--panel); border: 1px solid var(--border); padding: 6px; }
 .refusal-panel { border-color: var(--danger); }
 .refusal-change {
   display: grid;
@@ -731,7 +731,7 @@ body[data-theme="retro95"] .log-panel summary {
   margin: 8px 0;
 }
 .refusal-change dt { opacity: 0.7; }
-.refusal-change dd { margin: 0; color: var(--cream); overflow-wrap: anywhere; }
+.refusal-change dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
 .friend-list { display: grid; gap: 8px; }
 .friend-row {
   display: flex;
@@ -739,19 +739,19 @@ body[data-theme="retro95"] .log-panel summary {
   justify-content: space-between;
   gap: 10px;
   padding: 8px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--border);
   background: color-mix(in srgb, var(--panel) 72%, transparent);
 }
-.friend-row code { color: var(--cream); overflow-wrap: anywhere; }
+.friend-row code { color: var(--text); overflow-wrap: anywhere; }
 .friend-actions { display: flex; gap: 6px; flex: 0 0 auto; }
 button.small { padding: 5px 9px; font-size: 10px; }
 .command-row { display: flex; gap: 8px; }
 .command-row input {
   flex: 1;
   min-width: 0;
-  color: var(--cream);
+  color: var(--text);
   background: color-mix(in srgb, var(--panel) 70%, black);
-  border: 1px solid var(--line);
+  border: 1px solid var(--border);
   padding: 9px 10px;
   font: inherit;
 }

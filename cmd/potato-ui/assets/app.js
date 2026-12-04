@@ -53,6 +53,7 @@ const els = {
   dismissRefusal: $('dismissRefusal'),
   separateShare: $('separateShare'),
   shareList: $('shareList'),
+  sharesLoading: $('sharesLoading'),
   sharesError: $('sharesError'),
   sharesNote: $('sharesNote'),
   refreshShares: $('refreshShares'),
@@ -318,6 +319,10 @@ function renderRefusal(ref) {
   els.dismissRefusal.textContent = audience ? 'Cancel' : 'Dismiss';
 }
 
+// creatingShare is true while Create and start runs: a state update then
+// must not enable it again.
+let creatingShare = false;
+
 // renderShares lists the saved shares, marking the one Start hosting
 // starts. Another can be picked only while nothing is hosted.
 function renderShares(state, hostActive) {
@@ -355,7 +360,8 @@ function renderShares(state, hostActive) {
   els.sharesNote.hidden = !state.sharesNote;
   els.sharesNote.textContent = state.sharesNote || '';
   els.newShareToggle.disabled = hostActive;
-  els.createShare.disabled = hostActive;
+  els.createShare.disabled = hostActive || creatingShare;
+  els.sharesLoading.hidden = shares.length > 0 || !!state.sharesError;
 
   // The app list is the catalog; fill it once, keeping the choice.
   if (els.newShareApp.options.length === 0) {
@@ -480,6 +486,8 @@ els.cancelNewShare.addEventListener('click', () => {
 });
 els.newShareForm.addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (creatingShare) return;
+  creatingShare = true;
   els.createShare.disabled = true;
   try {
     await api.CreateShare(els.newShareName.value, els.newShareApp.value);
@@ -488,6 +496,7 @@ els.newShareForm.addEventListener('submit', async (event) => {
   } catch (err) {
     appendLog('host', errorText(err));
   } finally {
+    creatingShare = false;
     els.createShare.disabled = activePhase(currentState?.host?.phase);
   }
 });

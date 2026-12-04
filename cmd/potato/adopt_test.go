@@ -119,6 +119,13 @@ func TestAdoptMovesTheDefaultIdentity(t *testing.T) {
 	// than minting a new invite without saying so.
 	_, err := prepareHost(shareOpts("", nil))
 	wantCode(t, err, "identity-adopted")
+	// So does the share list, for programs.
+	var listed bytes.Buffer
+	var l sharesList
+	if err := runSharesCmd([]string{"-json"}, &listed); err != nil || json.Unmarshal(listed.Bytes(), &l) != nil ||
+		l.Adopted == nil || *l.Adopted != (stream.IdentityAdopted{Share: "game"}) {
+		t.Errorf("shares -json: %v\n%s", err, listed.String())
+	}
 	// The refusal names the share for programs, which can offer to start it.
 	if ce := (*codedError)(nil); !errors.As(err, &ce) || ce.Details != (stream.IdentityAdopted{Share: "game"}) {
 		t.Errorf("identity-adopted details: %+v", ce)

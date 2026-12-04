@@ -650,7 +650,7 @@ func runSharesCmd(args []string, out io.Writer) error {
 		return fmt.Errorf("shares: %w", err)
 	}
 	if *asJSON {
-		return writeJSON(out, sharesList{Schema: listSchema, Shares: infos, Adoption: pendingAdoption()})
+		return writeJSON(out, sharesList{Schema: listSchema, Shares: infos, Adoption: pendingAdoption(), Adopted: adoptedTo()})
 	}
 	if note := adoptionNote(); note != "" {
 		defer fmt.Fprintln(out, note)

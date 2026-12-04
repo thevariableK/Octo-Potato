@@ -11,11 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/joinplan"
-	"github.com/thevariableK/Octo-Potato/internal/lists"
 	"github.com/thevariableK/Octo-Potato/internal/protocol"
 	"github.com/thevariableK/Octo-Potato/internal/settings"
 	"github.com/thevariableK/Octo-Potato/internal/stream"
@@ -133,8 +133,11 @@ type Dependencies struct {
 type PotatoService struct {
 	deps Dependencies
 
-	// refreshMu runs one share listing at a time.
-	refreshMu sync.Mutex
+	// refreshMu runs one share listing at a time; refreshQueued says one
+	// is waiting for it, and closing that the window is closing.
+	refreshMu     sync.Mutex
+	refreshQueued atomic.Bool
+	closing       atomic.Bool
 
 	mu         sync.Mutex
 	state      UIState
@@ -168,14 +171,19 @@ type PotatoService struct {
 	// by ID, where each command still waiting wants its ack.
 	hostCommands int64
 	hostAcks     map[string]chan *stream.Ack
-	// hostStopErr is the host run's stopped error, and hostRunShare the
-	// share it started.
+	// hostStopErr is the host run's stopped error, and hostRunShare and
+	// hostRunApp the share and app it started.
 	hostStopErr  *stream.Error
 	hostRunShare string
+	hostRunApp   string
+	// hostApp is the app Start hosting passes with HostShare: set for a
+	// share this window created, whose record may not exist yet.
+	hostApp string
 	// keepDigest confirms the audience change HostRefusal shows, for that
 	// share; "" when it shows none.
 	keepDigest string
 	keepShare  string
+	keepApp    string
 }
 
 // shutdownWait bounds how long closing the window waits for the CLI
@@ -203,7 +211,7 @@ func NewPotatoService(deps Dependencies) *PotatoService {
 		Host:              TunnelState{Phase: PhaseIdle},
 		Join:              TunnelState{Phase: PhaseIdle},
 		PendingFriends:    []string{},
-		Shares:            shareRows(lists.Shares{}),
+		Shares:            []ShareRow{},
 		Apps:              appOptions(),
 	}
 	if deps.Settings != nil {
@@ -439,9 +447,9 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 // window hosts, the default identity until one is chosen.
 func (s *PotatoService) StartHost() error {
 	s.mu.Lock()
-	share := s.state.HostShare
+	share, app := s.state.HostShare, s.hostApp
 	s.mu.Unlock()
-	return s.startHost(HostOptions{Share: share})
+	return s.startHost(HostOptions{Share: share, App: app})
 }
 
 // KeepAccessAndStart starts hosting again, confirming exactly the audience
@@ -449,12 +457,12 @@ func (s *PotatoService) StartHost() error {
 // refuses again and shows the new change.
 func (s *PotatoService) KeepAccessAndStart() error {
 	s.mu.Lock()
-	digest, share := s.keepDigest, s.keepShare
+	digest, share, app := s.keepDigest, s.keepShare, s.keepApp
 	s.mu.Unlock()
 	if digest == "" {
 		return errors.New("there's no audience change to confirm")
 	}
-	return s.startHost(HostOptions{Share: share, KeepGuests: digest})
+	return s.startHost(HostOptions{Share: share, App: app, KeepGuests: digest})
 }
 
 // StartAdoptedShare starts the saved share the default identity moved to,
@@ -491,10 +499,10 @@ func (s *PotatoService) startHost(opts HostOptions) error {
 		s.mu.Unlock()
 		return errors.New("hosting is already running")
 	}
-	s.state.HostShare = opts.Share
+	s.state.HostShare, s.hostApp = opts.Share, opts.App
 	s.state.HostRefusal = nil
-	s.keepDigest, s.keepShare = "", ""
-	s.hostStopErr, s.hostRunShare = nil, opts.Share
+	s.keepDigest, s.keepShare, s.keepApp = "", "", ""
+	s.hostStopErr, s.hostRunShare, s.hostRunApp = nil, opts.Share, opts.App
 	s.nextID++
 	id := s.nextID
 	ctx, cancel := context.WithCancel(context.Background())
@@ -555,7 +563,7 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 			var keep string
 			s.state.HostRefusal, keep = describeRefusal(e)
 			if keep != "" {
-				s.keepDigest, s.keepShare = keep, s.hostRunShare
+				s.keepDigest, s.keepShare, s.keepApp = keep, s.hostRunShare, s.hostRunApp
 			}
 		}
 	} else {
@@ -975,6 +983,7 @@ func (s *PotatoService) CopyText(text string) bool {
 // for them to end: the companion exiting first would leave a potato process
 // sharing or forwarding with no window to stop it.
 func (s *PotatoService) ServiceShutdown() error {
+	s.closing.Store(true)
 	s.StopHost()
 	s.StopJoin()
 	s.mu.Lock()

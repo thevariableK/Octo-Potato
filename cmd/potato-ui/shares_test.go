@@ -26,7 +26,7 @@ func TestShareRows(t *testing.T) {
 	}})
 	want := []ShareRow{
 		// No default identity listed: plain `potato host` would make one.
-		{Label: "Default identity", Service: "fika at 127.0.0.1 · TCP 6969 · UDP 25565", TCP: "6969", UDP: "25565", Target: "127.0.0.1", Status: "new", Friends: "no friends yet"},
+		{Label: "Default identity", Service: "fika at 127.0.0.1 · TCP 6969 · UDP 25565", TCP: "6969", UDP: "25565", Target: "127.0.0.1", Status: "not created yet", Friends: "no friends yet"},
 		{Name: "movies", Label: "movies", Service: "jellyfin at 127.0.0.1 · TCP 8096", TCP: "8096", Target: "127.0.0.1", Status: "running", Friends: "1 approved friend"},
 		{Name: "broken", Label: "broken", Service: "unknown: its record can't be read", Status: "stopped", Friends: "guest list unreadable", Problem: "its record is damaged: x/share.json"},
 		{Name: "fresh", Label: "fresh", Service: "nothing recorded yet", Status: "stopped", Friends: "0 approved friends"},
@@ -43,6 +43,15 @@ func TestShareRows(t *testing.T) {
 	}
 	if note := sharesNote(&lists.Adoption{Name: "game", Error: "adopt-pending"}); !strings.Contains(note, "potato share adopt game") {
 		t.Errorf("adoption note: %q", note)
+	}
+	if note := sharesNote(&lists.Adoption{Error: "adopt-conflict"}); !strings.Contains(note, "damaged") {
+		t.Errorf("damaged adoption note: %q", note)
+	}
+
+	// After `share adopt`, the default identity's row says where it went.
+	got = shareRows(lists.Shares{Adopted: &stream.IdentityAdopted{Share: "game"}})
+	if len(got) != 1 || got[0].Status != "moved" || !strings.Contains(got[0].Problem, `"game"`) {
+		t.Errorf("adopted default row: %+v", got)
 	}
 }
 
@@ -71,7 +80,7 @@ func TestSharesInTheService(t *testing.T) {
 	l := &fakeLister{list: lists.Shares{Schema: lists.Schema, Shares: []lists.Share{{Name: "movies", Status: lists.StatusStopped, Friends: friends(0)}}}}
 	var logs serviceLog
 	s := NewPotatoService(Dependencies{Runner: r, Lister: l, EmitLog: logs.add})
-	if len(s.State().Apps) == 0 || len(s.State().Shares) != 1 {
+	if len(s.State().Apps) == 0 || len(s.State().Shares) != 0 {
 		t.Fatalf("before listing: %+v", s.State())
 	}
 	if err := s.RefreshShares(); err != nil {
@@ -108,12 +117,13 @@ func TestSharesInTheService(t *testing.T) {
 	if err := s.SelectShare(""); err == nil {
 		t.Fatal("picked another share while hosting")
 	}
-	// Going online and ending each list the shares again: the status
-	// changed.
+	// Going online and ending list the shares again: the status changed.
+	// Requests while one waits are one listing, after the run ended.
 	before := l.count()
 	r.hostEvent(hostingEvent(testInvite(t)))
 	stopRun(t, r, s)
-	waitFor(t, "two more listings", func() bool { return l.count() >= before+2 })
+	waitFor(t, "another listing", func() bool { return l.count() > before })
+	waitFor(t, "no listing waiting", func() bool { return !s.refreshQueued.Load() })
 
 	// A new share names a catalog app, and becomes the one hosted.
 	for _, c := range []struct{ name, app, says string }{
@@ -133,7 +143,50 @@ func TestSharesInTheService(t *testing.T) {
 	if r.hostOpts != (HostOptions{Share: "tv", App: "jellyfin"}) || s.State().HostShare != "tv" {
 		t.Fatalf("new share: %+v, hosting %q", r.hostOpts, s.State().HostShare)
 	}
+	// Refused before potato recorded it, the share keeps its app: Start
+	// hosting and Keep access both pass it again.
+	change := stream.AudienceChange{Share: "tv", Approved: []string{}, Blocked: []string{}, Digest: "0123456789abcdef"}
+	r.hostEvent(&stream.Stopped{Type: stream.TypeStopped, Error: &stream.Error{Code: "audience-change", Message: "asks", Details: details(t, change)}})
+	r.hostProc.waitCh <- errors.New("exit status 1")
+	waitFor(t, "the refusal", func() bool { return s.State().HostRefusal != nil })
+	if err := s.KeepAccessAndStart(); err != nil || r.hostOpts != (HostOptions{Share: "tv", App: "jellyfin", KeepGuests: change.Digest}) {
+		t.Fatalf("keep access: %+v, %v", r.hostOpts, err)
+	}
 	stopRun(t, r, s)
+	if err := s.StartHost(); err != nil || r.hostOpts != (HostOptions{Share: "tv", App: "jellyfin"}) {
+		t.Fatalf("restart: %+v, %v", r.hostOpts, err)
+	}
+	stopRun(t, r, s)
+
+	// Picking a share forgets it, and clears a refusal and its error.
+	if err := s.StartHost(); err != nil {
+		t.Fatal(err)
+	}
+	r.hostEvent(&stream.Stopped{Type: stream.TypeStopped, Error: &stream.Error{Code: "share-busy", Message: "busy"}})
+	r.hostProc.waitCh <- errors.New("exit status 1")
+	waitFor(t, "the refusal", func() bool { return s.State().HostRefusal != nil })
+	if err := s.SelectShare("movies"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.State(); got.HostRefusal != nil || got.Host.Phase != PhaseIdle {
+		t.Fatalf("after picking: %+v", got)
+	}
+	if err := s.StartHost(); err != nil || r.hostOpts != (HostOptions{Share: "movies"}) {
+		t.Fatalf("picked share: %+v, %v", r.hostOpts, err)
+	}
+	stopRun(t, r, s)
+}
+
+// Without potato to list them, there are no rows, and nothing fails.
+func TestNoLister(t *testing.T) {
+	s := NewPotatoService(Dependencies{Runner: &fakeRunner{}})
+	if err := s.RefreshShares(); err != nil || len(s.State().Shares) != 0 {
+		t.Fatalf("shares = %+v, %v", s.State().Shares, err)
+	}
+	s.refreshSharesLater()
+	if s.refreshQueued.Load() {
+		t.Fatal("queued a listing with nothing to list")
+	}
 }
 
 // An audience change for a catalog app offers a separate share for it.

@@ -130,15 +130,25 @@ func mustPort(s string) uint16 {
 	return p
 }
 
-// shareRows turns the CLI's list into rows, the default identity first.
+// shareRows turns the CLI's list into rows, the default identity first:
+// plain `potato host` starts it, listed or not.
 func shareRows(l lists.Shares) []ShareRow {
 	rows := []ShareRow{}
 	haveDefault := false
 	for _, sh := range l.Shares {
 		haveDefault = haveDefault || sh.Default
 	}
-	if !haveDefault {
-		rows = append(rows, serviceRow(ShareRow{Label: "Default identity", Status: "new", Friends: "no friends yet"}, defaultService))
+	switch {
+	case l.Adopted != nil:
+		row := ShareRow{Label: "Default identity", Status: "moved", Service: fmt.Sprintf("moved to share %q", l.Adopted.Share)}
+		if l.Adopted.Removed {
+			row.Problem = "That share was removed, with its invite. Run `potato host -new` in a terminal for a new one."
+		} else {
+			row.Problem = fmt.Sprintf("Use share %q: it has this identity's invite and friends.", l.Adopted.Share)
+		}
+		rows = append(rows, row)
+	case !haveDefault:
+		rows = append(rows, serviceRow(ShareRow{Label: "Default identity", Status: "not created yet", Friends: "no friends yet"}, defaultService))
 	}
 	for _, sh := range l.Shares {
 		row := ShareRow{Name: sh.Name, Label: sh.Name, Status: sh.Status}
@@ -207,13 +217,16 @@ func sharesNote(a *lists.Adoption) string {
 
 // RefreshShares reads the saved shares again. A failure is shown in the
 // shares panel rather than returned: potato's message may name files,
-// and returned errors go to the visible log.
+// and returned errors go to the visible log. Until a listing succeeds
+// there are no rows.
 func (s *PotatoService) RefreshShares() error {
 	if s.deps.Lister == nil {
 		return nil
 	}
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
+	// A refresh asked for from now on needs another listing.
+	s.refreshQueued.Store(false)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*listTimeout)
 	defer cancel()
 	l, err := s.deps.Lister.Shares(ctx)
@@ -232,11 +245,13 @@ func (s *PotatoService) RefreshShares() error {
 }
 
 // refreshSharesLater refreshes the list in the background, after a host
-// run's state changed.
+// run's state changed: one refresh at most waits behind the running one,
+// and none starts once the window is closing.
 func (s *PotatoService) refreshSharesLater() {
-	if s.deps.Lister != nil {
-		go s.RefreshShares()
+	if s.deps.Lister == nil || s.closing.Load() || !s.refreshQueued.CompareAndSwap(false, true) {
+		return
 	}
+	go s.RefreshShares()
 }
 
 // SelectShare picks the share Start hosting starts: "" is the default
@@ -254,7 +269,7 @@ func (s *PotatoService) SelectShare(name string) error {
 	if name != "" && !s.listedLocked(name) {
 		return fmt.Errorf("there's no saved share %q; refresh the list", name)
 	}
-	s.state.HostShare = name
+	s.state.HostShare, s.hostApp = name, ""
 	s.state.HostRefusal = nil
 	s.keepDigest, s.keepShare = "", ""
 	if s.state.Host.Phase == PhaseError {
@@ -274,14 +289,22 @@ func (s *PotatoService) listedLocked(name string) bool {
 
 // CreateShare starts hosting appID as a new saved share: its own identity,
 // invite and guest list, which Start hosting then starts.
+//
+// Until potato records the share, which it does once the start gets far
+// enough, Start hosting passes the app again: otherwise a share whose
+// first start was refused would start as plain potato's Fika ports.
 func (s *PotatoService) CreateShare(name, appID string) error {
 	name = strings.TrimSpace(name)
 	if !shareNamePattern.MatchString(name) {
-		return fmt.Errorf("share name %q: use 1-32 lowercase letters, digits, - or _, starting with a letter or digit", name)
+		// Don't quote what was typed: errors reach the visible log.
+		return errors.New("a share name is 1-32 lowercase letters, digits, - or _, starting with a letter or digit")
 	}
 	if _, ok := apps.Lookup(appID); !ok {
 		return fmt.Errorf("pick an app for share %q", name)
 	}
+	// One made in a terminal meanwhile is an existing share, perhaps of
+	// another app: list the shares again before deciding.
+	s.RefreshShares()
 	s.mu.Lock()
 	listed := s.listedLocked(name)
 	s.mu.Unlock()
