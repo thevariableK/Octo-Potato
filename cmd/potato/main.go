@@ -735,7 +735,7 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 		show = netip.MustParseAddr("127.0.0.1")
 	}
 	ev.emit(newForwarding(show, tcpPorts, udpPorts))
-	offer(ctx, out, plan, show, *sptFlag, set["spt"])
+	offer(ctx, out, ev, plan, show, *sptFlag, set["spt"])
 	fmt.Fprintln(out)
 
 	select {

@@ -56,7 +56,7 @@ func TestSetupLauncher(t *testing.T) {
 	var open atomic.Bool
 	fakeLauncher(t, &open)
 	dir, settings := sptFolder(t)
-	if added, _ := setupLauncher(t.Context(), os.Stdout, dir, "abc1234567", backend); !added {
+	if added, _ := setupLauncher(t.Context(), os.Stdout, nil, dir, "abc1234567", backend); !added {
 		t.Fatal("setupLauncher reported failure")
 	}
 	got := readServers(t, settings)
@@ -65,7 +65,7 @@ func TestSetupLauncher(t *testing.T) {
 	}
 	// A second click changes nothing.
 	b, _ := os.ReadFile(settings)
-	setupLauncher(t.Context(), os.Stdout, dir, "abc1234567", backend)
+	setupLauncher(t.Context(), os.Stdout, nil, dir, "abc1234567", backend)
 	if b2, _ := os.ReadFile(settings); string(b2) != string(b) {
 		t.Error("second setup rewrote the settings")
 	}
@@ -84,7 +84,7 @@ func TestSetupLauncherWaitsForLauncherToClose(t *testing.T) {
 	open.Store(true)
 	fakeLauncher(t, &open)
 	dir, settings := sptFolder(t)
-	added, wait := setupLauncher(t.Context(), os.Stdout, dir, "abc1234567", backend)
+	added, wait := setupLauncher(t.Context(), os.Stdout, nil, dir, "abc1234567", backend)
 	if added || wait == nil {
 		t.Fatalf("added=%v wait=%v while the launcher is open", added, wait)
 	}
@@ -110,7 +110,7 @@ func TestSetupLauncherWaitStopsWithJoin(t *testing.T) {
 	fakeLauncher(t, &open)
 	dir, settings := sptFolder(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	_, wait := setupLauncher(ctx, os.Stdout, dir, "abc1234567", backend)
+	_, wait := setupLauncher(ctx, os.Stdout, nil, dir, "abc1234567", backend)
 	cancel() // the friend quits potato
 	select {
 	case <-wait:
@@ -127,15 +127,15 @@ func TestSetupLauncherWaitStopsWithJoin(t *testing.T) {
 func TestSetupLauncherNeverFailsJoin(t *testing.T) {
 	var open atomic.Bool
 	fakeLauncher(t, &open)
-	if added, _ := setupLauncher(t.Context(), os.Stdout, "off", "x", backend); added {
+	if added, _ := setupLauncher(t.Context(), os.Stdout, nil, "off", "x", backend); added {
 		t.Error("off should skip setup")
 	}
-	if added, _ := setupLauncher(t.Context(), os.Stdout, t.TempDir(), "x", backend); added {
+	if added, _ := setupLauncher(t.Context(), os.Stdout, nil, t.TempDir(), "x", backend); added {
 		t.Error("missing settings reported success")
 	}
 	dir, settings := sptFolder(t)
 	os.WriteFile(settings, []byte("{broken"), 0o600)
-	if added, _ := setupLauncher(t.Context(), os.Stdout, dir, "x", backend); added {
+	if added, _ := setupLauncher(t.Context(), os.Stdout, nil, dir, "x", backend); added {
 		t.Error("broken settings reported success")
 	}
 	if b, _ := os.ReadFile(settings); string(b) != "{broken" {

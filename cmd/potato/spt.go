@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/thevariableK/Octo-Potato/internal/launcher"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 // sptCandidates are the folders searched for the SPT launcher's settings
@@ -68,45 +70,54 @@ var launcherPoll = 2 * time.Second
 // to close and then adds the server, so the friend doesn't have to restart
 // anything. It reports whether the entry was added now; wait, if non-nil,
 // is closed when a background wait finishes. What the friend should do is
-// written to out.
-func setupLauncher(ctx context.Context, out io.Writer, spec, hostID string, backend netip.AddrPort) (added bool, wait <-chan struct{}) {
+// written to out, and each outcome is sent to ev as a launcher event.
+func setupLauncher(ctx context.Context, out io.Writer, ev *events, spec, hostID string, backend netip.AddrPort) (added bool, wait <-chan struct{}) {
 	manual := fmt.Sprintf("add a server at %s in the launcher and play.", backend)
+	entry := launcherEntry(hostID, backend)
+	report := func(state, reason string) {
+		ev.emit(stream.Launcher{Type: stream.TypeLauncher, State: state, Reason: reason, Name: entry.Name, Address: entry.IpAddress})
+	}
 	path, err := findLauncher(spec)
 	if err != nil {
 		log.Printf("launcher setup skipped: %v", err)
 		fmt.Fprintln(out, "To play, "+manual)
+		report(stream.LauncherManual, stream.LauncherError)
 		return false, nil
 	}
 	if path == "" {
 		if spec != "off" {
 			fmt.Fprintln(out, "To play, "+manual+" (Put potato.exe in your SPT folder, or pass -spt <folder>, and potato adds it for you.)")
+			report(stream.LauncherManual, stream.LauncherNotFound)
 		} else {
 			fmt.Fprintln(out, "To play, "+manual)
+			report(stream.LauncherManual, stream.LauncherOff)
 		}
 		return false, nil
 	}
-	entry := launcherEntry(hostID, backend)
 	if !launcher.CanDetectRunning {
 		// Off Windows the launcher runs under Proton/Wine and can't be seen.
 		// Only edit when explicitly asked, and say what's at stake.
 		if spec == "auto" || spec == "" {
 			fmt.Fprintln(out, "To play, "+manual+" (Pass -spt <folder> to let potato add it; close the launcher first.)")
+			report(stream.LauncherManual, stream.LauncherUndetectable)
 			return false, nil
 		}
 		fmt.Fprintln(out, "potato can't tell whether the SPT launcher is open on this system; it must be closed, or it will undo this change.")
-		return applyLauncher(out, path, entry, manual), nil
+		return applyLauncher(out, ev, path, entry, manual), nil
 	}
 	running, err := launcherRunning()
 	if err != nil {
 		log.Printf("couldn't check whether the SPT launcher is running (%v); not touching its settings", err)
 		fmt.Fprintln(out, "To play, "+manual)
+		report(stream.LauncherManual, stream.LauncherError)
 		return false, nil
 	}
 	if !running {
-		return applyLauncher(out, path, entry, manual), nil
+		return applyLauncher(out, ev, path, entry, manual), nil
 	}
 	fmt.Fprintf(out, "The SPT launcher is open, so potato can't add the server yet (the launcher would overwrite the change).\n"+
 		"Close the launcher and potato adds it automatically, then open the launcher again. Or %s\n", manual)
+	report(stream.LauncherWaiting, "")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -121,21 +132,33 @@ func setupLauncher(ctx context.Context, out io.Writer, spec, hostID string, back
 			if running, err := launcherRunning(); err != nil || running {
 				continue
 			}
-			applyLauncher(out, path, entry, manual)
+			// The ticker and the end of the join can be due together:
+			// a join that is ending leaves the settings alone.
+			if ctx.Err() != nil {
+				return
+			}
+			applyLauncher(out, ev, path, entry, manual)
 			return
 		}
 	}()
 	return false, done
 }
 
-// applyLauncher writes entry and reports the result.
-func applyLauncher(out io.Writer, path string, entry launcher.Server, manual string) bool {
+// applyLauncher writes entry and reports the result, to out and as a
+// launcher event.
+func applyLauncher(out io.Writer, ev *events, path string, entry launcher.Server, manual string) bool {
+	report := func(state, reason, name string) {
+		ev.emit(stream.Launcher{Type: stream.TypeLauncher, State: state, Reason: reason, Name: name, Address: entry.IpAddress})
+	}
 	ch, err := launcher.Add(path, entry, false)
 	if err != nil {
 		log.Printf("launcher setup failed: %v", err)
 		fmt.Fprintln(out, "To play, "+manual)
+		report(stream.LauncherManual, stream.LauncherError, entry.Name)
 		return false
 	}
+	// The entry may have been renamed in the launcher: name it as it is.
+	name := cmp.Or(ch.Entry.Name, entry.Name)
 	if ch.Backup != "" {
 		log.Printf("saved your original launcher settings to %s", ch.Backup)
 	}
@@ -145,10 +168,13 @@ func applyLauncher(out io.Writer, path string, entry launcher.Server, manual str
 	switch {
 	case len(ch.Added) > 0:
 		fmt.Fprintf(out, "Added %q (%s) to the SPT launcher. Open the launcher, pick it, and play.\n", entry.Name, entry.IpAddress)
+		report(stream.LauncherAdded, "", name)
 	case len(ch.Updated) > 0:
-		fmt.Fprintf(out, "Updated %q in the SPT launcher to %s. Open the launcher, pick it, and play.\n", ch.Updated[0].Name, entry.IpAddress)
+		fmt.Fprintf(out, "Updated %q in the SPT launcher to %s. Open the launcher, pick it, and play.\n", name, entry.IpAddress)
+		report(stream.LauncherUpdated, "", name)
 	default:
-		fmt.Fprintf(out, "This host is already in the SPT launcher (%s). Open the launcher, pick it, and play.\n", entry.IpAddress)
+		fmt.Fprintf(out, "This host is already in the SPT launcher as %q (%s). Open the launcher, pick it, and play.\n", name, entry.IpAddress)
+		report(stream.LauncherPresent, "", name)
 	}
 	return true
 }
