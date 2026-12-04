@@ -140,9 +140,9 @@ type FriendRow struct {
 	ID     string `json:"id"`
 	Name   string `json:"name,omitempty"`
 	Status string `json:"status"`
-	// Path, for a friend whose tunnel is up, is how the host reaches
-	// them (stream.PathDirect or PathRelayed), and RxBytes and TxBytes
-	// what it carried since the tunnel started (stream.Peers).
+	// Path, for a friend active lately, is how the host reaches them
+	// (stream.PathDirect or PathRelayed), and RxBytes and TxBytes what it
+	// carried since the host first saw them this run (stream.Peers).
 	Path    string `json:"path,omitempty"`
 	RxBytes int64  `json:"rxBytes,omitempty"`
 	TxBytes int64  `json:"txBytes,omitempty"`
@@ -954,6 +954,11 @@ func (s *PotatoService) handleJoinEvent(id int64, plan joinplan.Plan, ev any) {
 			s.joinPath = connectionMessage(e)
 		case j.Phase == PhaseReady:
 			j.Message = connectionMessage(e)
+			if e.State == stream.StateLost || e.State == stream.StateConnecting {
+				// The last report is about a link that's gone; the
+				// next says how the new one does.
+				j.Quality, j.QualityWarn = "", false
+			}
 		}
 	case *stream.Quality:
 		if j.Phase == PhaseReady {
@@ -1338,12 +1343,16 @@ func (s *PotatoService) ServiceShutdown() error {
 	return nil
 }
 
-// mergePeersLocked shows the latest peers report on the friends it names;
-// a friend it doesn't name has no tunnel up.
+// mergePeersLocked shows the latest peers report on the allowed and
+// -open friends it names; one it doesn't name wasn't active lately, and a
+// friend blocked since isn't shown as connected.
 func (s *PotatoService) mergePeersLocked() {
 	friends := slices.Clone(s.state.Friends)
 	for i, f := range friends {
-		p := s.hostPeers[f.ID]
+		var p stream.PeerTraffic
+		if f.Status != stream.GuestBlocked {
+			p = s.hostPeers[f.ID]
+		}
 		friends[i].Path, friends[i].RxBytes, friends[i].TxBytes = p.Path, p.RxBytes, p.TxBytes
 	}
 	s.state.Friends = friends

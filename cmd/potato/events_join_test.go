@@ -229,16 +229,17 @@ type statusOf struct{ st *ipnstate.Status }
 
 func (s statusOf) Status() *ipnstate.Status { return s.st }
 
-// The host's peers event says how each friend whose tunnel is up is
-// reached, by ID, without addresses; friends never connected are left
-// out.
+// The host's peers event says how each friend active lately is reached,
+// by ID, without addresses; friends never connected, or whose last
+// handshake is too old to carry traffic (they left), are left out.
 func TestPeersEvent(t *testing.T) {
 	store, _ := access.Load("", false, nil)
-	direct, relayed, never := key.NewNode().Public(), key.NewNode().Public(), key.NewNode().Public()
+	direct, relayed, never, left := key.NewNode().Public(), key.NewNode().Public(), key.NewNode().Public(), key.NewNode().Public()
 	st := &ipnstate.Status{Peer: map[key.NodePublic]*ipnstate.PeerStatus{
 		direct:  {PublicKey: direct, CurAddr: "198.51.100.7:41641", RxBytes: 100, TxBytes: 200, LastHandshake: time.Now()},
 		relayed: {PublicKey: relayed, Relay: "nyc", RxBytes: 5, TxBytes: 6, LastHandshake: time.Now()},
 		never:   {PublicKey: never},
+		left:    {PublicKey: left, CurAddr: "198.51.100.8:41641", RxBytes: 7, TxBytes: 8, LastHandshake: time.Now().Add(-10 * time.Minute)},
 	}}
 	var out syncBuffer
 	logPeers(statusOf{st}, store, newEvents(&out))

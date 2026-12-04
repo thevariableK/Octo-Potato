@@ -225,9 +225,6 @@ function currentPreview() {
 // renderJoinRefusal shows why potato refused the last join, while the
 // invite box still holds that invite: the panel, and Try again, are
 // about that invite and no other.
-// renderLaunch offers to start the invite's game once the join forwards,
-// for a game potato can start. Errors may name files: they show here, not
-// in the log.
 // renderQuality shows the join's latest connection report: path, ping
 // and each UDP port's packets, with a warning colour when packets were
 // dropped.
@@ -238,18 +235,24 @@ function renderQuality(join) {
   els.joinQuality.classList.toggle('warning-text', shown && !!join.qualityWarn);
 }
 
-// byteSize says n bytes for people: 1.2 MB.
+// byteSize says n bytes for people: 1.2 MB. The unit is picked after
+// rounding, so 999,950 bytes is 1.0 MB, not 1000 KB.
 function byteSize(n) {
-  const units = ['bytes', 'KB', 'MB', 'GB', 'TB'];
+  if (n < 1000) return n === 1 ? '1 byte' : `${n} bytes`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = n / 1000;
   let i = 0;
-  let v = n;
-  while (v >= 1000 && i < units.length - 1) {
+  const shown = (x) => Number(x.toFixed(x < 10 ? 1 : 0));
+  while (shown(v) >= 1000 && i < units.length - 1) {
     v /= 1000;
     i++;
   }
-  return i === 0 ? `${v} bytes` : `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+  return `${v.toFixed(shown(v) < 10 ? 1 : 0)} ${units[i]}`;
 }
 
+// renderLaunch offers to start the invite's game once the join forwards,
+// for a game potato can start. Errors may name files: they show here, not
+// in the log.
 function renderLaunch(state) {
   const j = state.join || {};
   const game = j.launchApp || '';
@@ -407,14 +410,46 @@ function friendRow(id) {
 function endRename() {
   const id = renaming?.id;
   renaming = null;
+  friendsShown = ''; // the renamed row is a field: build it again
   render(currentState);
   friendRow(id)?.querySelector('.rename')?.focus();
+}
+
+// friendsShown is what the friends list was last built from: the host
+// session and each friend's ID, status and name. When only traffic
+// changed (potato's peers report every 30 seconds), the rows stay, so
+// focus and a pending action's disabled buttons stay too.
+let friendsShown = '';
+
+function trafficText(friend) {
+  return friend.path ? `${friend.path} · received ${byteSize(friend.rxBytes || 0)}, sent ${byteSize(friend.txBytes || 0)}` : '';
 }
 
 // renderFriends shows host session run's friends: allowed, blocked, and
 // let in by -open. Like approvals, actions name the session.
 function renderFriends(friends, run) {
   els.friendsPanel.hidden = !run || friends.length === 0;
+  const shown = JSON.stringify([run, friends.map((f) => [f.id, f.status, f.name || ''])]);
+  if (shown === friendsShown && !renaming) {
+    for (const friend of friends) {
+      const row = friendRow(friend.id);
+      const who = row?.querySelector('.friend-who');
+      if (!who) continue;
+      let traffic = who.querySelector('.friend-traffic');
+      const text = trafficText(friend);
+      if (!text) {
+        traffic?.remove();
+        continue;
+      }
+      if (!traffic) {
+        traffic = document.createElement('span');
+        traffic.className = 'friend-traffic';
+        who.append(traffic);
+      }
+      traffic.textContent = text;
+    }
+    return;
+  }
   if (renaming) {
     const still = friends.some((f) => f.id === renaming.id && f.status === 'allowed');
     if (renaming.run === run && still && friendRow(renaming.id)?.querySelector('input')) {
@@ -426,6 +461,7 @@ function renderFriends(friends, run) {
     renaming = null;
   }
   els.friendsList.textContent = '';
+  friendsShown = shown;
   for (const friend of friends) {
     const row = document.createElement('div');
     row.className = 'friend-row';
@@ -459,11 +495,11 @@ function renderFriends(friends, run) {
     status.textContent = friendStatus[friend.status] || friend.status;
     who.append(name, id, status);
     if (friend.path) {
-      // potato's peers report: how this PC reaches them, and what the
-      // tunnel carried since it started.
+      // potato's peers report: how this PC reaches them, and what it
+      // carried since the host first saw them this run.
       const traffic = document.createElement('span');
       traffic.className = 'friend-traffic';
-      traffic.textContent = `${friend.path} · received ${byteSize(friend.rxBytes || 0)}, sent ${byteSize(friend.txBytes || 0)}`;
+      traffic.textContent = trafficText(friend);
       who.append(traffic);
     }
     if (friend.status === 'blocked') {

@@ -162,7 +162,7 @@ func (s *PotatoService) fieldReport(now time.Time) string {
 	if st.Join.LaunchApp != "" {
 		fmt.Fprintf(&b, "  game: %s\n", red(st.Join.LaunchApp+", "+cmp.Or(st.Join.Launch, "not started")))
 	}
-	if st.Join.Quality != "" {
+	if st.Join.Quality != "" && st.Join.Phase == PhaseReady {
 		fmt.Fprintf(&b, "  connection: %s\n", red(st.Join.Quality))
 	}
 	if r := st.JoinRefusal; r != nil {

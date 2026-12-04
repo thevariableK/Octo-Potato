@@ -78,9 +78,24 @@ func TestQualityEvents(t *testing.T) {
 		}
 	}
 
-	// A friend whose tunnel went down is left out of the next report.
+	// A kicked friend isn't shown as connected, even before the next
+	// peers report.
+	r.hostEvent(&stream.Guests{Type: stream.TypeGuests, Guests: []stream.Guest{
+		{ID: "aaaa111111", Name: "Alice", Status: stream.GuestBlocked},
+	}})
+	if got := s.State().Friends[0]; got.Path != "" || got.RxBytes != 0 {
+		t.Fatalf("after a kick: %+v", got)
+	}
+	// A friend no longer active is left out of the next report.
+	r.hostEvent(guests)
 	r.hostEvent(&stream.Peers{Type: stream.TypePeers, Peers: []stream.PeerTraffic{}})
 	if got := s.State().Friends[0]; got.Path != "" || got.RxBytes != 0 {
-		t.Fatalf("after the tunnel went down: %+v", got)
+		t.Fatalf("after they left: %+v", got)
+	}
+
+	// A lost connection clears the join's report until the next one.
+	r.joinEvent(&stream.Connection{Type: stream.TypeConnection, State: stream.StateLost})
+	if got := s.State().Join; got.Quality != "" || got.QualityWarn {
+		t.Fatalf("after a lost connection: %+v", got)
 	}
 }

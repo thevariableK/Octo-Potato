@@ -202,10 +202,11 @@ type UDPTraffic struct {
 	Flows        int    `json:"flows"`
 }
 
-// Peers is how the host reaches each friend whose tunnel is up, sent
-// every 30 seconds while hosting: the path (PathDirect or PathRelayed)
-// and the bytes carried since the friend's tunnel started. It names no
-// addresses.
+// Peers is how the host reaches each friend active in the last 3
+// minutes (a WireGuard handshake), sent every 30 seconds while hosting:
+// the path (PathDirect or PathRelayed) and the bytes carried since the
+// host first saw them this run. A friend quiet that long is left out, as
+// one who left is. It names no addresses.
 type Peers struct {
 	Type  string        `json:"type"`
 	Peers []PeerTraffic `json:"peers"`

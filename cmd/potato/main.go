@@ -487,8 +487,14 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	}
 }
 
-// logPeers logs how each friend whose tunnel is up is reached, and sends
-// the same as a peers event, without addresses.
+// peerActive is how recent a friend's last WireGuard handshake must be
+// for logPeers to count them: WireGuard uses no session older than 3
+// minutes, and a friend who left stays in the status until the host
+// restarts or kicks them.
+const peerActive = 3 * time.Minute
+
+// logPeers logs how each friend active recently is reached, and sends the
+// same as a peers event, without addresses.
 func logPeers(s interface{ Status() *ipnstate.Status }, store *access.Store, ev *events) {
 	st := s.Status()
 	if st == nil {
@@ -496,7 +502,7 @@ func logPeers(s interface{ Status() *ipnstate.Status }, store *access.Store, ev 
 	}
 	peers := stream.Peers{Type: stream.TypePeers, Peers: []stream.PeerTraffic{}}
 	for _, p := range st.Peer {
-		if p.LastHandshake.IsZero() {
+		if p.LastHandshake.IsZero() || time.Since(p.LastHandshake) > peerActive {
 			continue
 		}
 		path, kind := "relay "+cmp.Or(p.Relay, "(unknown)"), stream.PathRelayed

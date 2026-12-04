@@ -200,8 +200,10 @@ go to stdin. A program writes each as a JSON line, `{"id":"7","line":"allow
 1a2b3c Alice"}`, with an ID it picks; potato runs commands in order once it is
 hosting and answers each with an `ack` event carrying the same `id`, after any
 `guests` list the command changed. Every 30 seconds the host also sends
-`peers`: for each friend whose tunnel is up, their `id`, `path` (`direct` or
-`relayed`) and the `rxBytes` and `txBytes` carried since it started. Neither
+`peers`: for each friend active in the last 3 minutes (a WireGuard
+handshake; one who left, or stayed quiet that long, is left out), their
+`id`, `path` (`direct` or `relayed`) and the `rxBytes` and `txBytes` carried
+since the host first saw them this run. Neither
 `quality` nor `peers` names an address. An `ack` has `error` null and the reply
 people would see in `message`, the full `friend` ID the command acted on, and a
 `warning` (a block that couldn't be saved lasts only until restart); or an
