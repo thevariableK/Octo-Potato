@@ -1,0 +1,57 @@
+package stream
+
+import (
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestDecodeRoundTrip(t *testing.T) {
+	since := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	for _, ev := range []any{
+		&Hello{Type: TypeHello, Schema: Schema, Build: "v1", Catalog: "abc"},
+		&Hosting{Type: TypeHosting, Share: "s", App: "custom", Target: "127.0.0.1", Ports: []Endpoint{{"tcp", 7777}},
+			Primary: &Endpoint{"tcp", 7777}, HostID: "h", Invite: "potato://join/x", Lasting: true},
+		&Guests{Type: TypeGuests, Guests: []Guest{{ID: "aaaa", Status: GuestPending, Since: since}}},
+		&Port{Type: TypePort, Proto: "tcp", Port: 7777, Address: "127.0.0.1:7777", Problem: "refused"},
+		&Joining{Type: TypeJoining, HostID: "h", Ports: []Endpoint{{"udp", 1}}, Bind: "127.0.0.1", ID: "f"},
+		&Waiting{Type: TypeWaiting, ID: "f"},
+		&Connection{Type: TypeConnection, State: StateDirect, Path: "198.51.100.7:1", LatencyMs: 3, Reconnects: 1},
+		&Forwarding{Type: TypeForwarding, Addresses: []LocalAddress{{"tcp", 1, "127.0.0.1:1"}}},
+		&Stopped{Type: TypeStopped, Error: &Error{Code: "c", Message: "m", Details: json.RawMessage(`{"share":"s"}`)}},
+		&Stopped{Type: TypeStopped},
+	} {
+		b, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Decode(b)
+		if err != nil || !reflect.DeepEqual(got, ev) {
+			t.Errorf("%s:\n got %#v, %v\nwant %#v", b, got, err, ev)
+		}
+	}
+}
+
+func TestDecodeUnknownAndBroken(t *testing.T) {
+	// A newer CLI's event is skipped, not an error.
+	if ev, err := Decode([]byte(`{"type":"later","x":1}`)); ev != nil || err != nil {
+		t.Errorf("unknown type: %v, %v", ev, err)
+	}
+	// So is a field this package doesn't know.
+	if ev, err := Decode([]byte(`{"type":"waiting","id":"f","later":true}`)); err != nil || ev.(*Waiting).ID != "f" {
+		t.Errorf("unknown field: %v, %v", ev, err)
+	}
+	for _, line := range []string{"", "potato v1", `{"id":"x"}`, `[]`, `{"type":"hosting","invite":7,"hostId":"secret-ish"}`} {
+		_, err := Decode([]byte(line))
+		if !errors.Is(err, ErrNotEvent) {
+			t.Errorf("%q: %v", line, err)
+		}
+		// The error goes to logs: it must not quote the line.
+		if err != nil && line != "" && strings.Contains(err.Error(), line) {
+			t.Errorf("%q: the error quotes the line: %v", line, err)
+		}
+	}
+}

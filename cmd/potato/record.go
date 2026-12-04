@@ -7,10 +7,10 @@ import (
 	"net/netip"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/thevariableK/Octo-Potato/internal/apps"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 // recordVersion is the service record schema this build writes. A newer
@@ -21,12 +21,7 @@ const recordVersion = 1
 const appCustom = apps.Custom
 
 // endpoint is one protocol/port pair a share forwards.
-type endpoint struct {
-	Proto string `json:"proto"` // "tcp" or "udp"
-	Port  uint16 `json:"port"`
-}
-
-func (e endpoint) String() string { return e.Proto + " " + strconv.Itoa(int(e.Port)) }
+type endpoint = stream.Endpoint
 
 // serviceRecord is what a host shares: saved next to its identity so a
 // restart can repeat it (named shares) or notice a change (legacy paths).
@@ -47,13 +42,13 @@ type serviceRecord struct {
 func newRecord(app string, target netip.Addr, tcp, udp []uint16, backend uint16) serviceRecord {
 	r := serviceRecord{Version: recordVersion, App: app, Target: target}
 	for _, p := range tcp {
-		r.Ports = append(r.Ports, endpoint{"tcp", p})
+		r.Ports = append(r.Ports, endpoint{Proto: "tcp", Port: p})
 	}
 	for _, p := range udp {
-		r.Ports = append(r.Ports, endpoint{"udp", p})
+		r.Ports = append(r.Ports, endpoint{Proto: "udp", Port: p})
 	}
 	if backend != 0 {
-		r.Primary = &endpoint{"tcp", backend}
+		r.Primary = &endpoint{Proto: "tcp", Port: backend}
 	}
 	return r
 }

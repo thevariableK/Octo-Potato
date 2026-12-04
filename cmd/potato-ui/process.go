@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/thevariableK/Octo-Potato/internal/compat"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 // HostProcess is a running potato host process.
@@ -17,17 +21,28 @@ type HostProcess interface {
 	Send(command string) error
 }
 
-// Process is a running potato process without interactive input.
+// Process is a running potato join process.
 type Process interface {
 	Wait() error
 }
 
+// Output receives a potato process's output: Line gets each stderr line,
+// for the visible log, and Event each event of its stream (stdout,
+// decoded; see internal/stream). Stdout holds the invite, so it never
+// reaches Line.
+type Output struct {
+	Line  func(string)
+	Event func(any)
+}
+
 // Runner starts the existing potato CLI. The CLI owns approvals, launcher
 // setup, reconnect supervision, key recovery, and tunnel hardening; the UI
-// supervises the process and renders its output.
+// supervises the process and renders its events. Ending ctx stops the
+// process: its stdin closes, which potato takes as a request to stop, and
+// it is killed if it hasn't ended within stopGrace.
 type Runner interface {
-	StartHost(ctx context.Context, onLine func(string)) (HostProcess, error)
-	StartJoin(ctx context.Context, inviteText string, onLine func(string)) (Process, error)
+	StartHost(ctx context.Context, out Output) (HostProcess, error)
+	StartJoin(ctx context.Context, inviteText string, out Output) (Process, error)
 }
 
 // CLIProcessRunner runs a potato executable beside the UI or on PATH.
@@ -39,16 +54,24 @@ type CLIProcessRunner struct {
 	compat compatCheck
 }
 
-func (r *CLIProcessRunner) start(ctx context.Context, args []string, interactive bool, onLine func(string)) (*cliProcess, error) {
+func (r *CLIProcessRunner) start(ctx context.Context, args []string, out Output) (*cliProcess, error) {
 	if err := r.compat.ensure(ctx, r.Path, r.prefix); err != nil {
 		return nil, err
 	}
-	return startCLI(ctx, r.Path, append(append([]string(nil), r.prefix...), args...), interactive, onLine)
+	return startCLI(ctx, r.Path, append(append([]string(nil), r.prefix...), args...), out)
 }
 
-// maxLineBytes bounds one output line. A longer line is delivered in pieces
-// instead of being buffered without limit.
+// maxLineBytes bounds one stderr line. A longer line is delivered in
+// pieces instead of being buffered without limit.
 const maxLineBytes = 64 * 1024
+
+// maxEventBytes bounds one event. Events aren't split: a longer one is
+// broken, and ends the run.
+const maxEventBytes = 1 << 20
+
+// stopGrace is how long a stopped potato gets to close its tunnel and end
+// before it is killed. A variable for tests.
+var stopGrace = 3 * time.Second
 
 // lineWriter splits what a child process writes into lines. The exec package
 // copies each of the child's output streams through it, and Wait returns only
@@ -56,21 +79,26 @@ const maxLineBytes = 64 * 1024
 type lineWriter struct {
 	mu     sync.Mutex
 	buf    []byte
+	max    int // 0: maxLineBytes
 	onLine func(string)
 }
 
 func (w *lineWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	max := w.max
+	if max == 0 {
+		max = maxLineBytes
+	}
 	w.buf = append(w.buf, p...)
 	for {
 		i := bytes.IndexByte(w.buf, '\n')
-		if i < 0 || i > maxLineBytes {
-			if len(w.buf) < maxLineBytes {
+		if i < 0 || i > max {
+			if len(w.buf) < max {
 				break
 			}
-			w.onLine(string(w.buf[:maxLineBytes]))
-			w.buf = w.buf[maxLineBytes:]
+			w.onLine(string(w.buf[:max]))
+			w.buf = w.buf[max:]
 			continue
 		}
 		w.onLine(strings.TrimRight(string(w.buf[:i]), "\r"))
@@ -92,6 +120,15 @@ func (w *lineWriter) flush() {
 type cliProcess struct {
 	stdin  io.WriteCloser
 	waitCh chan error
+
+	// name is the executable's file name, for messages.
+	name string
+	// stop ends the process early, when its stream can't be used.
+	stop context.CancelFunc
+
+	mu     sync.Mutex
+	hello  bool  // the stream's hello arrived and passed
+	failed error // why the stream couldn't be used; Wait returns it
 }
 
 func (p *cliProcess) Wait() error {
@@ -99,32 +136,79 @@ func (p *cliProcess) Wait() error {
 }
 
 func (p *cliProcess) Send(command string) error {
-	if p.stdin == nil {
-		return fmt.Errorf("process input is unavailable")
-	}
 	_, err := fmt.Fprintln(p.stdin, command)
 	return err
 }
 
-func startCLI(ctx context.Context, path string, args []string, interactive bool, onLine func(string)) (*cliProcess, error) {
+// fail records why the run can't go on, once, and stops the process.
+func (p *cliProcess) fail(err error) {
+	p.mu.Lock()
+	if p.failed == nil {
+		p.failed = err
+	}
+	p.mu.Unlock()
+	p.stop()
+}
+
+// event handles one stdout line. The first event must be a hello that
+// passes the same check as `potato version -json`; any line that isn't an
+// event ends the run, since the window can't follow what potato does.
+// Messages never quote the line: it may hold the invite.
+func (p *cliProcess) event(line string, deliver func(any)) {
+	p.mu.Lock()
+	failed, hello := p.failed != nil, p.hello
+	p.mu.Unlock()
+	if failed {
+		return
+	}
+	ev, err := stream.Decode([]byte(line))
+	if err != nil {
+		p.fail(fmt.Errorf("%s wrote output this window can't read (%v)", p.name, err))
+		return
+	}
+	if ev == nil {
+		return // an event from a newer potato
+	}
+	if !hello {
+		h, ok := ev.(*stream.Hello)
+		if !ok {
+			p.fail(fmt.Errorf("%s didn't start its event stream with hello", p.name))
+			return
+		}
+		info := compat.Info{Schema: compat.Schema, Build: h.Build, Catalog: h.Catalog, Events: h.Schema}
+		if err := compat.Check(info, eventsWanted); err != nil {
+			p.fail(describeMismatch(p.name, info, err))
+			return
+		}
+		p.mu.Lock()
+		p.hello = true
+		p.mu.Unlock()
+	}
+	deliver(ev)
+}
+
+func startCLI(ctx context.Context, path string, args []string, out Output) (*cliProcess, error) {
+	ctx, stop := context.WithCancel(ctx)
 	cmd := exec.CommandContext(ctx, path, args...)
 	hideConsole(cmd)
-	// After the process is killed, don't wait forever on output pipes that
-	// something it started may still hold open.
-	cmd.WaitDelay = 2 * time.Second
-	stdout := &lineWriter{onLine: onLine}
-	stderr := &lineWriter{onLine: onLine}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	var stdin io.WriteCloser
-	if interactive {
-		var err error
-		stdin, err = cmd.StdinPipe()
-		if err != nil {
-			return nil, err
-		}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		stop()
+		return nil, err
 	}
+	// Stopping closes stdin, which potato takes as a request to stop: it
+	// closes its tunnel, releases its share and ends its stream. If it is
+	// still running stopGrace later, it is killed; so are output pipes
+	// something it started may still hold open.
+	cmd.Cancel = stdin.Close
+	cmd.WaitDelay = stopGrace
+	p := &cliProcess{stdin: stdin, waitCh: make(chan error, 1), name: filepath.Base(path), stop: stop}
+	events := &lineWriter{max: maxEventBytes, onLine: func(line string) { p.event(line, out.Event) }}
+	logs := &lineWriter{onLine: out.Line}
+	cmd.Stdout = events
+	cmd.Stderr = logs
 	if err := cmd.Start(); err != nil {
+		stop()
 		return nil, err
 	}
 	if err := tieToCompanion(cmd); err != nil {
@@ -132,25 +216,32 @@ func startCLI(ctx context.Context, path string, args []string, interactive bool,
 		// it that way: end it and report why.
 		cmd.Process.Kill()
 		cmd.Wait()
+		stop()
 		return nil, fmt.Errorf("couldn't tie potato to this window: %w", err)
 	}
-	p := &cliProcess{stdin: stdin, waitCh: make(chan error, 1)}
 	go func() {
 		err := cmd.Wait()
-		stdout.flush()
-		stderr.flush()
+		events.flush()
+		logs.flush()
+		stop()
+		p.mu.Lock()
+		if p.failed != nil {
+			err = p.failed
+		}
+		p.mu.Unlock()
 		p.waitCh <- err
 	}()
 	return p, nil
 }
 
-// StartHost starts `potato host`. Clipboard copying is left to the UI so the
-// invite is copied only when the user presses Copy Invite.
-func (r *CLIProcessRunner) StartHost(ctx context.Context, onLine func(string)) (HostProcess, error) {
-	return r.start(ctx, []string{"host", "-copy=false"}, true, onLine)
+// StartHost starts `potato host -events json`. Clipboard copying is left
+// to the UI so the invite is copied only when the user presses Copy Invite.
+func (r *CLIProcessRunner) StartHost(ctx context.Context, out Output) (HostProcess, error) {
+	return r.start(ctx, []string{"host", "-events", "json", "-copy=false"}, out)
 }
 
-// StartJoin starts `potato join` with the already validated invite.
-func (r *CLIProcessRunner) StartJoin(ctx context.Context, inviteText string, onLine func(string)) (Process, error) {
-	return r.start(ctx, []string{"join", "--", inviteText}, false, onLine)
+// StartJoin starts `potato join -events json` with the already validated
+// invite.
+func (r *CLIProcessRunner) StartJoin(ctx context.Context, inviteText string, out Output) (Process, error) {
+	return r.start(ctx, []string{"join", "-events", "json", "--", inviteText}, out)
 }

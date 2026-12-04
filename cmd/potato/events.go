@@ -9,11 +9,11 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
 	"github.com/thevariableK/Octo-Potato/internal/apps"
 	"github.com/thevariableK/Octo-Potato/internal/session"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 // The event stream: with `potato host -events json` or `potato join
@@ -88,190 +88,85 @@ func (e *events) write(ev any, last bool) {
 	}
 }
 
-// helloEvent opens the stream: the reader checks it as it checked
-// `potato version -json` before starting this process.
-type helloEvent struct {
-	Type    string `json:"type"` // "hello"
-	Schema  int    `json:"schema"`
-	Build   string `json:"build"`
-	Catalog string `json:"catalog"`
-}
+// The events, from internal/stream: the CLI writes them and the
+// companion reads them with stream.Decode.
+type (
+	helloEvent      = stream.Hello
+	hostingEvent    = stream.Hosting
+	guestsEvent     = stream.Guests
+	guestInfo       = stream.Guest
+	portEvent       = stream.Port
+	joiningEvent    = stream.Joining
+	waitingEvent    = stream.Waiting
+	connectionEvent = stream.Connection
+	forwardingEvent = stream.Forwarding
+	localAddress    = stream.LocalAddress
+	stoppedEvent    = stream.Stopped
+	eventError      = stream.Error
+)
 
 func newHello() helloEvent {
-	return helloEvent{Type: "hello", Schema: eventSchema, Build: buildVersion(), Catalog: apps.Revision()}
+	return helloEvent{Type: stream.TypeHello, Schema: eventSchema, Build: buildVersion(), Catalog: apps.Revision()}
 }
 
-// hostingEvent says the share is up, with what friends need. Its app,
-// target, ports and primary have the shape `potato shares -json` and an
-// audience-change refusal's details use.
-type hostingEvent struct {
-	Type string `json:"type"` // "hosting"
-	// Share is the saved share's name; "" for the default identity or a
-	// scripted -key-file.
-	Share string `json:"share"`
-	shareRecordInfo
-	HostID string `json:"hostId"`
-	// Invite is the private invite. Keep it out of logs.
-	Invite string `json:"invite"`
-	// Open is -open: anyone holding the invite gets in.
-	Open bool `json:"open"`
-	// Lasting says the invite survives restarts (there is a key file).
-	Lasting bool `json:"lasting"`
-	// Resend says the ports changed since friends got their invite, so
-	// they need this one.
-	Resend bool `json:"resend"`
-}
-
-// guestsEvent is the whole guest list, sent after hosting and after each
-// change: a reader never has to apply differences. A friend whose request
-// the rate limit kept from being announced appears in the next snapshot,
-// at the latest within 30 seconds.
-type guestsEvent struct {
-	Type   string      `json:"type"` // "guests"
-	Open   bool        `json:"open"`
-	Guests []guestInfo `json:"guests"`
-}
-
-type guestInfo struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	// Status is pending, allowed or blocked, or open for someone -open let
-	// in for this run only.
-	Status string    `json:"status"`
-	Since  time.Time `json:"since"`
+// newHosting describes the running share; its app, target, ports and
+// primary are the service record's, as `potato shares -json` gives them.
+func newHosting(share string, rec serviceRecord) hostingEvent {
+	info := recordInfo(rec)
+	return hostingEvent{Type: stream.TypeHosting, Share: share, App: info.App, Target: info.Target, Ports: info.Ports, Primary: info.Primary}
 }
 
 func newGuests(store *access.Store) guestsEvent {
-	ev := guestsEvent{Type: "guests", Open: store.Open, Guests: []guestInfo{}}
+	ev := guestsEvent{Type: stream.TypeGuests, Open: store.Open, Guests: []guestInfo{}}
 	for _, e := range store.List() {
 		st := e.Status.String()
 		if e.Transient {
-			st = "open"
+			st = stream.GuestOpen
 		}
 		ev.Guests = append(ev.Guests, guestInfo{ID: access.ID(e.Key), Name: e.Name, Status: st, Since: e.Since.UTC()})
 	}
 	return ev
 }
 
-// portEvent reports a shared TCP port's check (see ready.go): whether
-// something accepts connections there, which isn't proof the app is ready.
-// Each port is reported once at the start and again when a failing one
-// starts accepting; a port that later stops isn't noticed.
-type portEvent struct {
-	Type      string `json:"type"` // "port"
-	Proto     string `json:"proto"`
-	Port      uint16 `json:"port"`
-	Address   string `json:"address"`
-	Accepting bool   `json:"accepting"`
-	// Problem says why not, when not accepting.
-	Problem string `json:"problem,omitempty"`
-}
-
 func newPort(target netip.Addr, port uint16, problem string) portEvent {
-	return portEvent{Type: "port", Proto: "tcp", Port: port, Address: netip.AddrPortFrom(target, port).String(),
+	return portEvent{Type: stream.TypePort, Proto: "tcp", Port: port, Address: netip.AddrPortFrom(target, port).String(),
 		Accepting: problem == "", Problem: problem}
-}
-
-// joiningEvent says what potato join is about to do, once the invite is
-// read and the local ports are reserved.
-type joiningEvent struct {
-	Type   string `json:"type"` // "joining"
-	HostID string `json:"hostId"`
-	// App is the app the invite names, "" for none.
-	App string `json:"app"`
-	// Ports are the ones forwarded, after -tcp and -udp.
-	Ports []endpoint `json:"ports"`
-	Bind  string     `json:"bind"`
-	// ID is this friend's ID, for the host to approve.
-	ID string `json:"id"`
-	// Lasting says the ID survives restarts (there is a key file), so an
-	// approval does too.
-	Lasting bool `json:"lasting"`
 }
 
 // endpoints lists tcp then udp ports, as [] when there are none.
 func endpoints(tcp, udp []uint16) []endpoint {
 	eps := []endpoint{}
 	for _, p := range tcp {
-		eps = append(eps, endpoint{"tcp", p})
+		eps = append(eps, endpoint{Proto: "tcp", Port: p})
 	}
 	for _, p := range udp {
-		eps = append(eps, endpoint{"udp", p})
+		eps = append(eps, endpoint{Proto: "udp", Port: p})
 	}
 	return eps
 }
 
-// waitingEvent says the host hasn't answered: it hasn't approved this
-// friend yet, or it is offline. It comes once, before connected.
-type waitingEvent struct {
-	Type string `json:"type"` // "waiting"
-	ID   string `json:"id"`
-}
-
-// connectionEvent is the tunnel's state. The first is "connected", once
-// the host answers; later ones follow the link: "relayed" or "direct"
-// (with path and latency), "lost" (the host is offline, restarted or
-// removed this friend; potato keeps retrying), and "connecting" again
-// after a reconnect.
-type connectionEvent struct {
-	Type      string `json:"type"` // "connection"
-	State     string `json:"state"`
-	Path      string `json:"path,omitempty"`
-	LatencyMs int64  `json:"latencyMs,omitempty"`
-	// Reconnects counts how often the tunnel was rebuilt.
-	Reconnects int `json:"reconnects"`
-}
-
+// newConnection reports a session state change. The session's state names
+// are the stream's (see TestConnectionStates).
 func newConnection(st session.Status) connectionEvent {
-	ev := connectionEvent{Type: "connection", State: st.State.String(), Reconnects: st.Reconnects}
+	ev := connectionEvent{Type: stream.TypeConnection, State: st.State.String(), Reconnects: st.Reconnects}
 	if st.State == session.Relayed || st.State == session.Direct {
 		ev.Path, ev.LatencyMs = st.Path, st.Latency.Milliseconds()
 	}
 	return ev
 }
 
-// forwardingEvent says the local ports are ready for the app.
-type forwardingEvent struct {
-	Type      string         `json:"type"` // "forwarding"
-	Addresses []localAddress `json:"addresses"`
-}
-
-type localAddress struct {
-	Proto   string `json:"proto"`
-	Port    uint16 `json:"port"`
-	Address string `json:"address"`
-}
-
 // newForwarding lists the local addresses; show is the address to give
 // apps (the bind address, or loopback for a wildcard bind).
 func newForwarding(show netip.Addr, tcp, udp []uint16) forwardingEvent {
-	ev := forwardingEvent{Type: "forwarding", Addresses: []localAddress{}}
+	ev := forwardingEvent{Type: stream.TypeForwarding, Addresses: []localAddress{}}
 	for _, e := range endpoints(tcp, udp) {
-		ev.Addresses = append(ev.Addresses, localAddress{e.Proto, e.Port, netip.AddrPortFrom(show, e.Port).String()})
+		ev.Addresses = append(ev.Addresses, localAddress{Proto: e.Proto, Port: e.Port, Address: netip.AddrPortFrom(show, e.Port).String()})
 	}
 	return ev
 }
 
-// stoppedEvent ends the stream. Error is null when the host was stopped,
-// and otherwise why it ended, refusals before hosting included. Invalid
-// flags are reported before hello: the stream is empty and the exit code
-// nonzero.
-type stoppedEvent struct {
-	Type  string      `json:"type"` // "stopped"
-	Error *eventError `json:"error"`
-}
-
-// eventError is an error for programs: Code is stable (empty when the
-// error has none: show Message), Message is for people, and Details, for
-// some codes, describes the refusal (audience-change: see audienceDetails).
-type eventError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Details any    `json:"details,omitempty"`
-}
-
 func newStopped(err error) stoppedEvent {
-	ev := stoppedEvent{Type: "stopped"}
+	ev := stoppedEvent{Type: stream.TypeStopped}
 	if err == nil {
 		return ev
 	}
@@ -280,8 +175,15 @@ func newStopped(err error) stoppedEvent {
 	if errors.As(err, &ce) {
 		// The code has its own field: drop the copy Error() appends,
 		// wherever the error was wrapped.
-		ev.Error.Code, ev.Error.Details = ce.Code, ce.Details
+		ev.Error.Code = ce.Code
 		ev.Error.Message = strings.Replace(err.Error(), ce.Error(), ce.Msg, 1)
+		if ce.Details != nil {
+			if b, err := json.Marshal(ce.Details); err == nil {
+				ev.Error.Details = b
+			} else {
+				log.Printf("event stream: refusal details: %v", err)
+			}
+		}
 	}
 	return ev
 }

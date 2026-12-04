@@ -13,15 +13,17 @@ import (
 	"time"
 
 	"github.com/thevariableK/Octo-Potato/internal/compat"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 // version is set at build time (-ldflags "-X main.version=..."), like the
 // CLI's. Local builds leave it empty.
 var version string
 
-// eventsWanted is the CLI event schema the companion reads: 0, the log
-// lines, until it consumes `-events json`.
-const eventsWanted = 0
+// eventsWanted is the CLI event schema the companion reads (`-events
+// json`, internal/stream). A CLI with a newer one still writes everything
+// this schema has.
+const eventsWanted = stream.Schema
 
 // capsTimeout bounds `potato version -json`, which does no work (a first
 // run may still wait on an antivirus scan). A variable for tests.

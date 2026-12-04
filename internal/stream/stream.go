@@ -1,0 +1,242 @@
+// Package stream is the event stream `potato host -events json` and
+// `potato join -events json` write to stdout, one JSON object per line: the
+// CLI encodes these types and the companion decodes them with Decode, so
+// the two can't drift apart.
+//
+// Every event has a "type". The first is hello and the last is stopped. A
+// host sends hosting before any guests or port event; a join sends joining,
+// then waiting (if the host doesn't answer at once), connection events and
+// forwarding. Schema changes when an event or field is removed or
+// redefined; new events and fields can appear within a schema, and readers
+// ignore what they don't know.
+//
+// Stdout carries the private invite (and, in refusal details, file paths),
+// so a reader must never log it. Closing stdin stops the CLI cleanly, so a
+// reader must give it a pipe and keep it open.
+package stream
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+)
+
+// Schema is the stream's version: 1 had host events only, 2 adds join.
+const Schema = 2
+
+// Event types.
+const (
+	TypeHello      = "hello"
+	TypeHosting    = "hosting"
+	TypeGuests     = "guests"
+	TypePort       = "port"
+	TypeJoining    = "joining"
+	TypeWaiting    = "waiting"
+	TypeConnection = "connection"
+	TypeForwarding = "forwarding"
+	TypeStopped    = "stopped"
+)
+
+// Endpoint is a protocol and port, as `potato shares -json` also writes it.
+type Endpoint struct {
+	Proto string `json:"proto"` // "tcp" or "udp"
+	Port  uint16 `json:"port"`
+}
+
+func (e Endpoint) String() string { return e.Proto + " " + strconv.Itoa(int(e.Port)) }
+
+// Hello opens the stream: the reader checks it as it checked `potato
+// version -json` before starting the process.
+type Hello struct {
+	Type    string `json:"type"`
+	Schema  int    `json:"schema"`
+	Build   string `json:"build"`
+	Catalog string `json:"catalog"`
+}
+
+// Hosting says the share is up, with what friends need. App, Target, Ports
+// and Primary have the shape `potato shares -json` uses.
+type Hosting struct {
+	Type string `json:"type"`
+	// Share is the saved share's name; "" for the default identity or a
+	// scripted -key-file.
+	Share   string     `json:"share"`
+	App     string     `json:"app"`
+	Target  string     `json:"target"`
+	Ports   []Endpoint `json:"ports"`
+	Primary *Endpoint  `json:"primary,omitempty"`
+	HostID  string     `json:"hostId"`
+	// Invite is the private invite. Keep it out of logs.
+	Invite string `json:"invite"`
+	// Open is -open: anyone holding the invite gets in.
+	Open bool `json:"open"`
+	// Lasting says the invite survives restarts (there is a key file).
+	Lasting bool `json:"lasting"`
+	// Resend says the ports changed since friends got their invite, so
+	// they need this one.
+	Resend bool `json:"resend"`
+}
+
+// Guests is the whole guest list, sent after hosting and after each
+// change: a reader never has to apply differences. A friend whose request
+// the rate limit kept from being announced appears in the next snapshot,
+// at the latest within 30 seconds.
+type Guests struct {
+	Type   string  `json:"type"`
+	Open   bool    `json:"open"`
+	Guests []Guest `json:"guests"`
+}
+
+// Guest statuses.
+const (
+	GuestPending = "pending"
+	GuestAllowed = "allowed"
+	GuestBlocked = "blocked"
+	// GuestOpen is someone -open let in for this run only.
+	GuestOpen = "open"
+)
+
+type Guest struct {
+	ID     string    `json:"id"`
+	Name   string    `json:"name"`
+	Status string    `json:"status"`
+	Since  time.Time `json:"since"`
+}
+
+// Port reports a shared TCP port's check: whether something accepts
+// connections there, which isn't proof the app is ready. Each port is
+// reported once at the start and again when a failing one starts
+// accepting; a port that later stops isn't noticed.
+type Port struct {
+	Type      string `json:"type"`
+	Proto     string `json:"proto"`
+	Port      uint16 `json:"port"`
+	Address   string `json:"address"`
+	Accepting bool   `json:"accepting"`
+	// Problem says why not, when not accepting.
+	Problem string `json:"problem,omitempty"`
+}
+
+// Joining says what potato join is about to do, once the invite is read
+// and the local ports are reserved.
+type Joining struct {
+	Type   string `json:"type"`
+	HostID string `json:"hostId"`
+	// App is the app the invite names, "" for none.
+	App string `json:"app"`
+	// Ports are the ones forwarded, after -tcp and -udp.
+	Ports []Endpoint `json:"ports"`
+	Bind  string     `json:"bind"`
+	// ID is this friend's ID, for the host to approve.
+	ID string `json:"id"`
+	// Lasting says the ID survives restarts (there is a key file), so an
+	// approval does too.
+	Lasting bool `json:"lasting"`
+}
+
+// Waiting says the host hasn't answered: it hasn't approved this friend
+// yet, or it is offline. It comes once, before connected.
+type Waiting struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+}
+
+// Connection states.
+const (
+	// StateConnected is the first, once the host answers.
+	StateConnected = "connected"
+	StateRelayed   = "relayed"
+	StateDirect    = "direct"
+	// StateLost: the host is offline, restarted or removed this friend;
+	// potato keeps retrying.
+	StateLost = "lost"
+	// StateConnecting follows a reconnect, once the new tunnel answers.
+	StateConnecting = "connecting"
+)
+
+// Connection is the tunnel's state. Path and latency come with relayed
+// and direct; a direct path is the host's IP address and port.
+type Connection struct {
+	Type      string `json:"type"`
+	State     string `json:"state"`
+	Path      string `json:"path,omitempty"`
+	LatencyMs int64  `json:"latencyMs,omitempty"`
+	// Reconnects counts how often the tunnel was rebuilt.
+	Reconnects int `json:"reconnects"`
+}
+
+// Forwarding says the local ports are ready for the app.
+type Forwarding struct {
+	Type      string         `json:"type"`
+	Addresses []LocalAddress `json:"addresses"`
+}
+
+type LocalAddress struct {
+	Proto   string `json:"proto"`
+	Port    uint16 `json:"port"`
+	Address string `json:"address"`
+}
+
+// Stopped ends the stream. Error is nil when potato was stopped, and
+// otherwise why it ended, refusals included. Flags potato can't parse
+// fail before hello: the stream is empty and the exit code nonzero.
+type Stopped struct {
+	Type  string `json:"type"`
+	Error *Error `json:"error"`
+}
+
+// Error is an error for programs: Code is stable (empty when the error has
+// none: show Message), Message is for people, and Details, for some codes,
+// describes the refusal (audience-change: the share, its recorded and
+// requested service, the access mode and the saved decisions).
+type Error struct {
+	Code    string          `json:"code"`
+	Message string          `json:"message"`
+	Details json.RawMessage `json:"details,omitempty"`
+}
+
+// ErrNotEvent is a line that isn't a JSON object with a type.
+var ErrNotEvent = errors.New("not an event")
+
+// Decode reads one line of the stream. It returns a *Hello, *Hosting,
+// *Guests, *Port, *Joining, *Waiting, *Connection, *Forwarding or
+// *Stopped; nil, with no error, for a type this package doesn't know (a
+// newer CLI's); and an error wrapping ErrNotEvent for anything else.
+func Decode(line []byte) (any, error) {
+	var head struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(line, &head); err != nil || head.Type == "" {
+		return nil, fmt.Errorf("%w: %d bytes", ErrNotEvent, len(line))
+	}
+	var ev any
+	switch head.Type {
+	case TypeHello:
+		ev = new(Hello)
+	case TypeHosting:
+		ev = new(Hosting)
+	case TypeGuests:
+		ev = new(Guests)
+	case TypePort:
+		ev = new(Port)
+	case TypeJoining:
+		ev = new(Joining)
+	case TypeWaiting:
+		ev = new(Waiting)
+	case TypeConnection:
+		ev = new(Connection)
+	case TypeForwarding:
+		ev = new(Forwarding)
+	case TypeStopped:
+		ev = new(Stopped)
+	default:
+		return nil, nil
+	}
+	if err := json.Unmarshal(line, ev); err != nil {
+		// Don't quote the line: it may hold the invite.
+		return nil, fmt.Errorf("%w: a %s event that doesn't parse", ErrNotEvent, head.Type)
+	}
+	return ev, nil
+}

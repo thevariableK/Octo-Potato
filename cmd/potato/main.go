@@ -33,6 +33,7 @@ import (
 	"github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/joinplan"
 	"github.com/thevariableK/Octo-Potato/internal/session"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 const (
@@ -343,10 +344,9 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	}
 	fmt.Fprintf(out, "Type `help` for commands.\n\n")
 
-	ev.emit(hostingEvent{
-		Type: "hosting", Share: hs.share, shareRecordInfo: recordInfo(hs.rec),
-		HostID: hostID(s.TailcatAddr()), Invite: link, Open: *open, Lasting: keyPath != "", Resend: resend,
-	})
+	up := newHosting(hs.share, hs.rec)
+	up.HostID, up.Invite, up.Open, up.Lasting, up.Resend = hostID(s.TailcatAddr()), link, *open, keyPath != "", resend
+	ev.emit(up)
 	hosting.Store(true)
 	ev.emit(newGuests(store))
 
@@ -556,17 +556,17 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 
 	id := access.ID(ck.Public())
 	ev.emit(joiningEvent{
-		Type: "joining", HostID: hostID(inv.Addr), App: inv.App, Ports: endpoints(tcpPorts, udpPorts),
+		Type: stream.TypeJoining, HostID: hostID(inv.Addr), App: inv.App, Ports: endpoints(tcpPorts, udpPorts),
 		Bind: bind.String(), ID: id, Lasting: *keyFile != "",
 	})
 	log.Printf("connecting... (your ID is %s)", id)
-	waiting := func() { ev.emit(waitingEvent{Type: "waiting", ID: id}) }
+	waiting := func() { ev.emit(waitingEvent{Type: stream.TypeWaiting, ID: id}) }
 	if _, err := waitForHost(ctx, c, id, waiting); err != nil {
 		c.Close()
 		return err
 	}
 	log.Printf("connected to the host")
-	ev.emit(connectionEvent{Type: "connection", State: "connected"})
+	ev.emit(connectionEvent{Type: stream.TypeConnection, State: stream.StateConnected})
 
 	// UDP forwarders, so a reconnect can clear their dial backoff.
 	var (
