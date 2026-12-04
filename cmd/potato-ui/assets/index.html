@@ -41,7 +41,7 @@
       <div class="panel hero-panel">
         <div class="eyebrow"><span id="hostDot" class="status-dot"></span><span id="hostPhase">idle</span></div>
         <h2 id="hostTitle">Host a server</h2>
-        <p class="copy">Share TCP 6969 and UDP 25565 through a private tailcat tunnel. The invite is stable across restarts unless the host identity is regenerated.</p>
+        <p class="copy">Share a game or app server through a private tailcat tunnel. Each share has its own invite and guest list, and its invite stays the same across restarts.</p>
         <p id="hostShare" class="microcopy" hidden></p>
         <div class="actions">
           <button id="startHost" class="primary" type="button">Start hosting</button>
@@ -65,9 +65,32 @@
         </div>
         <div class="actions">
           <button id="keepAccess" class="primary" type="button" hidden>Keep access and start</button>
+          <button id="separateShare" type="button" hidden>Create a separate share</button>
           <button id="startAdopted" class="primary" type="button" hidden>Start share</button>
           <button id="dismissRefusal" type="button">Dismiss</button>
         </div>
+      </div>
+
+      <div class="panel shares-panel">
+        <div class="panel-label">Shares</div>
+        <div id="shareList" class="friend-list"></div>
+        <p id="sharesError" class="microcopy warning-text" hidden></p>
+        <p id="sharesNote" class="microcopy" hidden></p>
+        <div class="actions">
+          <button id="refreshShares" class="small" type="button">Refresh</button>
+          <button id="newShareToggle" class="small" type="button">New share…</button>
+        </div>
+        <form id="newShareForm" class="new-share" hidden>
+          <label class="invite-input-label" for="newShareName">Name</label>
+          <input id="newShareName" type="text" maxlength="32" spellcheck="false" autocomplete="off" placeholder="lowercase letters, digits, - or _">
+          <label class="invite-input-label" for="newShareApp">App</label>
+          <select id="newShareApp"></select>
+          <p class="microcopy">A new share gets its own invite and guest list: nobody who has access to another share reaches it.</p>
+          <div class="actions">
+            <button id="createShare" class="primary small" type="submit">Create and start</button>
+            <button id="cancelNewShare" class="small" type="button">Cancel</button>
+          </div>
+        </form>
       </div>
 
       <div class="panel invite-panel">
@@ -80,9 +103,9 @@
       </div>
 
       <div class="detail-grid">
-        <div class="detail"><span>TCP</span><strong>6969</strong></div>
-        <div class="detail"><span>UDP</span><strong>25565</strong></div>
-        <div class="detail"><span>Target</span><strong>127.0.0.1</strong></div>
+        <div class="detail"><span>TCP</span><strong id="hostTCP">6969</strong></div>
+        <div class="detail"><span>UDP</span><strong id="hostUDP">25565</strong></div>
+        <div class="detail"><span>Target</span><strong id="hostTarget">127.0.0.1</strong></div>
         <div class="detail"><span>Status</span><strong id="hostMessage">waiting</strong></div>
       </div>
 

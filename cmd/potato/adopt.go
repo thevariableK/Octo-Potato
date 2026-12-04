@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/lists"
 	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
@@ -213,12 +214,7 @@ func adoptEvidence() (string, error) {
 }
 
 // adoptionInfo is an unfinished adoption, for `potato shares -json`.
-type adoptionInfo struct {
-	// Name is the destination share, or "" when the intent is damaged.
-	Name string `json:"name"`
-	// Error is the refusal code starts get meanwhile.
-	Error string `json:"error"`
-}
+type adoptionInfo = lists.Adoption
 
 func pendingAdoption() *adoptionInfo {
 	it, err := readAdoptIntent()

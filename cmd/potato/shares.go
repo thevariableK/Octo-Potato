@@ -21,6 +21,7 @@ import (
 	"github.com/thevariableK/Octo-Potato/internal/access"
 	"github.com/thevariableK/Octo-Potato/internal/apps"
 	"github.com/thevariableK/Octo-Potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/lists"
 	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
@@ -579,42 +580,12 @@ func checkAudience(prev serviceRecord, havePrev bool, next serviceRecord, a audi
 }
 
 // shareInfo is one row of `potato shares`, and of its JSON form.
-type shareInfo struct {
-	// Name is the share's name, started with `potato host -share <name>`.
-	// The default identity has Default set and Name "": plain `potato
-	// host`, with no -share, starts it.
-	Name    string `json:"name"`
-	Default bool   `json:"default"`
-	// KeyFile, FriendsFile and RecordFile are the share's identity, guest
-	// list and service record, for showing to the user. The default
-	// identity's files sit in the config folder beside every other
-	// share's, so there is deliberately no folder to act on.
-	KeyFile     string `json:"keyFile"`
-	FriendsFile string `json:"friendsFile"`
-	RecordFile  string `json:"recordFile"`
-	// Status is "running", "stopped" or "unknown".
-	Status string `json:"status"`
-	// Record is what the share last shared; null when nothing is recorded
-	// yet or the record can't be read (see RecordError).
-	Record *shareRecordInfo `json:"record"`
-	// RecordError is a stable code for an unreadable record:
-	// record-invalid, record-too-new, or error for anything else; "" when
-	// the record was read or doesn't exist yet.
-	RecordError string `json:"recordError"`
-	// Friends counts approved friends: 0 when there is no guest list yet,
-	// null when it exists but can't be read.
-	Friends *int `json:"friends"`
-}
+type shareInfo = lists.Share
 
 type shareRecordInfo = stream.Service
 
 // sharesList is `potato shares -json`.
-type sharesList struct {
-	Schema int         `json:"schema"`
-	Shares []shareInfo `json:"shares"`
-	// Adoption is an unfinished `potato share adopt`, or null.
-	Adoption *adoptionInfo `json:"adoption"`
-}
+type sharesList = lists.Shares
 
 // listShares reads every saved share and whether it is running. It only
 // reads: no keys are repaired and nothing is created.

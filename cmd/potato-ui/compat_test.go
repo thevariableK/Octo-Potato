@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,11 +18,14 @@ import (
 )
 
 // TestHelperVersion stands in for `potato version -json`: it prints
-// POTATO_UI_VERSION_OUT.
+// POTATO_UI_VERSION_OUT. Asked for `shares`, it answers as helperShares.
 func TestHelperVersion(t *testing.T) {
 	out, ok := os.LookupEnv("POTATO_UI_VERSION_OUT")
 	if !ok {
 		t.Skip("only runs as a child of the compatibility tests")
+	}
+	if slices.Contains(os.Args, "shares") {
+		helperShares()
 	}
 	if d, err := time.ParseDuration(os.Getenv("POTATO_UI_VERSION_SLEEP")); err == nil {
 		time.Sleep(d)

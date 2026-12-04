@@ -42,6 +42,8 @@ type Output struct {
 type HostOptions struct {
 	// Share is a saved share's name; "" starts the default identity.
 	Share string
+	// App, if set, is the catalog app a new share serves (-app).
+	App string
 	// KeepGuests, if set, is the digest of the audience change this start
 	// confirms (-keep-guests=<digest>).
 	KeepGuests string
@@ -267,6 +269,9 @@ func hostArgs(opts HostOptions) []string {
 	args := []string{"host", "-events", "json", "-copy=false"}
 	if opts.Share != "" {
 		args = append(args, "-share", opts.Share)
+	}
+	if opts.App != "" {
+		args = append(args, "-app", opts.App)
 	}
 	if opts.KeepGuests != "" {
 		args = append(args, "-keep-guests="+opts.KeepGuests)

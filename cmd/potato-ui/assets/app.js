@@ -17,6 +17,9 @@ const api = {
   KeepAccessAndStart: (...args) => runtime.Call.ByName('main.PotatoService.KeepAccessAndStart', ...args),
   StartAdoptedShare: (...args) => runtime.Call.ByName('main.PotatoService.StartAdoptedShare', ...args),
   DismissRefusal: (...args) => runtime.Call.ByName('main.PotatoService.DismissRefusal', ...args),
+  RefreshShares: (...args) => runtime.Call.ByName('main.PotatoService.RefreshShares', ...args),
+  SelectShare: (...args) => runtime.Call.ByName('main.PotatoService.SelectShare', ...args),
+  CreateShare: (...args) => runtime.Call.ByName('main.PotatoService.CreateShare', ...args),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -48,6 +51,20 @@ const els = {
   keepAccess: $('keepAccess'),
   startAdopted: $('startAdopted'),
   dismissRefusal: $('dismissRefusal'),
+  separateShare: $('separateShare'),
+  shareList: $('shareList'),
+  sharesError: $('sharesError'),
+  sharesNote: $('sharesNote'),
+  refreshShares: $('refreshShares'),
+  newShareToggle: $('newShareToggle'),
+  newShareForm: $('newShareForm'),
+  newShareName: $('newShareName'),
+  newShareApp: $('newShareApp'),
+  createShare: $('createShare'),
+  cancelNewShare: $('cancelNewShare'),
+  hostTCP: $('hostTCP'),
+  hostUDP: $('hostUDP'),
+  hostTarget: $('hostTarget'),
   hostInvite: $('hostInvite'),
   copyInvite: $('copyInvite'),
   copyInviteStatus: $('copyInviteStatus'),
@@ -295,9 +312,71 @@ function renderRefusal(ref) {
       : `${audience.blocked} blocked friends stay blocked.`;
   }
   els.keepAccess.hidden = !audience;
+  els.separateShare.hidden = !ref.separateApp;
   els.startAdopted.hidden = !ref.startShare;
   els.startAdopted.textContent = ref.startShare ? `Start share "${ref.startShare}"` : 'Start share';
   els.dismissRefusal.textContent = audience ? 'Cancel' : 'Dismiss';
+}
+
+// renderShares lists the saved shares, marking the one Start hosting
+// starts. Another can be picked only while nothing is hosted.
+function renderShares(state, hostActive) {
+  const shares = state.shares || [];
+  els.shareList.textContent = '';
+  for (const share of shares) {
+    const row = document.createElement('div');
+    row.className = 'friend-row share-row';
+    const current = share.name === (state.hostShare || '');
+    row.classList.toggle('current', current);
+    const text = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = share.label;
+    const detail = document.createElement('div');
+    detail.className = 'microcopy';
+    detail.textContent = [share.service, share.status, share.friends].filter(Boolean).join(' · ');
+    text.append(title, detail);
+    if (share.problem) {
+      const problem = document.createElement('div');
+      problem.className = 'microcopy warning-text';
+      problem.textContent = share.problem;
+      text.append(problem);
+    }
+    const pick = document.createElement('button');
+    pick.type = 'button';
+    pick.className = 'small';
+    pick.textContent = current ? 'Selected' : 'Use';
+    pick.disabled = current || hostActive;
+    pick.addEventListener('click', () => runAction(() => api.SelectShare(share.name), 'host'));
+    row.append(text, pick);
+    els.shareList.append(row);
+  }
+  els.sharesError.hidden = !state.sharesError;
+  els.sharesError.textContent = state.sharesError || '';
+  els.sharesNote.hidden = !state.sharesNote;
+  els.sharesNote.textContent = state.sharesNote || '';
+  els.newShareToggle.disabled = hostActive;
+  els.createShare.disabled = hostActive;
+
+  // The app list is the catalog; fill it once, keeping the choice.
+  if (els.newShareApp.options.length === 0) {
+    for (const app of state.apps || []) {
+      const option = document.createElement('option');
+      option.value = app.id;
+      option.textContent = `${app.name} (${app.ports})${app.status === 'candidate' ? ' · candidate' : ''}`;
+      els.newShareApp.append(option);
+    }
+  }
+
+  const current = shares.find((share) => share.name === (state.hostShare || ''));
+  els.hostTCP.textContent = current?.tcp || '—';
+  els.hostUDP.textContent = current?.udp || '—';
+  els.hostTarget.textContent = current?.target || '—';
+}
+
+function showNewShare(appID) {
+  els.newShareForm.hidden = false;
+  if (appID) els.newShareApp.value = appID;
+  els.newShareName.focus();
 }
 
 function render(state) {
@@ -318,6 +397,7 @@ function render(state) {
   els.hostShare.hidden = !state.hostShare;
   els.hostShare.textContent = state.hostShare ? `Start hosting starts saved share "${state.hostShare}".` : '';
   renderRefusal(state.hostRefusal);
+  renderShares(state, hostActive);
 
   // Only replace the box when the backend's invite changed (a clicked link,
   // say). Unrelated state updates must not wipe an invite being typed.
@@ -388,6 +468,29 @@ async function startFromRefusal(button, call) {
 }
 els.keepAccess.addEventListener('click', () => startFromRefusal(els.keepAccess, () => api.KeepAccessAndStart()));
 els.startAdopted.addEventListener('click', () => startFromRefusal(els.startAdopted, () => api.StartAdoptedShare()));
+els.separateShare.addEventListener('click', () => {
+  showNewShare(currentState?.hostRefusal?.separateApp);
+});
+els.refreshShares.addEventListener('click', () => {
+  runAction(() => api.RefreshShares(), 'host');
+});
+els.newShareToggle.addEventListener('click', () => showNewShare());
+els.cancelNewShare.addEventListener('click', () => {
+  els.newShareForm.hidden = true;
+});
+els.newShareForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  els.createShare.disabled = true;
+  try {
+    await api.CreateShare(els.newShareName.value, els.newShareApp.value);
+    els.newShareForm.hidden = true;
+    els.newShareName.value = '';
+  } catch (err) {
+    appendLog('host', errorText(err));
+  } finally {
+    els.createShare.disabled = activePhase(currentState?.host?.phase);
+  }
+});
 els.dismissRefusal.addEventListener('click', () => {
   runAction(() => api.DismissRefusal(), 'host');
 });
@@ -631,3 +734,5 @@ try {
 } catch (err) {
   appendLog('ui', `backend state failed: ${errorText(err)}`);
 }
+// The share list comes from potato itself; it arrives as a state update.
+runAction(() => api.RefreshShares(), 'host');

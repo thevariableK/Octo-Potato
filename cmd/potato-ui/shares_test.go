@@ -1,0 +1,200 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/thevariableK/Octo-Potato/internal/lists"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
+)
+
+func friends(n int) *int { return &n }
+
+func TestShareRows(t *testing.T) {
+	jelly := stream.Service{App: "jellyfin", Target: "127.0.0.1", Ports: []stream.Endpoint{{Proto: "tcp", Port: 8096}}}
+	got := shareRows(lists.Shares{Shares: []lists.Share{
+		{Name: "movies", Status: lists.StatusRunning, Record: &jelly, Friends: friends(1)},
+		{Name: "broken", Status: lists.StatusStopped, RecordError: "record-invalid", RecordFile: "x/share.json", Friends: nil},
+		{Name: "fresh", Status: lists.StatusStopped, Friends: friends(0)},
+	}})
+	want := []ShareRow{
+		// No default identity listed: plain `potato host` would make one.
+		{Label: "Default identity", Service: "fika at 127.0.0.1 · TCP 6969 · UDP 25565", TCP: "6969", UDP: "25565", Target: "127.0.0.1", Status: "new", Friends: "no friends yet"},
+		{Name: "movies", Label: "movies", Service: "jellyfin at 127.0.0.1 · TCP 8096", TCP: "8096", Target: "127.0.0.1", Status: "running", Friends: "1 approved friend"},
+		{Name: "broken", Label: "broken", Service: "unknown: its record can't be read", Status: "stopped", Friends: "guest list unreadable", Problem: "its record is damaged: x/share.json"},
+		{Name: "fresh", Label: "fresh", Service: "nothing recorded yet", Status: "stopped", Friends: "0 approved friends"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("rows:\n got %+v\nwant %+v", got, want)
+	}
+
+	// A listed default identity is that row, first, with its record or,
+	// without one, what plain `potato host` shares.
+	got = shareRows(lists.Shares{Shares: []lists.Share{{Default: true, Status: lists.StatusStopped, Friends: friends(2)}}})
+	if len(got) != 1 || got[0].Name != "" || got[0].Friends != "2 approved friends" || got[0].TCP != "6969" {
+		t.Errorf("default row: %+v", got)
+	}
+	if note := sharesNote(&lists.Adoption{Name: "game", Error: "adopt-pending"}); !strings.Contains(note, "potato share adopt game") {
+		t.Errorf("adoption note: %q", note)
+	}
+}
+
+type fakeLister struct {
+	mu    sync.Mutex
+	list  lists.Shares
+	err   error
+	calls int
+}
+
+func (l *fakeLister) Shares(context.Context) (lists.Shares, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls++
+	return l.list, l.err
+}
+
+func (l *fakeLister) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.calls
+}
+
+func TestSharesInTheService(t *testing.T) {
+	r := &fakeRunner{}
+	l := &fakeLister{list: lists.Shares{Schema: lists.Schema, Shares: []lists.Share{{Name: "movies", Status: lists.StatusStopped, Friends: friends(0)}}}}
+	var logs serviceLog
+	s := NewPotatoService(Dependencies{Runner: r, Lister: l, EmitLog: logs.add})
+	if len(s.State().Apps) == 0 || len(s.State().Shares) != 1 {
+		t.Fatalf("before listing: %+v", s.State())
+	}
+	if err := s.RefreshShares(); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.State().Shares; len(got) != 2 || got[1].Name != "movies" {
+		t.Fatalf("shares = %+v", got)
+	}
+
+	// A failure shows in the panel, not the log: it may name files.
+	l.mu.Lock()
+	l.err = errors.New("couldn't list the saved shares: secret/path")
+	l.mu.Unlock()
+	if err := s.RefreshShares(); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.State(); got.SharesError == "" || len(got.Shares) != 2 || len(logs.all()) != 0 {
+		t.Fatalf("after a failed listing: %+v, log %v", got, logs.all())
+	}
+	l.mu.Lock()
+	l.err = nil
+	l.mu.Unlock()
+
+	// Picking a share makes Start hosting start it.
+	if err := s.SelectShare("nope"); err == nil {
+		t.Fatal("picked a share that isn't listed")
+	}
+	if err := s.SelectShare("movies"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartHost(); err != nil || r.hostOpts != (HostOptions{Share: "movies"}) {
+		t.Fatalf("start: %+v, %v", r.hostOpts, err)
+	}
+	if err := s.SelectShare(""); err == nil {
+		t.Fatal("picked another share while hosting")
+	}
+	// Going online and ending each list the shares again: the status
+	// changed.
+	before := l.count()
+	r.hostEvent(hostingEvent(testInvite(t)))
+	stopRun(t, r, s)
+	waitFor(t, "two more listings", func() bool { return l.count() >= before+2 })
+
+	// A new share names a catalog app, and becomes the one hosted.
+	for _, c := range []struct{ name, app, says string }{
+		{"Movies", "jellyfin", "lowercase letters"},
+		{"-x", "jellyfin", "lowercase letters"},
+		{"tv", "custom", "pick an app"},
+		{"tv", "", "pick an app"},
+		{"movies", "jellyfin", "already exists"},
+	} {
+		if err := s.CreateShare(c.name, c.app); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("CreateShare(%q, %q) = %v, want %q", c.name, c.app, err, c.says)
+		}
+	}
+	if err := s.CreateShare(" tv ", "jellyfin"); err != nil {
+		t.Fatal(err)
+	}
+	if r.hostOpts != (HostOptions{Share: "tv", App: "jellyfin"}) || s.State().HostShare != "tv" {
+		t.Fatalf("new share: %+v, hosting %q", r.hostOpts, s.State().HostShare)
+	}
+	stopRun(t, r, s)
+}
+
+// An audience change for a catalog app offers a separate share for it.
+func TestRefusalOffersASeparateShare(t *testing.T) {
+	change := stream.AudienceChange{Requested: stream.Service{App: "fika"}, Approved: []string{}, Blocked: []string{}, Digest: "0123456789abcdef"}
+	b, _ := json.Marshal(change)
+	ref, _ := describeRefusal(&stream.Error{Code: "audience-change", Details: b})
+	if ref.SeparateApp != "fika" || !strings.Contains(ref.Advice, "Create a separate share") {
+		t.Errorf("refusal = %+v", ref)
+	}
+	change.Requested.App = "custom" // ports by hand: the window can't give them
+	b, _ = json.Marshal(change)
+	if ref, _ := describeRefusal(&stream.Error{Code: "audience-change", Details: b}); ref.SeparateApp != "" {
+		t.Errorf("custom refusal = %+v", ref)
+	}
+}
+
+func sharesOut(t *testing.T, l lists.Shares) string {
+	t.Helper()
+	b, err := json.Marshal(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// The runner's listing: `potato shares -json`, checked like the CLI.
+func TestRunnerShares(t *testing.T) {
+	t.Setenv("POTATO_UI_VERSION_OUT", versionOut(t, matching()))
+	want := lists.Shares{Schema: lists.Schema, Shares: []lists.Share{{Name: "movies", Status: lists.StatusStopped, Friends: friends(3)}}}
+	t.Setenv("POTATO_UI_SHARES_OUT", sharesOut(t, want))
+	r := helperRunner()
+	got, err := r.Shares(context.Background())
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Shares = %+v, %v", got, err)
+	}
+
+	newer := want
+	newer.Schema = lists.Schema + 1
+	for _, c := range []struct{ name, out, errOut, exit, says string }{
+		{"newer list", sharesOut(t, newer), "", "0", "same release"},
+		{"garbage", "not json at all", "", "0", "couldn't read"},
+		{"failure", "", "potato: no config folder found\nmore", "1", "couldn't list the saved shares: potato: no config folder found"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("POTATO_UI_SHARES_OUT", c.out)
+			t.Setenv("POTATO_UI_SHARES_ERR", c.errOut)
+			t.Setenv("POTATO_UI_SHARES_EXIT", c.exit)
+			_, err := r.Shares(context.Background())
+			if err == nil || !strings.Contains(err.Error(), c.says) {
+				t.Fatalf("Shares = %v, want %q", err, c.says)
+			}
+		})
+	}
+}
+
+// helperShares answers `shares -json` for TestHelperVersion.
+func helperShares() {
+	fmt.Print(os.Getenv("POTATO_UI_SHARES_OUT"))
+	fmt.Fprint(os.Stderr, os.Getenv("POTATO_UI_SHARES_ERR"))
+	code := 0
+	fmt.Sscan(os.Getenv("POTATO_UI_SHARES_EXIT"), &code)
+	os.Exit(code)
+}

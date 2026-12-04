@@ -15,6 +15,7 @@ import (
 
 	"github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/joinplan"
+	"github.com/thevariableK/Octo-Potato/internal/lists"
 	"github.com/thevariableK/Octo-Potato/internal/protocol"
 	"github.com/thevariableK/Octo-Potato/internal/settings"
 	"github.com/thevariableK/Octo-Potato/internal/stream"
@@ -77,11 +78,18 @@ type UIState struct {
 	HostShare string `json:"hostShare"`
 	// HostRefusal is why potato last refused to start hosting, until the
 	// next start or Dismiss.
-	HostRefusal         *HostRefusal `json:"hostRefusal,omitempty"`
-	Join                TunnelState  `json:"join"`
-	PendingFriends      []string     `json:"pendingFriends"`
-	SettingsWarning     string       `json:"settingsWarning,omitempty"`
-	RegistrationWarning string       `json:"registrationWarning,omitempty"`
+	HostRefusal *HostRefusal `json:"hostRefusal,omitempty"`
+	// Shares are the saved shares, the default identity first;
+	// SharesError says why they couldn't be read, and SharesNote warns of
+	// an unfinished adoption. Apps are what a new share can serve.
+	Shares              []ShareRow  `json:"shares"`
+	SharesError         string      `json:"sharesError,omitempty"`
+	SharesNote          string      `json:"sharesNote,omitempty"`
+	Apps                []AppOption `json:"apps"`
+	Join                TunnelState `json:"join"`
+	PendingFriends      []string    `json:"pendingFriends"`
+	SettingsWarning     string      `json:"settingsWarning,omitempty"`
+	RegistrationWarning string      `json:"registrationWarning,omitempty"`
 }
 
 // LogEntry is a process output line forwarded to the frontend.
@@ -113,6 +121,7 @@ type Clipboard interface {
 // Dependencies are the service's replaceable platform and process edges.
 type Dependencies struct {
 	Runner    Runner
+	Lister    Lister
 	Settings  SettingsStore
 	Registrar Registrar
 	Clipboard Clipboard
@@ -123,6 +132,9 @@ type Dependencies struct {
 // PotatoService is the bound backend service for the desktop UI.
 type PotatoService struct {
 	deps Dependencies
+
+	// refreshMu runs one share listing at a time.
+	refreshMu sync.Mutex
 
 	mu         sync.Mutex
 	state      UIState
@@ -191,6 +203,8 @@ func NewPotatoService(deps Dependencies) *PotatoService {
 		Host:              TunnelState{Phase: PhaseIdle},
 		Join:              TunnelState{Phase: PhaseIdle},
 		PendingFriends:    []string{},
+		Shares:            shareRows(lists.Shares{}),
+		Apps:              appOptions(),
 	}
 	if deps.Settings != nil {
 		loaded, err := deps.Settings.Load()
@@ -378,6 +392,8 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 		if s.state.Host.Phase == PhaseStarting {
 			s.state.Host = TunnelState{Phase: PhaseReady, Message: s.hostMessageLocked(), Invite: e.Invite}
 		}
+		// The share now shows as running, and a new one is listed.
+		s.refreshSharesLater()
 	case *stream.Guests:
 		// A whole new list: requests answered elsewhere (or typed in the
 		// console) lose their row, and ones the CLI didn't announce get one.
@@ -548,6 +564,7 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 	state := s.snapshotLocked()
 	s.mu.Unlock()
 	s.emit(state)
+	s.refreshSharesLater()
 }
 
 // StopHost requests host shutdown.

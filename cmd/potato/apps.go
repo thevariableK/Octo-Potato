@@ -13,12 +13,12 @@ import (
 
 	"github.com/thevariableK/Octo-Potato/internal/apps"
 	"github.com/thevariableK/Octo-Potato/internal/joinplan"
+	"github.com/thevariableK/Octo-Potato/internal/lists"
 )
 
 // listSchema versions the JSON that `potato apps -json` and `potato
-// shares -json` print. Fields may be added within a version; a change
-// that removes or redefines one needs a new version.
-const listSchema = 1
+// shares -json` print (see lists.Schema).
+const listSchema = lists.Schema
 
 // appsList is `potato apps -json`: the catalog, for programs such as the
 // companion. Profiles appear as in the catalog files. "custom" is not a

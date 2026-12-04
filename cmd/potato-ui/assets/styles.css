@@ -715,7 +715,14 @@ body[data-theme="retro95"] .log-panel summary {
 
 .pending-panel,
 .refusal-panel,
+.shares-panel,
 .command-panel { margin-top: 10px; }
+.share-row.current { border-color: var(--cream); }
+.share-row strong { color: var(--cream); }
+.warning-text { color: var(--warning); }
+.new-share { display: grid; gap: 6px; margin-top: 8px; }
+.new-share input,
+.new-share select { min-width: 0; color: var(--cream); background: var(--panel); border: 1px solid var(--line); padding: 6px; }
 .refusal-panel { border-color: var(--danger); }
 .refusal-change {
   display: grid;

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/thevariableK/Octo-Potato/internal/apps"
 	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
@@ -23,6 +24,10 @@ type HostRefusal struct {
 	Audience *AudienceView `json:"audience,omitempty"`
 	// StartShare, when set, offers to start that saved share instead.
 	StartShare string `json:"startShare,omitempty"`
+	// SeparateApp, when set, offers to share that app as a new saved
+	// share instead: its own invite and guest list, so nobody who has
+	// access now reaches it.
+	SeparateApp string `json:"separateApp,omitempty"`
 }
 
 // AudienceView is an audience-change refusal's details, for people.
@@ -60,6 +65,10 @@ func describeRefusal(e *stream.Error) (r *HostRefusal, keep string) {
 		}
 		r.Audience = describeAudience(d)
 		r.Advice = "Keep access and start lets them reach the new service. Cancel changes nothing."
+		if _, ok := apps.Lookup(d.Requested.App); ok {
+			r.SeparateApp = d.Requested.App
+			r.Advice = "Keep access and start lets them reach the new service. Create a separate share gives it its own invite and guest list instead. Cancel changes nothing."
+		}
 		return r, d.Digest
 	case "identity-adopted":
 		r.Title = "Your invite moved to a saved share"
@@ -118,8 +127,16 @@ func describeAudience(d stream.AudienceChange) *AudienceView {
 // describeService says what a share serves: "fika at 127.0.0.1 · TCP 6969 ·
 // UDP 25565".
 func describeService(s stream.Service) string {
+	if ports := describePorts(s.Ports); ports != "" {
+		return s.App + " at " + s.Target + " · " + ports
+	}
+	return s.App + " at " + s.Target
+}
+
+// describePorts says which ports: "TCP 6969 · UDP 25565".
+func describePorts(eps []stream.Endpoint) string {
 	var tcp, udp []string
-	for _, p := range s.Ports {
+	for _, p := range eps {
 		switch p.Proto {
 		case "tcp":
 			tcp = append(tcp, fmt.Sprint(p.Port))
@@ -127,7 +144,7 @@ func describeService(s stream.Service) string {
 			udp = append(udp, fmt.Sprint(p.Port))
 		}
 	}
-	parts := []string{s.App + " at " + s.Target}
+	var parts []string
 	if len(tcp) > 0 {
 		parts = append(parts, "TCP "+strings.Join(tcp, ", "))
 	}
