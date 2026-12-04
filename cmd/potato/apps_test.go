@@ -334,8 +334,14 @@ func TestAppsJSONKeys(t *testing.T) {
 		if got := keysOf(app); got != "action,edition,endpoints,friend,host,id,name,primary,reference,status" {
 			t.Errorf("app keys: %s", got)
 		}
-		if got := keysOf(app["action"].(map[string]any)); got != "kind" && got != "kind,path" {
+		action := app["action"].(map[string]any)
+		if got := keysOf(action); got != "kind" && got != "kind,path" && got != "kind,launch" {
 			t.Errorf("action keys: %s", got)
+		}
+		if l, ok := action["launch"].(map[string]any); ok {
+			if got := keysOf(l); got != "args,executable" {
+				t.Errorf("launch keys: %s", got)
+			}
 		}
 		for _, e := range app["endpoints"].([]any) {
 			if got := keysOf(e.(map[string]any)); got != "name,port,proto" {

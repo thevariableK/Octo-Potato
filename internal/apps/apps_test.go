@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -93,6 +94,28 @@ func TestShapes(t *testing.T) {
 	}
 }
 
+// launchy is a copy-address profile with a launch whose arguments are
+// args, a JSON list's contents.
+func launchy(args string) string {
+	return `{"id":"demo","name":"Demo","edition":"PC","endpoints":[{"name":"game","proto":"udp","port":9}],
+"primary":"game","action":{"kind":"copy-address","launch":{"executable":"demo.exe","args":[` + args + `]}},"host":"h","friend":"f","reference":"https://example.com/","status":"candidate"}`
+}
+
+func TestLaunch(t *testing.T) {
+	ps, err := load(fstest.MapFS{"catalog/demo.json": {Data: []byte(launchy(`"--connect","{address}"`))}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ps[0].Action.Launch.Argv(netip.MustParseAddrPort("127.0.0.1:9"))
+	if !slices.Equal(got, []string{"--connect", "127.0.0.1:9"}) {
+		t.Fatalf("argv %q", got)
+	}
+	f, _ := Lookup("factorio")
+	if f.Action.Launch == nil || !slices.Equal(f.Action.Launch.Args, []string{"--mp-connect", AddressArg}) {
+		t.Fatalf("factorio launch: %+v", f.Action.Launch)
+	}
+}
+
 func TestValidation(t *testing.T) {
 	good := `{"id":"demo","name":"Demo","edition":"PC","endpoints":[{"name":"web","proto":"tcp","port":80}],
 "primary":"web","action":{"kind":"open-url","path":"/"},"host":"h","friend":"f","reference":"https://example.com/","status":"candidate"}`
@@ -112,6 +135,12 @@ func TestValidation(t *testing.T) {
 		"absolute url":    strings.Replace(good, `"path":"/"`, `"path":"https://evil.example/"`, 1),
 		"host-relative":   strings.Replace(good, `"path":"/"`, `"path":"//evil.example/"`, 1),
 		"userinfo":        strings.Replace(good, `"path":"/"`, `"path":"/@evil"`, 1),
+		"launch with url": strings.Replace(good, `"path":"/"`, `"path":"/","launch":{"executable":"demo.exe","args":["--connect","{address}"]}`, 1),
+		"launch no addr":  launchy(`"--connect"`),
+		"launch two addr": launchy(`"{address}","{address}"`),
+		"launch free arg": launchy(`"--connect","{address}","C:\evil.dll"`),
+		"launch shell":    launchy(`"--connect","{address}; calc"`),
+		"launch exe path": strings.Replace(launchy(`"{address}"`), `"demo.exe"`, `"..\demo.exe"`, 1),
 		"unknown action":  strings.Replace(good, `"open-url"`, `"run"`, 1),
 		"http reference":  strings.Replace(good, `https://example.com/`, `http://example.com/`, 1),
 		"bad status":      strings.Replace(good, `"candidate"`, `"works"`, 1),

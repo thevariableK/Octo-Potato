@@ -41,6 +41,7 @@ const (
 	TypeConnection = "connection"
 	TypeForwarding = "forwarding"
 	TypeLauncher   = "launcher"
+	TypeLaunch     = "launch"
 	TypeAck        = "ack"
 	TypeStopped    = "stopped"
 )
@@ -314,6 +315,29 @@ type Launcher struct {
 	Address string `json:"address"`
 }
 
+// Launch states: what became of the application join started (`potato
+// join -launch`, or the launch command).
+const (
+	// LaunchStarted: it is running, and its exit ends the join.
+	LaunchStarted = "started"
+	// LaunchExited: it ended, with Code if known; the join stops.
+	LaunchExited = "exited"
+	// LaunchFailed: it couldn't be started (Message says why); the join
+	// stops with code "launch-failed", releasing its ports.
+	LaunchFailed = "failed"
+)
+
+// Launch is what became of the application join started. App is its
+// catalog ID. It never names the executable, whose path is the friend's
+// own. Older potato versions don't send it.
+type Launch struct {
+	Type    string `json:"type"`
+	State   string `json:"state"`
+	App     string `json:"app"`
+	Code    *int   `json:"code,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
 // LocalPort is the port a join couldn't listen on, on this machine: Proto
 // "tcp" or "udp", Port, and Bind, the address it listens on.
 type LocalPort struct {
@@ -338,7 +362,7 @@ var ErrNotEvent = errors.New("not an event")
 
 // Decode reads one line of the stream. It returns a *Hello, *Hosting,
 // *Guests, *Port, *Joining, *Waiting, *Connection, *Forwarding, *Launcher,
-// *Ack or *Stopped; nil, with no error, for a type this package doesn't know (a
+// *Launch, *Ack or *Stopped; nil, with no error, for a type this package doesn't know (a
 // newer CLI's); and an error wrapping ErrNotEvent for anything else.
 func Decode(line []byte) (any, error) {
 	var head struct {
@@ -367,6 +391,8 @@ func Decode(line []byte) (any, error) {
 		ev = new(Forwarding)
 	case TypeLauncher:
 		ev = new(Launcher)
+	case TypeLaunch:
+		ev = new(Launch)
 	case TypeAck:
 		ev = new(Ack)
 	case TypeStopped:
