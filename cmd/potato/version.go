@@ -7,6 +7,7 @@ import (
 
 	"github.com/thevariableK/Octo-Potato/internal/apps"
 	"github.com/thevariableK/Octo-Potato/internal/compat"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 // version is set at build time by the release and CI workflows
@@ -18,8 +19,8 @@ var version string
 func buildVersion() string { return compat.BuildVersion(version) }
 
 // eventSchema is the schema of the event stream (-events json, see
-// events.go): 1 for potato host only, 2 once potato join has it too.
-const eventSchema = 2
+// internal/stream).
+const eventSchema = stream.Schema
 
 // runVersion is `potato version`. With -json it is the capabilities query
 // the companion runs before starting anything: it has no side effects.

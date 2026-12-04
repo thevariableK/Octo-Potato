@@ -3,9 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +16,7 @@ import (
 	"github.com/thevariableK/Octo-Potato/internal/joinplan"
 	"github.com/thevariableK/Octo-Potato/internal/protocol"
 	"github.com/thevariableK/Octo-Potato/internal/settings"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 type fakeProcess struct {
@@ -55,8 +53,8 @@ type fakeRunner struct {
 	mu           sync.Mutex
 	hostProc     *fakeProcess
 	joinProc     *fakeProcess
-	hostLine     func(string)
-	joinLine     func(string)
+	hostOut      Output
+	joinOut      Output
 	joinInvite   string
 	hostStarts   int
 	joinStarts   int
@@ -64,7 +62,7 @@ type fakeRunner struct {
 	startJoinErr error
 }
 
-func (r *fakeRunner) StartHost(ctx context.Context, onLine func(string)) (HostProcess, error) {
+func (r *fakeRunner) StartHost(ctx context.Context, out Output) (HostProcess, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.hostStarts++
@@ -72,11 +70,11 @@ func (r *fakeRunner) StartHost(ctx context.Context, onLine func(string)) (HostPr
 		return nil, r.startHostErr
 	}
 	r.hostProc = newFakeProcess()
-	r.hostLine = onLine
+	r.hostOut = out
 	return r.hostProc, nil
 }
 
-func (r *fakeRunner) StartJoin(ctx context.Context, inviteText string, onLine func(string)) (Process, error) {
+func (r *fakeRunner) StartJoin(ctx context.Context, inviteText string, out Output) (Process, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.joinStarts++
@@ -85,23 +83,45 @@ func (r *fakeRunner) StartJoin(ctx context.Context, inviteText string, onLine fu
 		return nil, r.startJoinErr
 	}
 	r.joinProc = newFakeProcess()
-	r.joinLine = onLine
+	r.joinOut = out
 	return r.joinProc, nil
 }
 
 func (r *fakeRunner) emitHost(line string) {
 	r.mu.Lock()
-	fn := r.hostLine
+	out := r.hostOut
 	r.mu.Unlock()
-	fn(line)
+	out.Line(line)
 }
 
-func (r *fakeRunner) emitJoin(line string) {
+func (r *fakeRunner) hostEvent(ev any) {
 	r.mu.Lock()
-	fn := r.joinLine
+	out := r.hostOut
 	r.mu.Unlock()
-	fn(line)
+	out.Event(ev)
 }
+
+func (r *fakeRunner) joinEvent(ev any) {
+	r.mu.Lock()
+	out := r.joinOut
+	r.mu.Unlock()
+	out.Event(ev)
+}
+
+func hostingEvent(link string) *stream.Hosting {
+	return &stream.Hosting{Type: stream.TypeHosting, Invite: link}
+}
+
+// pendingGuests is a guest list with ids pending and one friend allowed.
+func pendingGuests(ids ...string) *stream.Guests {
+	g := &stream.Guests{Type: stream.TypeGuests, Guests: []stream.Guest{{ID: "cccc3333", Name: "Alice", Status: stream.GuestAllowed}}}
+	for _, id := range ids {
+		g.Guests = append(g.Guests, stream.Guest{ID: id, Status: stream.GuestPending})
+	}
+	return g
+}
+
+var forwarding = &stream.Forwarding{Type: stream.TypeForwarding}
 
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
@@ -125,7 +145,7 @@ func testInvite(t *testing.T) string {
 	return invite.Format(ci.Addr(), "", []uint16{6969}, []uint16{25565}, 6969)
 }
 
-func TestHostLifecycleParsesInviteAndApprovals(t *testing.T) {
+func TestHostLifecycleFollowsEvents(t *testing.T) {
 	r := &fakeRunner{}
 	s := NewPotatoService(Dependencies{Runner: r})
 	link := testInvite(t)
@@ -138,14 +158,15 @@ func TestHostLifecycleParsesInviteAndApprovals(t *testing.T) {
 	if err := s.StartHost(); err == nil {
 		t.Fatal("duplicate StartHost succeeded")
 	}
-	r.emitHost("  " + link + "  ")
-	waitFor(t, "host ready", func() bool { return s.State().Host.Phase == PhaseReady })
-	if got := s.State().Host.Invite; got != link {
-		t.Fatalf("invite = %q, want %q", got, link)
+	r.hostEvent(hostingEvent(link))
+	if got := s.State().Host; got.Phase != PhaseReady || got.Invite != link {
+		t.Fatalf("host = %+v, want ready with the invite", got)
 	}
 
-	r.emitHost("friend abcdef123456 wants to join. Type `allow abcdef123456 [name]`")
-	waitFor(t, "pending friend", func() bool { return len(s.State().PendingFriends) == 1 })
+	r.hostEvent(pendingGuests("abcdef123456"))
+	if got := s.State().PendingFriends; len(got) != 1 || got[0] != "abcdef123456" {
+		t.Fatalf("pending friends = %v", got)
+	}
 	if err := s.ApproveFriend("abcdef123456"); err != nil {
 		t.Fatalf("ApproveFriend: %v", err)
 	}
@@ -159,9 +180,10 @@ func TestHostLifecycleParsesInviteAndApprovals(t *testing.T) {
 
 	// A typed command answers a request too, but only by full ID: the CLI
 	// may refuse a prefix this window thinks is unique.
-	r.emitHost("friend 1111aaaa wants to join.")
-	r.emitHost("friend 1111bbbb wants to join.")
-	waitFor(t, "two pending", func() bool { return len(s.State().PendingFriends) == 2 })
+	r.hostEvent(pendingGuests("1111aaaa", "1111bbbb"))
+	if got := s.State().PendingFriends; len(got) != 2 {
+		t.Fatalf("pending friends = %v", got)
+	}
 	if err := s.SendHostCommand("deny 1111b"); err != nil {
 		t.Fatalf("SendHostCommand: %v", err)
 	}
@@ -173,6 +195,22 @@ func TestHostLifecycleParsesInviteAndApprovals(t *testing.T) {
 	}
 	if got := s.State().PendingFriends; len(got) != 1 || got[0] != "1111aaaa" {
 		t.Fatalf("pending friends = %v", got)
+	}
+	// Each guest list replaces the rows: a request answered in the
+	// console, or one the CLI never announced, is shown as it stands.
+	r.hostEvent(pendingGuests("2222cccc"))
+	if got := s.State().PendingFriends; len(got) != 1 || got[0] != "2222cccc" {
+		t.Fatalf("pending friends after a new list = %v", got)
+	}
+
+	// A port nothing answers on is named until something does.
+	r.hostEvent(&stream.Port{Type: stream.TypePort, Proto: "tcp", Port: 7777, Address: "127.0.0.1:7777", Problem: "connection refused"})
+	if got := s.State().Host.Message; !strings.Contains(got, "127.0.0.1:7777") || !strings.Contains(got, "connection refused") {
+		t.Fatalf("message = %q", got)
+	}
+	r.hostEvent(&stream.Port{Type: stream.TypePort, Proto: "tcp", Port: 7777, Address: "127.0.0.1:7777", Accepting: true})
+	if got := s.State().Host.Message; got != "tunnel ready" {
+		t.Fatalf("message = %q", got)
 	}
 
 	s.StopHost()
@@ -201,6 +239,19 @@ func TestHostProcessErrorSurfaces(t *testing.T) {
 	r.hostProc.waitCh <- errors.New("exit status 1")
 	waitFor(t, "host error", func() bool { return s.State().Host.Phase == PhaseError })
 	if got := s.State().Host.Message; got != "potato: host-key.json is missing; run with -restore or -new" {
+		t.Fatalf("message = %q", got)
+	}
+
+	// The stopped event's error explains it best, and an exit without an
+	// error after one is still a failure.
+	if err := s.StartHost(); err != nil {
+		t.Fatalf("StartHost: %v", err)
+	}
+	r.emitHost("some later log line")
+	r.hostEvent(&stream.Stopped{Type: stream.TypeStopped, Error: &stream.Error{Code: "audience-change", Message: "share x would reach approved friends with more"}})
+	r.hostProc.waitCh <- nil
+	waitFor(t, "host error", func() bool { return s.State().Host.Phase == PhaseError })
+	if got := s.State().Host.Message; got != "share x would reach approved friends with more" {
 		t.Fatalf("message = %q", got)
 	}
 }
@@ -245,6 +296,9 @@ func TestInviteStaysOutOfTheLog(t *testing.T) {
 	if err := s.StartHost(); err != nil {
 		t.Fatalf("StartHost: %v", err)
 	}
+	r.hostEvent(hostingEvent(link))
+	// The CLI keeps the invite off its log; a line that has it anyway is
+	// still hidden.
 	r.emitHost("  " + link)
 	if got := s.State().Host.Invite; got != link {
 		t.Fatalf("invite = %q, want %q", got, link)
@@ -356,7 +410,7 @@ func TestLinkDuringJoinLeavesItAlone(t *testing.T) {
 	if err := s.StartJoin(link); err != nil {
 		t.Fatalf("StartJoin: %v", err)
 	}
-	r.emitJoin("Forwarding TCP 6969 and UDP 25565 on 127.0.0.1.")
+	r.joinEvent(forwarding)
 	waitFor(t, "join ready", func() bool { return s.State().Join.Phase == PhaseReady })
 	s.PresentInvite("potato://join/not-valid")
 	s.PresentInvite(testInvite(t))
@@ -482,7 +536,7 @@ func TestJoinLifecycleSetsAccess(t *testing.T) {
 		if err := s.StartJoin(tc.link); err != nil {
 			t.Fatalf("%s: StartJoin: %v", name, err)
 		}
-		r.emitJoin("Forwarding TCP 6969 and UDP 25565 on 127.0.0.1.")
+		r.joinEvent(forwarding)
 		waitFor(t, "join ready", func() bool { return s.State().Join.Phase == PhaseReady })
 		j := s.State().Join
 		if j.AccessLabel != tc.label || j.Access != tc.text {
@@ -583,7 +637,7 @@ type stoppingRunner struct {
 }
 
 // StartHost presses Stop before the process exists, as a fast click would.
-func (r *stoppingRunner) StartHost(ctx context.Context, onLine func(string)) (HostProcess, error) {
+func (r *stoppingRunner) StartHost(ctx context.Context, out Output) (HostProcess, error) {
 	r.s.StopHost()
 	return nil, ctx.Err()
 }
@@ -600,14 +654,14 @@ func TestStopDuringStartIsNotAnError(t *testing.T) {
 	}
 }
 
-func TestInviteLineDoesNotUndoStopping(t *testing.T) {
+func TestHostingEventDoesNotUndoStopping(t *testing.T) {
 	r := &fakeRunner{}
 	s := NewPotatoService(Dependencies{Runner: r})
 	if err := s.StartHost(); err != nil {
 		t.Fatalf("StartHost: %v", err)
 	}
 	s.StopHost()
-	r.emitHost("  " + testInvite(t))
+	r.hostEvent(hostingEvent(testInvite(t)))
 	if got := s.State().Host; got.Phase != PhaseStopping || got.Invite != "" {
 		t.Fatalf("host state = %+v, want stopping without an invite", got)
 	}
@@ -649,62 +703,93 @@ func TestSettingsWarningClearsAfterSave(t *testing.T) {
 	}
 }
 
-func TestUnannouncedRequestsGetRows(t *testing.T) {
+// A join says where it stands: its ID while it waits for approval, then
+// forwarding, then a lost connection, and the stopped event's error.
+// Why a run ended: a stream this window rejected explains it better than
+// potato's last log line (which is about being stopped for it), and a run
+// that ends unasked with no stopped event failed.
+func TestRunEndReasons(t *testing.T) {
 	r := &fakeRunner{}
 	s := NewPotatoService(Dependencies{Runner: r})
 	if err := s.StartHost(); err != nil {
 		t.Fatalf("StartHost: %v", err)
 	}
-	r.emitHost("12:00:00 3 more join requests weren't announced (rate limit); type `list` to see them")
-	waitFor(t, "list requested", func() bool {
-		cmds := r.hostProc.sent()
-		return len(cmds) == 1 && cmds[0] == "list"
-	})
-	r.emitHost("  pending  aaaa1111")
-	r.emitHost("  pending  bbbb2222")
-	r.emitHost("  allowed  Alice (cccc3333)")
-	r.emitHost("  blocked  dddd4444")
-	if got := s.State().PendingFriends; len(got) != 2 || got[0] != "aaaa1111" || got[1] != "bbbb2222" {
-		t.Fatalf("pending friends = %v", got)
+	r.emitHost("stdin closed (input closed); stopping")
+	r.hostProc.waitCh <- &brokenStream{errors.New("potato.exe (v2) doesn't match this window")}
+	waitFor(t, "host error", func() bool { return s.State().Host.Phase == PhaseError })
+	if got := s.State().Host.Message; got != "potato.exe (v2) doesn't match this window" {
+		t.Fatalf("message = %q", got)
+	}
+
+	if err := s.StartJoin(testInvite(t)); err != nil {
+		t.Fatalf("StartJoin: %v", err)
+	}
+	r.joinProc.waitCh <- nil
+	waitFor(t, "join error", func() bool { return s.State().Join.Phase == PhaseError })
+	if got := s.State().Join.Message; got != "potato ended without saying why" {
+		t.Fatalf("message = %q", got)
+	}
+
+	// A clean stopped event, though, is a clean end.
+	if err := s.StartJoin(testInvite(t)); err != nil {
+		t.Fatalf("StartJoin: %v", err)
+	}
+	r.joinEvent(&stream.Stopped{Type: stream.TypeStopped})
+	r.joinProc.waitCh <- nil
+	waitFor(t, "join idle", func() bool { return s.State().Join.Phase == PhaseIdle })
+}
+
+// A path reported before forwarding starts isn't lost.
+func TestJoinKeepsAnEarlyPath(t *testing.T) {
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	if err := s.StartJoin(testInvite(t)); err != nil {
+		t.Fatalf("StartJoin: %v", err)
+	}
+	r.joinEvent(&stream.Connection{Type: stream.TypeConnection, State: stream.StateConnected})
+	r.joinEvent(&stream.Connection{Type: stream.TypeConnection, State: stream.StateDirect, Path: "198.51.100.7:41641"})
+	r.joinEvent(forwarding)
+	if got := s.State().Join; got.Phase != PhaseReady || !strings.Contains(got.Message, "direct") {
+		t.Fatalf("join = %+v", got)
 	}
 }
 
-// The companion reads the CLI's human output. These are the phrases it
-// depends on; if the CLI's wording changes, change the patterns in
-// service.go with it.
-func TestPatternsMatchTheCLISource(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join("..", "potato", "main.go"))
-	if err != nil {
-		t.Fatal(err)
+func TestJoinFollowsEvents(t *testing.T) {
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	if err := s.StartJoin(testInvite(t)); err != nil {
+		t.Fatalf("StartJoin: %v", err)
 	}
-	console, err := os.ReadFile(filepath.Join("..", "potato", "console.go"))
-	if err != nil {
-		t.Fatal(err)
+	r.joinEvent(&stream.Joining{Type: stream.TypeJoining, ID: "f00dcafe12345678"})
+	r.joinEvent(&stream.Waiting{Type: stream.TypeWaiting, ID: "f00dcafe12345678"})
+	if got := s.State().Join; got.Phase != PhaseStarting || !strings.Contains(got.Message, "f00dcafe12345678") {
+		t.Fatalf("waiting: %+v", got)
 	}
-	for _, phrase := range []string{
-		"friend %s wants to join",
-		"Forwarding TCP",
-		"more join requests weren't announced",
-	} {
-		if !strings.Contains(string(src), phrase) {
-			t.Errorf("cmd/potato/main.go no longer prints %q", phrase)
-		}
+	r.joinEvent(&stream.Connection{Type: stream.TypeConnection, State: stream.StateConnected})
+	r.joinEvent(forwarding)
+	r.joinEvent(&stream.Connection{Type: stream.TypeConnection, State: stream.StateDirect, Path: "198.51.100.7:41641"})
+	if got := s.State().Join; got.Phase != PhaseReady || !strings.Contains(got.Message, "direct") || got.Access == "" {
+		t.Fatalf("forwarding: %+v", got)
 	}
-	// `list` rows are "  <status> <label>", as listPendingPattern expects.
-	if !strings.Contains(string(console), `"  %-8s %s"`) {
-		t.Error("cmd/potato/console.go changed the format of `list` rows")
+	r.joinEvent(&stream.Connection{Type: stream.TypeConnection, State: stream.StateLost})
+	if got := s.State().Join; got.Phase != PhaseReady || !strings.Contains(got.Message, "lost") {
+		t.Fatalf("lost: %+v", got)
 	}
-	for line, want := range map[string]string{
-		fmt.Sprintf("  %-8s %s", "pending", "aaaa1111"): "aaaa1111",
-		fmt.Sprintf("  %-8s %s", "allowed", "aaaa1111"): "",
-	} {
-		got := ""
-		if m := listPendingPattern.FindStringSubmatch(line); m != nil {
-			got = m[1]
-		}
-		if got != want {
-			t.Errorf("list row %q: pending ID = %q, want %q", line, got, want)
-		}
+	r.joinEvent(&stream.Stopped{Type: stream.TypeStopped, Error: &stream.Error{Code: "port-busy", Message: "TCP port 6969 is already in use"}})
+	r.joinProc.waitCh <- errors.New("exit status 1")
+	waitFor(t, "join error", func() bool { return s.State().Join.Phase == PhaseError })
+	if got := s.State().Join.Message; got != "TCP port 6969 is already in use" {
+		t.Fatalf("message = %q", got)
+	}
+
+	// Events from an earlier run don't touch the next one.
+	old := r.joinOut
+	if err := s.StartJoin(testInvite(t)); err != nil {
+		t.Fatalf("StartJoin: %v", err)
+	}
+	old.Event(forwarding)
+	if got := s.State().Join.Phase; got != PhaseStarting {
+		t.Fatalf("a stale event moved the new run to %q", got)
 	}
 }
 

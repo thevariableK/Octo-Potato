@@ -15,6 +15,7 @@ import (
 
 	"github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/session"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 func TestConnectionEvent(t *testing.T) {
@@ -26,6 +27,20 @@ func TestConnectionEvent(t *testing.T) {
 	ev = newConnection(session.Status{State: session.Lost, Path: "198.51.100.7:41641", Latency: time.Second})
 	if ev.State != "lost" || ev.Path != "" || ev.LatencyMs != 0 {
 		t.Errorf("lost: %+v", ev)
+	}
+}
+
+// The session's state names are the stream's connection states.
+func TestConnectionStates(t *testing.T) {
+	for st, want := range map[session.State]string{
+		session.Connecting: stream.StateConnecting,
+		session.Relayed:    stream.StateRelayed,
+		session.Direct:     stream.StateDirect,
+		session.Lost:       stream.StateLost,
+	} {
+		if st.String() != want {
+			t.Errorf("session state %q isn't the stream's %q", st, want)
+		}
 	}
 }
 

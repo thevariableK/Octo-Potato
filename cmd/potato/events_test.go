@@ -91,18 +91,23 @@ func (w *failingWriter) Write([]byte) (int, error) {
 func TestStoppedEvent(t *testing.T) {
 	d := &audienceDetails{Share: "s", Approved: []string{}, Blocked: []string{}}
 	coded := &codedError{Code: "audience-change", Msg: "asks first", Details: d}
+	details, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
-		name string
-		err  error
-		want eventError
+		name          string
+		err           error
+		code, message string
+		details       string
 	}{
-		{"coded", coded, eventError{Code: "audience-change", Message: "asks first", Details: d}},
-		{"wrapped", fmt.Errorf("starting: %w", coded), eventError{Code: "audience-change", Message: "starting: asks first", Details: d}},
-		{"plain", errors.New("no relay"), eventError{Message: "no relay"}},
+		{"coded", coded, "audience-change", "asks first", string(details)},
+		{"wrapped", fmt.Errorf("starting: %w", coded), "audience-change", "starting: asks first", string(details)},
+		{"plain", errors.New("no relay"), "", "no relay", ""},
 	} {
-		got := newStopped(c.err)
-		if got.Error == nil || *got.Error != c.want {
-			t.Errorf("%s: %+v", c.name, got.Error)
+		got := newStopped(c.err).Error
+		if got == nil || got.Code != c.code || got.Message != c.message || string(got.Details) != c.details {
+			t.Errorf("%s: %+v", c.name, got)
 		}
 	}
 }
@@ -335,6 +340,25 @@ func TestHostEvents(t *testing.T) {
 	if !strings.Contains(r.stderr.String(), "ready to copy") || !strings.Contains(r.stderr.String(), "allowed ") {
 		t.Errorf("stderr lacks the banner or the console's answer:\n%s", r.stderr.String())
 	}
+
+	// stdin closed before the share is up (the companion pressing Stop
+	// during startup) stops potato cleanly before it goes online.
+	r = startHost(t, "-share", "ev")
+	r.stdin.Close()
+	if err := <-r.done; err != nil {
+		t.Fatalf("host stopped during startup: %v", err)
+	}
+	r.rest(t)
+	checkOrder(t, r.seen, "hosting", "guests", "port")
+	for _, m := range r.seen {
+		if m["type"] == "hosting" {
+			t.Errorf("a host stopped during startup went online: %v", r.seen)
+		}
+	}
+	if last := r.seen[len(r.seen)-1]; last["error"] != nil {
+		t.Errorf("stopping during startup was reported as a failure: %v", last)
+	}
+	r.seen = nil
 
 	// Sharing another port would reach the approved friend with more.
 	other, err := net.Listen("tcp", "127.0.0.1:0")
