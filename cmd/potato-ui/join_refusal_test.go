@@ -162,7 +162,7 @@ func TestNoJoinRefusalPanel(t *testing.T) {
 	for name, run := range map[string]func(*testing.T, *fakeRunner, *PotatoService){
 		"stopped": func(t *testing.T, r *fakeRunner, s *PotatoService) {
 			s.StartJoin(link)
-			s.StopJoin()
+			s.StopJoin(s.State().Join.Run)
 			r.joinEvent(joinStopped("connect-failed"))
 			r.joinProc.waitCh <- errors.New("killed")
 			waitFor(t, "idle", func() bool { return s.State().Join.Phase == PhaseIdle })

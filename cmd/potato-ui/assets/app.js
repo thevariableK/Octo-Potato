@@ -135,12 +135,16 @@ function setScreen(name) {
 els.hostTab.addEventListener('click', () => setScreen('host'));
 els.joinTab.addEventListener('click', () => setScreen('join'));
 
-function appendLog(scope, message) {
+// appendLog adds a line to the log. run is the session that logged it:
+// each host or join process the window starts has its own, so lines from
+// one that has ended stay apart from the next one's.
+function appendLog(scope, message, run) {
   const line = document.createElement('div');
   line.className = 'log-line';
   const scopeEl = document.createElement('span');
   scopeEl.className = 'log-scope';
-  scopeEl.textContent = scope;
+  scopeEl.textContent = run ? `${scope} #${run}` : scope;
+  if (run) scopeEl.title = `${scope} session ${run}`;
   const text = document.createElement('span');
   text.textContent = message;
   line.append(scopeEl, text);
@@ -280,7 +284,10 @@ function requestPreview() {
   }, 150);
 }
 
-function renderPendingFriends(ids) {
+// renderPendingFriends shows host session run's pending requests. Their
+// answers name that session, so a click that lands after it ended isn't
+// sent to the next one, which may be another share.
+function renderPendingFriends(ids, run) {
   els.pendingPanel.hidden = !ids || ids.length === 0;
   els.pendingFriends.textContent = '';
   for (const id of ids || []) {
@@ -304,12 +311,12 @@ function renderPendingFriends(ids) {
         allow.disabled = deny.disabled = false;
       }
     };
-    allow.addEventListener('click', answer(() => api.ApproveFriend(id)));
+    allow.addEventListener('click', answer(() => api.ApproveFriend(run, id)));
     const deny = document.createElement('button');
     deny.type = 'button';
     deny.className = 'small';
     deny.textContent = 'Deny';
-    deny.addEventListener('click', answer(() => api.DenyFriend(id)));
+    deny.addEventListener('click', answer(() => api.DenyFriend(run, id)));
     actions.append(allow, deny);
     row.append(label, actions);
     els.pendingFriends.append(row);
@@ -558,7 +565,7 @@ function render(state) {
   setSecret(els.hostInvite, state.host?.invite || '', 'Start hosting to generate an invite.');
   els.copyInvite.disabled = !state.host?.invite;
   els.sendHostCommand.disabled = !hostActive;
-  renderPendingFriends(state.pendingFriends || []);
+  renderPendingFriends(state.pendingFriends || [], state.host?.run || 0);
   const unset = state.defaultUnset && !state.hostShare;
   els.hostShare.hidden = !state.hostShare && !unset;
   els.hostShare.textContent = state.hostShare
@@ -629,7 +636,8 @@ els.startHost.addEventListener('click', () => {
 });
 els.chooseShare.addEventListener('click', () => showNewShare('', true));
 els.stopHost.addEventListener('click', () => {
-  runAction(() => api.StopHost(), 'host');
+  // Stop names the session it showed: one started since isn't stopped.
+  runAction(() => api.StopHost(currentState?.host?.run || 0), 'host');
 });
 // The panel's starts hide it once the start begins; until then, a second
 // click would only be refused as "already running".
@@ -685,7 +693,7 @@ els.startJoin.addEventListener('click', () => {
   runAction(() => api.StartJoin(els.inviteInput.value), 'join');
 });
 els.stopJoin.addEventListener('click', () => {
-  runAction(() => api.StopJoin(), 'join');
+  runAction(() => api.StopJoin(currentState?.join?.run || 0), 'join');
 });
 els.inviteInput.addEventListener('input', () => {
   requestPreview();
@@ -718,7 +726,7 @@ els.copyAccess.addEventListener('click', () => {
 els.sendHostCommand.addEventListener('click', () => {
   const command = els.hostCommand.value;
   els.hostCommand.value = '';
-  runAction(() => api.SendHostCommand(command), 'host');
+  runAction(() => api.SendHostCommand(currentState?.host?.run || 0, command), 'host');
 });
 els.hostCommand.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !els.sendHostCommand.disabled) {
@@ -923,7 +931,7 @@ runtime.Events.On('potato:state', (event) => {
 });
 
 runtime.Events.On('potato:log', (event) => {
-  appendLog(event.data.scope || 'potato', event.data.message || '');
+  appendLog(event.data.scope || 'potato', event.data.message || '', event.data.run || 0);
 });
 
 sizeBackdrop();
