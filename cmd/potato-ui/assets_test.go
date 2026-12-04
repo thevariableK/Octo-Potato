@@ -27,7 +27,7 @@ func TestEmbeddedAssets(t *testing.T) {
 	}
 	for _, method := range []string{"StartHost", "StopHost", "StartJoin", "StopJoin", "SetTheme", "RegisterProtocol", "UnregisterProtocol", "CopyText", "State", "SendHostCommand", "ApproveFriend", "DenyFriend", "PreviewInvite",
 		"KeepAccessAndStart", "StartAdoptedShare", "DismissRefusal", "RetryJoin", "DismissJoinRefusal",
-		"RefreshShares", "SelectShare", "CreateShare", "RemoveShare", "AdoptShare", "ResumeAdoption"} {
+		"RefreshShares", "SelectShare", "CreateShare", "CreateCustomShare", "RemoveShare", "AdoptShare", "ResumeAdoption"} {
 		if !strings.Contains(string(app), "main.PotatoService."+method) {
 			t.Errorf("app.js does not call %s", method)
 		}

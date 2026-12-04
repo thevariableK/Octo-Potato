@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -320,6 +322,18 @@ func (s *PotatoService) RefreshShares() error {
 	} else {
 		s.state.SharesError = ""
 		s.state.Shares = shareRows(l)
+		// Once potato has recorded a share this window created, its record
+		// says what it serves: passing the service again would override
+		// changes made since in a terminal (custom ports and target
+		// replace the record's). Listed isn't enough: a share is listed
+		// from its key before its record is written.
+		if name := s.state.HostShare; name != "" && s.hostNew != (HostOptions{}) {
+			for _, sh := range l.Shares {
+				if sh.Name == name && sh.Record != nil {
+					s.hostNew = HostOptions{}
+				}
+			}
+		}
 		s.state.SharesNote = sharesNote(l.Adoption)
 		s.pendingAdoption = ""
 		if l.Adoption != nil {
@@ -329,7 +343,7 @@ func (s *PotatoService) RefreshShares() error {
 		// A remembered share that is gone (removed in a terminal, say)
 		// would be made again from scratch: start the default instead.
 		// One this window just created isn't listed until it starts.
-		if name := s.state.HostShare; name != "" && s.hostCancel == nil && s.hostApp == "" && !s.listedLocked(name) {
+		if name := s.state.HostShare; name != "" && s.hostCancel == nil && s.hostNew == (HostOptions{}) && !s.listedLocked(name) {
 			s.state.HostShare, forgot = "", true
 			s.state.SharesMessage = fmt.Sprintf("Share %q is gone, so Start hosting starts the default identity.", name)
 		}
@@ -365,9 +379,9 @@ func (s *PotatoService) SelectShare(name string) error {
 		s.mu.Unlock()
 		return fmt.Errorf("there's no saved share %q; refresh the list", name)
 	}
-	s.state.HostShare, s.hostApp = name, ""
+	s.state.HostShare, s.hostNew = name, HostOptions{}
 	s.state.HostRefusal = nil
-	s.keepDigest, s.keepShare = "", ""
+	s.keepDigest, s.keepShare, s.keepNew = "", "", HostOptions{}
 	if s.state.Host.Phase == PhaseError {
 		s.state.Host = TunnelState{Phase: PhaseIdle}
 	}
@@ -440,7 +454,7 @@ func (s *PotatoService) RemoveShare(name, confirm string) error {
 		state.SharesMessage = fmt.Sprintf("Removed share %q: its invites no longer work.", name)
 		// Nothing started meanwhile: starts wait for the change.
 		if state.HostShare == name && s.hostCancel == nil {
-			state.HostShare, s.hostApp, forgot = "", "", true
+			state.HostShare, s.hostNew, forgot = "", HostOptions{}, true
 		}
 	})
 	if forgot {
@@ -458,7 +472,7 @@ func (s *PotatoService) AdoptShare(name string) error {
 	}
 	name = strings.TrimSpace(name)
 	if !shareNamePattern.MatchString(name) {
-		return errors.New("a share name is 1-32 lowercase letters, digits, - or _, starting with a letter or digit")
+		return errNameRule
 	}
 	end, err := s.beginShareChange(func() error {
 		if s.hostCancel != nil && s.state.HostShare == "" {
@@ -484,7 +498,7 @@ func (s *PotatoService) AdoptShare(name string) error {
 	s.mu.Lock()
 	moved := s.listedLocked(name) && s.hostCancel == nil
 	if moved {
-		s.state.HostShare, s.hostApp = name, ""
+		s.state.HostShare, s.hostNew = name, HostOptions{}
 	}
 	state := s.snapshotLocked()
 	s.mu.Unlock()
@@ -526,21 +540,78 @@ func (s *PotatoService) CreateShare(name, appID string) error {
 	name = strings.TrimSpace(name)
 	if !shareNamePattern.MatchString(name) {
 		// Don't quote what was typed: errors reach the visible log.
-		return errors.New("a share name is 1-32 lowercase letters, digits, - or _, starting with a letter or digit")
+		return errNameRule
 	}
 	if _, ok := apps.Lookup(appID); !ok {
 		return fmt.Errorf("pick an app for share %q", name)
 	}
+	return s.createShare(HostOptions{Share: name, App: appID})
+}
+
+// CreateCustomShare starts hosting ports this window doesn't know as an
+// app, as a new saved share: tcp and udp are comma-separated ports (one
+// may be empty), and target the address the server listens on, "" for
+// this PC. Start hosting passes them again until potato records the share.
+func (s *PotatoService) CreateCustomShare(name, tcp, udp, target string) error {
+	name = strings.TrimSpace(name)
+	if !shareNamePattern.MatchString(name) {
+		return errNameRule
+	}
+	opts := HostOptions{Share: name, App: apps.Custom}
+	var err error
+	if opts.TCP, err = portsField("TCP", tcp); err != nil {
+		return err
+	}
+	if opts.UDP, err = portsField("UDP", udp); err != nil {
+		return err
+	}
+	if opts.TCP == "" && opts.UDP == "" {
+		return errors.New("give at least one TCP or UDP port to share")
+	}
+	if target = strings.TrimSpace(target); target != "" {
+		// No zone: potato would record it, and dial an interface name
+		// that may not exist. An IPv4 address written as IPv6 is
+		// recorded as IPv4.
+		a, err := netip.ParseAddr(target)
+		if err != nil || a.Zone() != "" || a.IsUnspecified() || a.IsMulticast() {
+			return errors.New("the server address is an IP address, such as 127.0.0.1 for this PC or the server's LAN address")
+		}
+		opts.Target = a.Unmap().String()
+	}
+	return s.createShare(opts)
+}
+
+// errNameRule is the share-name rule, for a name that breaks it. It
+// doesn't quote what was typed: errors reach the visible log.
+var errNameRule = errors.New("a share name is 1-32 lowercase letters, digits, - or _, starting with a letter or digit")
+
+// portsField checks a typed list of proto ports, and returns it as potato
+// takes it: comma-separated, without spaces or repeats.
+func portsField(proto, typed string) (string, error) {
+	ports, err := invite.ParsePorts(typed)
+	if err != nil {
+		return "", fmt.Errorf("the %s ports are numbers from 1 to 65535, separated by commas", proto)
+	}
+	parts := make([]string, len(ports))
+	for i, p := range ports {
+		parts[i] = strconv.Itoa(int(p))
+	}
+	return strings.Join(parts, ","), nil
+}
+
+// createShare starts opts.Share, which must not exist yet, as a new saved
+// share serving opts' service.
+func (s *PotatoService) createShare(opts HostOptions) error {
 	// One made in a terminal meanwhile is an existing share, perhaps of
 	// another app: list the shares again before deciding.
 	s.RefreshShares()
 	s.mu.Lock()
-	listed := s.listedLocked(name)
+	listed := s.listedLocked(opts.Share)
 	s.mu.Unlock()
 	if listed {
-		return fmt.Errorf("share %q already exists: pick it in the list, or choose another name", name)
+		return fmt.Errorf("share %q already exists: pick it in the list, or choose another name", opts.Share)
 	}
-	return s.startHost(HostOptions{Share: name, App: appID})
+	return s.startHost(opts)
 }
 
 // cappedBuffer keeps the first max bytes written to it (maxCapsOutput if
