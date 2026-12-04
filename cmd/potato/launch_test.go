@@ -24,7 +24,7 @@ func TestLaunchConfig(t *testing.T) {
 	exe := filepath.Join(dir, "factorio.exe")
 	other := filepath.Join(dir, "game.bin")
 	for _, f := range []string{exe, other} {
-		if err := os.WriteFile(f, nil, 0o600); err != nil {
+		if err := os.WriteFile(f, nil, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -129,7 +129,11 @@ func fakeGame(t *testing.T, mode string) string {
 	t.Setenv("POTATO_GAME_HELPER", mode)
 	t.Setenv("POTATO_GAME_OUT", f)
 	launchPrefix = []string{"-test.run=^TestHelperGame$", "--"}
-	t.Cleanup(func() { launchPrefix = nil })
+	t.Cleanup(func() {
+		launchPrefix = nil
+		// A waiting game left by a failed test ends now, not 30s later.
+		os.WriteFile(f+".stop", nil, 0o600)
+	})
 	return f
 }
 
@@ -244,7 +248,8 @@ func TestJoinLaunch(t *testing.T) {
 
 	t.Run("refusals", func(t *testing.T) {
 		notProgram := filepath.Join(t.TempDir(), "factorio.exe")
-		if err := os.WriteFile(notProgram, []byte("not a program"), 0o600); err != nil {
+		// Executable on Unix, so only starting it fails.
+		if err := os.WriteFile(notProgram, []byte("not a program"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		for _, c := range []struct {
@@ -269,7 +274,10 @@ func TestJoinLaunch(t *testing.T) {
 				r := startEvents(t, runJoinIO, append([]string{"-key-file", ""}, c.args...)...)
 				if c.code == codeLaunchFailed {
 					approve(t, r)
-					r.next(t, "launch", func(m map[string]any) bool { return m["state"] == "failed" })
+					failed := r.next(t, "launch", func(m map[string]any) bool { return m["state"] == "failed" })
+					if msg := fmt.Sprint(failed["message"]); strings.Contains(msg, filepath.Dir(notProgram)) || !strings.Contains(msg, "couldn't start Factorio") {
+						t.Errorf("failed: %v", failed)
+					}
 				}
 				if err := <-r.done; errorCode(err) != c.code {
 					t.Fatalf("err = %v", err)
@@ -277,6 +285,10 @@ func TestJoinLaunch(t *testing.T) {
 				rest := r.rest(t)
 				if last := rest[len(rest)-1]; errCode(last) != c.code {
 					t.Errorf("stopped: %v", last)
+				}
+				// The program's path is the friend's own: not in events.
+				if b, _ := json.Marshal(append(r.seen, rest...)); strings.Contains(string(b), filepath.Base(filepath.Dir(filepath.Dir(notProgram)))) {
+					t.Errorf("an event names the program's folder: %s", b)
 				}
 			})
 		}

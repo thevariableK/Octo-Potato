@@ -720,6 +720,8 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	// and only then close the tunnel, so nothing swaps in a new client
 	// after the close.
 	defer func() {
+		// No launch once the ports start closing.
+		game.close()
 		cancel()
 		wg.Wait()
 		sess.Close()
@@ -776,7 +778,8 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	offer(ctx, out, ev, plan, show, *sptFlag, set["spt"])
 	fmt.Fprintln(out)
 	if *launchFlag {
-		if a := game.start(); a.err != nil {
+		// A program may have asked first, with the launch command.
+		if a, _ := game.start(); a.err != nil && a.code != codeLaunchRunning {
 			return &codedError{Code: cmp.Or(a.code, codeLaunchFailed), Msg: a.err.Error()}
 		}
 	}

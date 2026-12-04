@@ -328,8 +328,8 @@ const (
 )
 
 // Launch is what became of the application join started. App is its
-// catalog ID. It never names the executable, whose path is the friend's
-// own. Older potato versions don't send it.
+// catalog ID. Neither it nor Message names the executable or any other
+// file: paths are the friend's own. Older potato versions don't send it.
 type Launch struct {
 	Type    string `json:"type"`
 	State   string `json:"state"`

@@ -207,10 +207,11 @@ join -events json` takes one command the same way, `launch`, which starts the
 invite's app once the ports forward (see **Starting the game for you**). Its
 `ack` error codes are `launch-unset` (no program set), `launch-unavailable`
 (not an app potato can start), `not-ready` (before `forwarding`),
-`launch-running` (started already) and `launch-failed`, which also ends the
+`launch-running` (started already), `launch-settings` (`launch.json` can't be
+read; `potato launch list` says why) and `launch-failed`, which also ends the
 join. A `launch` event says what became of the app: `started`, `exited` (with
 its exit `code`; the join then stops cleanly) or `failed` (with a `message`).
-It never names the program. For both commands closing stdin
+Neither names the program or other files. For both commands closing stdin
 stops potato cleanly, so give it a pipe and keep it open: the null device stops
 potato at once. The invite appears only in the `hosting` event, never on stderr, so
 stderr can be shown in a log window, but stdout holds the invite and file
@@ -282,7 +283,9 @@ potato join -launch "potato://join/tc..."
 
 potato runs that program with `--mp-connect 127.0.0.1:34197` (the forwarded
 address), never anything from the invite. Closing the game, or the game
-crashing, ends the join; stopping potato leaves the game running. If the game
+crashing, ends the join; stopping potato leaves the game running, unless
+something ends every process potato started (potato says so when that's the
+case). If the game
 can't be started, the join stops and frees its ports. A launcher that hands
 the game off to another process (Steam's, perhaps) looks to potato like the
 game closing, so it ends the join: join without `-launch` and use the address
