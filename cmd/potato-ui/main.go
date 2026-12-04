@@ -56,15 +56,16 @@ func (c wailsClipboard) SetText(text string) bool {
 	return c.app.Clipboard.SetText(text)
 }
 
-// wailsPicker asks for a program with the system's file dialog, over the
-// window, so the window waits for it. Programs come first: the dialog
-// takes its default extension from the first filter.
-type wailsPicker struct {
+// wailsDialogs asks with the system's file dialogs, over the window, so
+// the window waits for them.
+type wailsDialogs struct {
 	app    *application.App
 	window *application.WebviewWindow
 }
 
-func (p *wailsPicker) PickProgram(title, name string) (string, error) {
+// PickProgram lists programs first: the dialog takes its default
+// extension from the first filter.
+func (p *wailsDialogs) PickProgram(title, name string) (string, error) {
 	if p.app == nil || p.window == nil {
 		return "", errors.New("there's no window to ask in")
 	}
@@ -73,6 +74,17 @@ func (p *wailsPicker) PickProgram(title, name string) (string, error) {
 		CanChooseFiles(true).
 		AddFilter("Programs (*.exe)", "*.exe").
 		AddFilter(name, name).
+		AttachToWindow(p.window).
+		PromptForSingleSelection())
+}
+
+func (p *wailsDialogs) SaveReport(name string) (string, error) {
+	if p.app == nil || p.window == nil {
+		return "", errors.New("there's no window to ask in")
+	}
+	return pickResult(p.app.Dialog.SaveFile().
+		SetFilename(name).
+		AddFilter("Text (*.txt)", "*.txt").
 		AttachToWindow(p.window).
 		PromptForSingleSelection())
 }
@@ -146,7 +158,7 @@ func main() {
 	// One runner starts potato and lists its shares, so both share one
 	// compatibility check.
 	runner := &CLIProcessRunner{Path: cliPath}
-	picker := &wailsPicker{app: app}
+	dialogs := &wailsDialogs{app: app}
 	service = NewPotatoService(Dependencies{
 		Runner:    runner,
 		Shares:    runner,
@@ -154,7 +166,8 @@ func main() {
 		Registrar: protocolRegistrar{exe: exe},
 		Clipboard: wailsClipboard{app: app},
 		Launches:  runner,
-		Picker:    picker,
+		Picker:    dialogs,
+		Reports:   dialogs,
 		EmitState: func(state UIState) {
 			app.Event.Emit("potato:state", state)
 		},
@@ -174,7 +187,7 @@ func main() {
 		DefaultContextMenuDisabled: true,
 		BackgroundColour:           application.NewRGB(10, 7, 10),
 	})
-	picker.window = window
+	dialogs.window = window
 
 	presentArgs(os.Args[1:])
 	if err := app.Run(); err != nil {

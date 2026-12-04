@@ -160,8 +160,10 @@ type Dependencies struct {
 	Clipboard Clipboard
 	// Launches and Picker start games for joins; without them the Join
 	// screen doesn't offer to.
-	Launches  LaunchStore
-	Picker    ProgramPicker
+	Launches LaunchStore
+	Picker   ProgramPicker
+	// Reports asks where to save a field-test report.
+	Reports   ReportSaver
 	EmitState func(UIState)
 	EmitLog   func(LogEntry)
 }
@@ -221,6 +223,10 @@ type PotatoService struct {
 	joinAcks     map[string]chan *stream.Ack
 	joinGame     string
 	launchRun    int64
+	// reportLog is the latest log lines, for a field-test report; reportMu
+	// guards it.
+	reportMu  sync.Mutex
+	reportLog []reportLine
 	// hostCommands numbers the host run's commands, and hostAcks holds,
 	// by ID, where each command still waiting wants its ack.
 	hostCommands int64
@@ -326,6 +332,7 @@ func (s *PotatoService) State() UIState {
 }
 
 func (s *PotatoService) emitLog(scope string, run int64, message string) {
+	s.remember(scope, run, message)
 	if s.deps.EmitLog != nil {
 		s.deps.EmitLog(LogEntry{Scope: scope, Run: run, Message: message})
 	}

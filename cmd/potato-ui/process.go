@@ -82,6 +82,15 @@ type CLIProcessRunner struct {
 	compat compatCheck
 }
 
+// CLIInfo checks the potato executable as a run would, and says what it
+// is.
+func (r *CLIProcessRunner) CLIInfo(ctx context.Context) (compat.Info, error) {
+	if err := r.compat.ensure(ctx, r.Path, r.prefix); err != nil {
+		return compat.Info{}, err
+	}
+	return r.compat.passed(), nil
+}
+
 func (r *CLIProcessRunner) start(ctx context.Context, args []string, out Output) (*cliProcess, error) {
 	if err := r.compat.ensure(ctx, r.Path, r.prefix); err != nil {
 		return nil, err

@@ -31,13 +31,21 @@ var capsTimeout = 10 * time.Second
 // maxCapsOutput bounds what the query's output is read into.
 const maxCapsOutput = 64 * 1024
 
-// compatCheck remembers that the CLI at a path passed the check, until the
-// file changes.
+// compatCheck remembers that the CLI at a path passed the check, and what
+// it said, until the file changes.
 type compatCheck struct {
 	mu   sync.Mutex
 	path string
 	size int64
 	mod  time.Time
+	info compat.Info
+}
+
+// passed is what the CLI that last passed said about itself.
+func (c *compatCheck) passed() compat.Info {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.info
 }
 
 // ensure runs `potato version -json` and checks the answer, unless the same
@@ -86,6 +94,7 @@ func (c *compatCheck) ensure(ctx context.Context, path string, prefix []string) 
 	if statErr == nil {
 		c.path, c.size, c.mod = path, st.Size(), st.ModTime()
 	}
+	c.info = info
 	return nil
 }
 
