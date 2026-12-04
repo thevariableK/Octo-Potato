@@ -95,7 +95,8 @@ type UIState struct {
 	Apps            []AppOption `json:"apps"`
 	Join            TunnelState `json:"join"`
 	// JoinRefusal, when set, is why potato refused the last join, until
-	// the next join, another invite or Dismiss.
+	// the next join, a clicked link, an invite that can't be joined, or
+	// Dismiss.
 	JoinRefusal         *JoinRefusal `json:"joinRefusal,omitempty"`
 	PendingFriends      []string     `json:"pendingFriends"`
 	SettingsWarning     string       `json:"settingsWarning,omitempty"`
@@ -821,6 +822,13 @@ func joinArgument(inviteText string) (string, error) {
 // StartJoin validates inviteText and starts the CLI only after this explicit
 // confirmation action. Presenting a URI never calls this method by itself.
 func (s *PotatoService) StartJoin(inviteText string) error {
+	return s.startJoin(inviteText, false)
+}
+
+// startJoin starts joining inviteText. retry says it answers a refusal's
+// Try again: it then starts only while that refusal, for that invite, is
+// still shown, since a link clicked meanwhile replaces both.
+func (s *PotatoService) startJoin(inviteText string, retry bool) error {
 	plan, err := planInvite(inviteText)
 	if err != nil {
 		s.update(func(state *UIState) {
@@ -846,6 +854,10 @@ func (s *PotatoService) StartJoin(inviteText string) error {
 	if s.joinCancel != nil {
 		s.mu.Unlock()
 		return errors.New("joining is already running")
+	}
+	if retry && (s.state.JoinRefusal == nil || !s.state.JoinRefusal.Retry || s.state.Invite != inviteText) {
+		s.mu.Unlock()
+		return errors.New("the invite changed; press Join server to join the one shown")
 	}
 	s.nextID++
 	id := s.nextID
@@ -914,7 +926,7 @@ func (s *PotatoService) RetryJoin() error {
 	if r == nil || !r.Retry {
 		return errors.New("there's no refused join to try again")
 	}
-	return s.StartJoin(text)
+	return s.startJoin(text, true)
 }
 
 // DismissJoinRefusal clears the join refusal.

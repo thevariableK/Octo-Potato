@@ -32,29 +32,37 @@ func describeJoinRefusal(e *stream.Error, plan joinplan.Plan) *JoinRefusal {
 		return nil
 	}
 	r := &JoinRefusal{Code: e.Code, Title: "potato couldn't join", Message: e.Message}
-	server := "a server"
+	// The port might be a game's or a server's (a UDP port is often a
+	// game's own), so name both.
+	local := "a local server or game"
 	if plan.Profile != nil {
-		server = "a " + plan.Profile.Name + " server"
+		local += " for " + plan.Profile.Name
 	}
 	// port names the port a port refusal is about, if its details say.
 	port, proto := "One of the invite's ports", "tcp"
 	var lp stream.LocalPort
 	if json.Unmarshal(e.Details, &lp) == nil && lp.Port != 0 && (lp.Proto == "tcp" || lp.Proto == "udp") {
-		port, proto = fmt.Sprintf("%s port %d on %s", strings.ToUpper(lp.Proto), lp.Port, lp.Bind), lp.Proto
+		port, proto = fmt.Sprintf("%s port %d", strings.ToUpper(lp.Proto), lp.Port), lp.Proto
+		if lp.Bind != "" {
+			port += " on " + lp.Bind
+		}
 	}
 	switch e.Code {
 	case "port-busy":
 		r.Title, r.Retry = "A port this invite needs is in use", true
-		r.Advice = fmt.Sprintf("%s is already taken by another program on this PC: perhaps %s, or another potato join. Close it, then try again. If the server runs on this PC, you don't need to join: point your app at it directly.", port, server)
+		r.Advice = fmt.Sprintf("%s is already taken by another program on this PC: perhaps %s, or another potato join. Close it, then try again. If the server runs on this PC, you don't need to join: point your app at it directly.", port, local)
 	case "port-unavailable":
 		r.Title, r.Retry = "Windows won't let potato open a port", true
-		r.Advice = fmt.Sprintf("%s can't be opened. Windows may have reserved it (Hyper-V, WSL and Docker reserve port ranges; `netsh int ipv4 show excludedportrange protocol=%s` lists them), or security software blocks it.", port, proto)
+		r.Advice = fmt.Sprintf("%s can't be opened. Another program may hold it for itself, Windows may have reserved it (Hyper-V, WSL and Docker reserve port ranges; `netsh int ipv4 show excludedportrange protocol=%s` lists them), or security software blocks it.", port, proto)
 	case "connect-failed":
 		r.Title, r.Retry = "potato couldn't reach its network", true
 		r.Advice = "Check this PC's internet connection, and that a firewall or VPN isn't blocking potato.exe, then try again. A host that is offline doesn't cause this: potato would wait for them."
 	case "invite-invalid":
-		r.Title = "This invite can't be used"
-		r.Advice = "Ask the host to send the invite again, and paste the whole link."
+		// This window checked the invite before starting potato, so
+		// potato.exe reads invites differently: most likely it is older
+		// (an invite from a newer potato, say).
+		r.Title = "potato.exe can't read this invite"
+		r.Advice = "This window reads it, so potato.exe is probably older than this window. Install both from the same release, then join again. If they already match, ask the host to send the invite again."
 	}
 	return r
 }

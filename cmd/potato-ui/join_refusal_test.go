@@ -28,15 +28,17 @@ func TestDescribeJoinRefusal(t *testing.T) {
 		retry bool
 	}{
 		{"busy", &stream.Error{Code: "port-busy", Message: "m", Details: details(stream.LocalPort{Proto: "tcp", Port: 6969, Bind: "127.0.0.1"})}, fika,
-			"in use", []string{"TCP port 6969 on 127.0.0.1", "a " + fika.Profile.Name + " server"}, true},
+			"in use", []string{"TCP port 6969 on 127.0.0.1", "a local server or game for " + fika.Profile.Name}, true},
 		{"busy, no details", &stream.Error{Code: "port-busy", Message: "m"}, joinplan.Plan{},
-			"in use", []string{"One of the invite's ports", "a server"}, true},
+			"in use", []string{"One of the invite's ports", "a local server or game,"}, true},
 		{"busy, odd details", &stream.Error{Code: "port-busy", Message: "m", Details: details(stream.LocalPort{Proto: "sctp", Port: 1})}, joinplan.Plan{},
 			"in use", []string{"One of the invite's ports"}, true},
 		{"unavailable", &stream.Error{Code: "port-unavailable", Message: "m", Details: details(stream.LocalPort{Proto: "udp", Port: 25565, Bind: "127.0.0.1"})}, fika,
 			"open a port", []string{"UDP port 25565", "protocol=udp"}, true},
 		{"relay", &stream.Error{Code: "connect-failed", Message: "m"}, fika, "network", []string{"internet connection"}, true},
-		{"invite", &stream.Error{Code: "invite-invalid", Message: "m"}, fika, "can't be used", []string{"send the invite again"}, false},
+		{"invite", &stream.Error{Code: "invite-invalid", Message: "m"}, fika, "can't read this invite", []string{"same release"}, false},
+		{"no bind", &stream.Error{Code: "port-busy", Message: "m", Details: details(stream.LocalPort{Proto: "udp", Port: 25565})}, fika,
+			"in use", []string{"UDP port 25565 is already", "server or game for " + fika.Profile.Name}, true},
 		{"unknown", &stream.Error{Code: "new-thing", Message: "do this"}, fika, "couldn't join", nil, false},
 	} {
 		r := describeJoinRefusal(c.e, c.plan)
@@ -82,7 +84,7 @@ func TestJoinRefusalInTheService(t *testing.T) {
 		t.Fatalf("after the refusal: %+v %+v", got.Join, got.JoinRefusal)
 	}
 
-	// Try again joins the same invite, even if the box was edited.
+	// Try again joins the same invite.
 	if err := s.RetryJoin(); err != nil {
 		t.Fatal(err)
 	}
@@ -125,5 +127,65 @@ func TestJoinRefusalInTheService(t *testing.T) {
 	}
 	if got := s.State(); got.Join.Phase == PhaseStarting {
 		t.Fatalf("a join is running: %+v", got.Join)
+	}
+}
+
+// Try again doesn't join an invite the panel no longer shows: a link
+// clicked meanwhile replaces it.
+func TestRetryAfterAClickedLink(t *testing.T) {
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	link := testInvite(t)
+	if err := s.StartJoin(link); err != nil {
+		t.Fatal(err)
+	}
+	r.joinEvent(joinStopped("connect-failed"))
+	r.joinProc.waitCh <- errors.New("exit status 1")
+	waitFor(t, "the refusal", func() bool { return s.State().JoinRefusal != nil })
+	other := appLink(t, "jellyfin", []uint16{8096}, nil)
+	s.PresentInvite(other)
+	if err := s.startJoin(link, true); err == nil {
+		t.Fatal("retried an invite the window no longer shows")
+	}
+	r.mu.Lock()
+	starts := r.joinStarts
+	r.mu.Unlock()
+	if got := s.State(); starts != 1 || got.Invite != other || !got.InviteFromLink {
+		t.Fatalf("after the retry: %d starts, %+v", starts, got)
+	}
+}
+
+// Only a refusal before forwarding gets the panel: not a run stopped by
+// hand, one whose process never started, or an error without a code.
+func TestNoJoinRefusalPanel(t *testing.T) {
+	link := testInvite(t)
+	for name, run := range map[string]func(*testing.T, *fakeRunner, *PotatoService){
+		"stopped": func(t *testing.T, r *fakeRunner, s *PotatoService) {
+			s.StartJoin(link)
+			s.StopJoin()
+			r.joinEvent(joinStopped("connect-failed"))
+			r.joinProc.waitCh <- errors.New("killed")
+			waitFor(t, "idle", func() bool { return s.State().Join.Phase == PhaseIdle })
+		},
+		"never started": func(t *testing.T, r *fakeRunner, s *PotatoService) {
+			r.startJoinErr = errors.New("no such file")
+			s.StartJoin(link)
+			waitFor(t, "the error", func() bool { return s.State().Join.Phase == PhaseError })
+		},
+		"uncoded": func(t *testing.T, r *fakeRunner, s *PotatoService) {
+			s.StartJoin(link)
+			r.joinEvent(joinStopped(""))
+			r.joinProc.waitCh <- errors.New("exit status 1")
+			waitFor(t, "the error", func() bool { return s.State().Join.Phase == PhaseError })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &fakeRunner{}
+			s := NewPotatoService(Dependencies{Runner: r})
+			run(t, r, s)
+			if got := s.State(); got.JoinRefusal != nil {
+				t.Fatalf("panel: %+v", got.JoinRefusal)
+			}
+		})
 	}
 }

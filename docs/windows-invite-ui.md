@@ -42,10 +42,10 @@ The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each 
 3. Pressing Join Server starts `potato join -events json -- <invite>`. While the host hasn't let the friend in, the status shows the friend's ID to tell them.
    - When potato refuses to join, a panel under the invite shows its message and advice for the refusal's code, while the box still holds that invite:
      - **`port-busy`**: the port it names (from the refusal's details) is taken by another program on this PC, perhaps a local server for the app or another potato join. If the server runs on this PC, the friend doesn't need to join.
-     - **`port-unavailable`**: Windows won't let potato open the port; it may be in a range Hyper-V, WSL or Docker reserved, which `netsh int ipv4 show excludedportrange` lists, or security software blocks it.
+     - **`port-unavailable`**: Windows won't let potato open the port. Another program may hold it for itself, it may be in a range Hyper-V, WSL or Docker reserved (`netsh int ipv4 show excludedportrange protocol=tcp`, or `protocol=udp`, lists them), or security software blocks it.
      - **`connect-failed`**: potato couldn't reach its relay network; an offline host doesn't cause this, since potato waits for one.
-     - **`invite-invalid`**: ask the host for the invite again.
-     - Any other code shows the CLI's message. **Try again** joins the same invite again, for the first three; **Dismiss** clears the panel. An error after forwarding started is a connection that ended, and shows in the status only.
+     - **`invite-invalid`**: the window read the invite before starting potato, so potato.exe reads invites differently, most likely because it is older: install both from the same release.
+     - Any other code shows the CLI's message. **Try again** joins the same invite again, for the first three; **Dismiss**, a clicked link or the next join clears the panel. An error after forwarding started is a connection that ended, and shows in the status only.
 4. Once the CLI reports forwarding, the UI shows the address to use and can copy it, headed by what it is for: the SPT launcher address for Fika and older untagged invites, a browser address for Jellyfin, the game's address for Factorio, or plain protocol-labeled addresses for custom ports and apps this build doesn't know.
 5. The status follows the connection: direct or relayed, lost while the CLI retries, and reconnected. The CLI's own messages remain visible in the signal log.
 6. A link clicked while a join is running is ignored, so it cannot disturb the live session.
