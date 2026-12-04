@@ -53,6 +53,10 @@ The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each 
 6. The status follows the connection: direct or relayed, lost while the CLI retries, and reconnected. Once the ports forward, **Connection** shows the CLI's latest `quality` report, every 15 seconds: the path and ping, and each UDP port's packets out to the host and in from it, in warning colour when packets were dropped or a tunnel flow couldn't be opened. A lost connection clears it until the next report. The CLI's own messages remain visible in the signal log.
 7. A link clicked while a join is running is ignored, so it cannot disturb the live session.
 
+### Tray
+
+The window keeps a potato icon in the notification area while it runs. Its tooltip says what runs (hosting and how many friends wait, joining, or that a run stopped), without invites, names or addresses. Clicking it, its **Open Potato** item, a toast, or starting Potato again brings the window back; **Quit Potato** closes it, which stops shares and joins as closing the window does. While a share or a join runs, minimizing the window hides it in the tray instead of the taskbar, with a toast the first time saying so; when nothing runs, it minimizes as usual. Closing the window still quits.
+
 ## Themes
 
 - `ditherfield`: Ditherfield Sunset (default)

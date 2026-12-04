@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
 	invitepkg "github.com/thevariableK/Octo-Potato/internal/invite"
@@ -139,6 +141,60 @@ func (n *toastNotifier) Notify(title, body string) error {
 	})
 }
 
+// trayView keeps the tray icon's tooltip with the window's state, and
+// says whether a share or a join runs. The tooltip changes on its own
+// goroutine: changing it waits on the window's thread, which closing the
+// window holds while runs end, and the state comes from their events.
+type trayView struct {
+	tray *application.SystemTray
+	kick chan struct{}
+
+	mu   sync.Mutex
+	runs bool
+	want string
+}
+
+func newTrayView(tray *application.SystemTray) *trayView {
+	t := &trayView{tray: tray, kick: make(chan struct{}, 1), want: "Potato"}
+	tray.SetTooltip(t.want)
+	go t.show()
+	return t
+}
+
+func (t *trayView) update(state UIState) {
+	tip := trayTooltip(state)
+	t.mu.Lock()
+	t.runs = runsInBackground(state)
+	changed := tip != t.want
+	t.want = tip
+	t.mu.Unlock()
+	if changed {
+		select {
+		case t.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (t *trayView) running() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.runs
+}
+
+func (t *trayView) show() {
+	shown := "Potato"
+	for range t.kick {
+		t.mu.Lock()
+		tip := t.want
+		t.mu.Unlock()
+		if tip != shown {
+			t.tray.SetTooltip(tip)
+			shown = tip
+		}
+	}
+}
+
 func executableExists(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && !st.IsDir()
@@ -179,16 +235,22 @@ func main() {
 
 	var window *application.WebviewWindow
 	var service *PotatoService
+	// showWindow brings the window back from the tray, the taskbar or
+	// behind others.
+	showWindow := func() {
+		if window != nil {
+			window.Show()
+			window.Restore()
+			window.Focus()
+		}
+	}
 	presentArgs := func(args []string) {
 		inviteText := protocol.InviteFromArgs(args, invitepkg.Scheme)
 		if inviteText == "" || service == nil {
 			return
 		}
 		service.PresentInvite(inviteText)
-		if window != nil {
-			window.Restore()
-			window.Focus()
-		}
+		showWindow()
 	}
 
 	app := application.New(application.Options{
@@ -199,8 +261,10 @@ func main() {
 		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "com.thevariablek.potato",
+			// Starting Potato again opens the window, also from the tray.
 			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
 				presentArgs(data.Args)
+				showWindow()
 			},
 		},
 	})
@@ -211,6 +275,15 @@ func main() {
 	dialogs := &wailsDialogs{app: app}
 	toasts := &toastService{ns: notifications.New()}
 	notifier := &toastNotifier{svc: toasts}
+	tray := app.SystemTray.New()
+	tray.SetIcon(trayIcon())
+	trayMenu := application.NewMenu()
+	trayMenu.Add("Open Potato").OnClick(func(*application.Context) { showWindow() })
+	trayMenu.AddSeparator()
+	trayMenu.Add("Quit Potato").OnClick(func(*application.Context) { app.Quit() })
+	tray.SetMenu(trayMenu)
+	tray.OnClick(showWindow)
+	view := newTrayView(tray)
 	service = NewPotatoService(Dependencies{
 		Runner:    runner,
 		Shares:    runner,
@@ -222,6 +295,7 @@ func main() {
 		Reports:   dialogs,
 		Notifier:  notifier,
 		EmitState: func(state UIState) {
+			view.update(state)
 			app.Event.Emit("potato:state", state)
 		},
 		EmitLog: func(entry LogEntry) {
@@ -245,8 +319,19 @@ func main() {
 	notifier.window = window
 	toasts.ns.OnNotificationResponse(func(result notifications.NotificationResult) {
 		if result.Error == nil {
-			window.Restore()
-			window.Focus()
+			showWindow()
+		}
+	})
+	// Minimized while a share or a join runs, the window leaves the
+	// taskbar for the tray, saying so the first time.
+	var toldTray atomic.Bool
+	window.OnWindowEvent(events.Windows.WindowMinimise, func(*application.WindowEvent) {
+		if !view.running() {
+			return
+		}
+		window.Hide()
+		if !toldTray.Swap(true) {
+			_ = notifier.Notify("Potato is still running", "Your share or join goes on. Click Potato's icon in the notification area to open it.")
 		}
 	})
 
