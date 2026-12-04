@@ -18,6 +18,8 @@ func TestCustomHostArgs(t *testing.T) {
 		{HostOptions{Share: "srv", App: "custom", UDP: "9000", Target: "192.168.1.20"}, "host -events json -copy=false -share srv -app custom -tcp= -udp=9000 -target=192.168.1.20"},
 		// A catalog app's ports come from its profile.
 		{HostOptions{Share: "tv", App: "jellyfin"}, "host -events json -copy=false -share tv -app jellyfin"},
+		{HostOptions{Share: "srv", App: "custom", TCP: "7777", Target: "::1", KeepGuests: "0123456789abcdef"},
+			"host -events json -copy=false -share srv -app custom -tcp=7777 -udp= -target=::1 -keep-guests=0123456789abcdef"},
 	} {
 		if got := strings.Join(hostArgs(c.opts), " "); got != c.want {
 			t.Errorf("hostArgs(%+v) = %q, want %q", c.opts, got, c.want)
@@ -42,6 +44,8 @@ func TestCreateCustomShare(t *testing.T) {
 		{"srv", "7777", "", "server.local", "IP address"},
 		{"srv", "7777", "", "0.0.0.0", "IP address"},
 		{"srv", "7777", "", "224.0.0.1", "IP address"},
+		{"srv", "7777", "", "fe80::1%eth0", "IP address"},
+		{"srv", "7777", "", "::", "IP address"},
 		{"movies", "7777", "", "", "already exists"},
 	} {
 		if err := s.CreateCustomShare(c.name, c.tcp, c.udp, c.target); err == nil || !strings.Contains(err.Error(), c.says) {
@@ -79,17 +83,46 @@ func TestCreateCustomShare(t *testing.T) {
 	}
 	stopRun(t, r, s)
 
-	// Once it is listed (recorded), picking it passes only its name.
+	// Listed from its key alone, before its record is written, it still
+	// gets its ports.
 	l.mu.Lock()
-	l.list.Shares = append(l.list.Shares, lists.Share{Name: "srv", Status: lists.StatusStopped, Friends: friends(0),
-		Record: &stream.Service{App: "custom", Target: "192.168.1.20", Ports: []stream.Endpoint{{Proto: "tcp", Port: 7777}, {Proto: "tcp", Port: 7778}}}})
+	l.list.Shares = append(l.list.Shares, lists.Share{Name: "srv", Status: lists.StatusStopped, Friends: friends(0)})
 	l.mu.Unlock()
 	s.RefreshShares()
-	if err := s.SelectShare("srv"); err != nil {
-		t.Fatal(err)
+	if err := s.StartHost(); err != nil || r.hostOpts != want {
+		t.Fatalf("listed, unrecorded: %+v, %v", r.hostOpts, err)
 	}
+	stopRun(t, r, s)
+
+	// Once recorded, Start hosting passes only its name, without picking
+	// it again: its record, perhaps changed in a terminal since, says
+	// what it serves.
+	l.mu.Lock()
+	l.list.Shares[1].Record = &stream.Service{App: "custom", Target: "192.168.1.20", Ports: []stream.Endpoint{{Proto: "tcp", Port: 7777}, {Proto: "udp", Port: 9000}}}
+	l.mu.Unlock()
+	s.RefreshShares()
 	if err := s.StartHost(); err != nil || r.hostOpts != (HostOptions{Share: "srv"}) {
 		t.Fatalf("recorded share: %+v, %v", r.hostOpts, err)
 	}
 	stopRun(t, r, s)
+}
+
+// An address is recorded as potato should dial it.
+func TestCustomShareTarget(t *testing.T) {
+	for typed, want := range map[string]string{
+		"":                    "",
+		" ::1 ":               "::1",
+		"::ffff:192.168.1.20": "192.168.1.20",
+		"10.0.0.5":            "10.0.0.5",
+	} {
+		r := &fakeRunner{}
+		s := NewPotatoService(Dependencies{Runner: r})
+		if err := s.CreateCustomShare("srv", "7777", "", typed); err != nil {
+			t.Fatalf("%q: %v", typed, err)
+		}
+		if r.hostOpts.Target != want {
+			t.Errorf("%q: target %q, want %q", typed, r.hostOpts.Target, want)
+		}
+		stopRun(t, r, s)
+	}
 }

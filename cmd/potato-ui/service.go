@@ -512,7 +512,7 @@ func (s *PotatoService) StartAdoptedShare() error {
 func (s *PotatoService) DismissRefusal() {
 	s.mu.Lock()
 	s.state.HostRefusal = nil
-	s.keepDigest, s.keepShare = "", ""
+	s.keepDigest, s.keepShare, s.keepNew = "", "", HostOptions{}
 	if s.state.Host.Phase == PhaseError {
 		s.state.Host = TunnelState{Phase: PhaseIdle}
 	}

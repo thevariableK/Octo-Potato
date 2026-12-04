@@ -322,6 +322,18 @@ func (s *PotatoService) RefreshShares() error {
 	} else {
 		s.state.SharesError = ""
 		s.state.Shares = shareRows(l)
+		// Once potato has recorded a share this window created, its record
+		// says what it serves: passing the service again would override
+		// changes made since in a terminal (custom ports and target
+		// replace the record's). Listed isn't enough: a share is listed
+		// from its key before its record is written.
+		if name := s.state.HostShare; name != "" && s.hostNew != (HostOptions{}) {
+			for _, sh := range l.Shares {
+				if sh.Name == name && sh.Record != nil {
+					s.hostNew = HostOptions{}
+				}
+			}
+		}
 		s.state.SharesNote = sharesNote(l.Adoption)
 		s.pendingAdoption = ""
 		if l.Adoption != nil {
@@ -369,7 +381,7 @@ func (s *PotatoService) SelectShare(name string) error {
 	}
 	s.state.HostShare, s.hostNew = name, HostOptions{}
 	s.state.HostRefusal = nil
-	s.keepDigest, s.keepShare = "", ""
+	s.keepDigest, s.keepShare, s.keepNew = "", "", HostOptions{}
 	if s.state.Host.Phase == PhaseError {
 		s.state.Host = TunnelState{Phase: PhaseIdle}
 	}
@@ -557,11 +569,14 @@ func (s *PotatoService) CreateCustomShare(name, tcp, udp, target string) error {
 		return errors.New("give at least one TCP or UDP port to share")
 	}
 	if target = strings.TrimSpace(target); target != "" {
+		// No zone: potato would record it, and dial an interface name
+		// that may not exist. An IPv4 address written as IPv6 is
+		// recorded as IPv4.
 		a, err := netip.ParseAddr(target)
-		if err != nil || a.IsUnspecified() || a.IsMulticast() {
+		if err != nil || a.Zone() != "" || a.IsUnspecified() || a.IsMulticast() {
 			return errors.New("the server address is an IP address, such as 127.0.0.1 for this PC or the server's LAN address")
 		}
-		opts.Target = a.String()
+		opts.Target = a.Unmap().String()
 	}
 	return s.createShare(opts)
 }
