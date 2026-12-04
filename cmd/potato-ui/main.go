@@ -4,13 +4,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
 	invitepkg "github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/protocol"
@@ -89,6 +92,53 @@ func (p *wailsDialogs) SaveReport(name string) (string, error) {
 		PromptForSingleSelection())
 }
 
+// toastService starts Windows notifications with the window. Without
+// them (registering this program for toasts failed), the window still
+// opens and lists waiting friends itself.
+type toastService struct {
+	ns    *notifications.NotificationService
+	ready atomic.Bool
+}
+
+func (t *toastService) ServiceStartup(ctx context.Context, options application.ServiceOptions) error {
+	if err := t.ns.ServiceStartup(ctx, options); err != nil {
+		// Its error may name this program's or the temporary folder's
+		// path.
+		log.Print("notifications unavailable")
+		return nil
+	}
+	t.ready.Store(true)
+	return nil
+}
+
+func (t *toastService) ServiceShutdown() error {
+	if !t.ready.Swap(false) {
+		return nil
+	}
+	return t.ns.ServiceShutdown()
+}
+
+// toastNotifier shows a toast unless the window is in front, where the
+// news shows already. Clicking it brings the window back.
+type toastNotifier struct {
+	svc    *toastService
+	window *application.WebviewWindow
+}
+
+func (n *toastNotifier) Notify(title, body string) error {
+	if !n.svc.ready.Load() {
+		return nil // said so at startup
+	}
+	if w := n.window; w != nil && w.IsFocused() && !w.IsMinimised() {
+		return nil
+	}
+	return n.svc.ns.SendNotification(notifications.NotificationOptions{
+		ID:    "potato-friends-waiting",
+		Title: title,
+		Body:  body,
+	})
+}
+
 func executableExists(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && !st.IsDir()
@@ -159,6 +209,8 @@ func main() {
 	// compatibility check.
 	runner := &CLIProcessRunner{Path: cliPath}
 	dialogs := &wailsDialogs{app: app}
+	toasts := &toastService{ns: notifications.New()}
+	notifier := &toastNotifier{svc: toasts}
 	service = NewPotatoService(Dependencies{
 		Runner:    runner,
 		Shares:    runner,
@@ -168,6 +220,7 @@ func main() {
 		Launches:  runner,
 		Picker:    dialogs,
 		Reports:   dialogs,
+		Notifier:  notifier,
 		EmitState: func(state UIState) {
 			app.Event.Emit("potato:state", state)
 		},
@@ -176,6 +229,7 @@ func main() {
 		},
 	})
 	app.RegisterService(application.NewService(service))
+	app.RegisterService(application.NewService(toasts))
 
 	window = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:                      "Potato",
@@ -188,6 +242,13 @@ func main() {
 		BackgroundColour:           application.NewRGB(10, 7, 10),
 	})
 	dialogs.window = window
+	notifier.window = window
+	toasts.ns.OnNotificationResponse(func(result notifications.NotificationResult) {
+		if result.Error == nil {
+			window.Restore()
+			window.Focus()
+		}
+	})
 
 	presentArgs(os.Args[1:])
 	if err := app.Run(); err != nil {
