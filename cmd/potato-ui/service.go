@@ -59,6 +59,11 @@ type TunnelState struct {
 	// exited or failed (stream.Launch), "" before.
 	LaunchApp string `json:"launchApp,omitempty"`
 	Launch    string `json:"launch,omitempty"`
+	// Quality, for a join that forwards, is its latest quality report
+	// (stream.Quality) in words; QualityWarn says it dropped packets or
+	// couldn't open a tunnel flow.
+	Quality     string `json:"quality,omitempty"`
+	QualityWarn bool   `json:"qualityWarn,omitempty"`
 }
 
 // InvitePreview is what joining some invite text would do. Error is set,
@@ -135,6 +140,12 @@ type FriendRow struct {
 	ID     string `json:"id"`
 	Name   string `json:"name,omitempty"`
 	Status string `json:"status"`
+	// Path, for a friend active lately, is how the host reaches them
+	// (stream.PathDirect or PathRelayed), and RxBytes and TxBytes what it
+	// carried since the host first saw them this run (stream.Peers).
+	Path    string `json:"path,omitempty"`
+	RxBytes int64  `json:"rxBytes,omitempty"`
+	TxBytes int64  `json:"txBytes,omitempty"`
 }
 
 // LogEntry is a process output line forwarded to the frontend.
@@ -221,6 +232,8 @@ type PotatoService struct {
 	// hostDown holds the shared ports nothing answers on yet, as the CLI
 	// reported them, by address.
 	hostDown map[string]string
+	// hostPeers is the host's latest peers report, by friend ID.
+	hostPeers map[string]stream.PeerTraffic
 	// joinPath is what the join's latest direct or relayed report says,
 	// for when forwarding starts.
 	joinPath string
@@ -503,6 +516,13 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 			}
 		}
 		s.state.PendingFriends, s.state.Friends = pending, friends
+		s.mergePeersLocked()
+	case *stream.Peers:
+		s.hostPeers = map[string]stream.PeerTraffic{}
+		for _, p := range e.Peers {
+			s.hostPeers[p.ID] = p
+		}
+		s.mergePeersLocked()
 	case *stream.Port:
 		if e.Accepting {
 			delete(s.hostDown, e.Address)
@@ -615,6 +635,7 @@ func (s *PotatoService) startHost(opts HostOptions) error {
 	s.hostID = id
 	s.hostDone = make(chan struct{})
 	s.hostLast, s.hostErr, s.hostEnded, s.hostDown = "", "", false, map[string]string{}
+	s.hostPeers = map[string]stream.PeerTraffic{}
 	s.hostCommands, s.hostAcks = 0, map[string]chan *stream.Ack{}
 	s.state.Host = TunnelState{Phase: PhaseStarting, Run: id, Message: "starting potato host"}
 	s.state.PendingFriends, s.state.Friends = []string{}, []FriendRow{}
@@ -933,6 +954,15 @@ func (s *PotatoService) handleJoinEvent(id int64, plan joinplan.Plan, ev any) {
 			s.joinPath = connectionMessage(e)
 		case j.Phase == PhaseReady:
 			j.Message = connectionMessage(e)
+			if e.State == stream.StateLost || e.State == stream.StateConnecting {
+				// The last report is about a link that's gone; the
+				// next says how the new one does.
+				j.Quality, j.QualityWarn = "", false
+			}
+		}
+	case *stream.Quality:
+		if j.Phase == PhaseReady {
+			j.Quality, j.QualityWarn = qualitySummary(e)
 		}
 	case *stream.Launch:
 		s.joinGame = e.State
@@ -1311,4 +1341,55 @@ func (s *PotatoService) ServiceShutdown() error {
 		}
 	}
 	return nil
+}
+
+// mergePeersLocked shows the latest peers report on the allowed and
+// -open friends it names; one it doesn't name wasn't active lately, and a
+// friend blocked since isn't shown as connected.
+func (s *PotatoService) mergePeersLocked() {
+	friends := slices.Clone(s.state.Friends)
+	for i, f := range friends {
+		var p stream.PeerTraffic
+		if f.Status != stream.GuestBlocked {
+			p = s.hostPeers[f.ID]
+		}
+		friends[i].Path, friends[i].RxBytes, friends[i].TxBytes = p.Path, p.RxBytes, p.TxBytes
+	}
+	s.state.Friends = friends
+}
+
+// qualitySummary puts a join's quality report in words: the path and
+// ping, then each UDP port's packets, out to the host and in from it,
+// over the interval. warn says packets were dropped or a tunnel flow
+// couldn't be opened.
+func qualitySummary(q *stream.Quality) (summary string, warn bool) {
+	parts := []string{cmp.Or(q.State, "unknown")}
+	if q.LatencyMs > 0 {
+		parts[0] += fmt.Sprintf(", %d ms", q.LatencyMs)
+	}
+	for _, u := range q.UDP {
+		line := fmt.Sprintf("UDP %d: %d out, %d in", u.Port, u.Sent, u.Received)
+		if u.Dropped > 0 {
+			line += fmt.Sprintf(", %d dropped", u.Dropped)
+		}
+		if u.DialFailures > 0 {
+			line += fmt.Sprintf(", %d tunnel flows failed", u.DialFailures)
+		}
+		parts = append(parts, line)
+		warn = warn || u.Dropped > 0 || u.DialFailures > 0
+	}
+	summary = strings.Join(parts, " · ")
+	if len(q.UDP) > 0 {
+		summary += fmt.Sprintf(" (last %s)", plainSeconds(q.IntervalMs))
+	}
+	return summary, warn
+}
+
+// plainSeconds says ms as whole seconds, at least one.
+func plainSeconds(ms int64) string {
+	sec := max(ms/1000, 1)
+	if sec == 1 {
+		return "second"
+	}
+	return fmt.Sprintf("%d seconds", sec)
 }

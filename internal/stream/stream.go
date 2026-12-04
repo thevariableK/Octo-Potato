@@ -42,6 +42,8 @@ const (
 	TypeForwarding = "forwarding"
 	TypeLauncher   = "launcher"
 	TypeLaunch     = "launch"
+	TypeQuality    = "quality"
+	TypePeers      = "peers"
 	TypeAck        = "ack"
 	TypeStopped    = "stopped"
 )
@@ -172,6 +174,56 @@ type Connection struct {
 	LatencyMs int64  `json:"latencyMs,omitempty"`
 	// Reconnects counts how often the tunnel was rebuilt.
 	Reconnects int `json:"reconnects"`
+}
+
+// Quality is a join's connection over the last interval, sent every
+// IntervalMs milliseconds (15 seconds) while forwarding: the session's state (a
+// Connection state) and latest ping, and each forwarded UDP port's
+// traffic in that interval. Like Peers, it is a newer event within schema
+// 3, and names no addresses.
+type Quality struct {
+	Type       string `json:"type"`
+	State      string `json:"state"`
+	LatencyMs  int64  `json:"latencyMs"`
+	IntervalMs int64  `json:"intervalMs"`
+	// UDP lists the forwarded UDP ports, in the order joined.
+	UDP []UDPTraffic `json:"udp"`
+}
+
+// UDPTraffic is one forwarded UDP port's datagrams in an interval: Sent
+// from the game to the host, Received back, and Dropped on the way, for
+// any reason (forward.Stats). Flows is how many are open at its end.
+type UDPTraffic struct {
+	Port         uint16 `json:"port"`
+	Sent         uint64 `json:"sent"`
+	Received     uint64 `json:"received"`
+	Dropped      uint64 `json:"dropped"`
+	DialFailures uint64 `json:"dialFailures"`
+	Flows        int    `json:"flows"`
+}
+
+// Peers is how the host reaches each friend active in the last 3
+// minutes (a WireGuard handshake), sent every 30 seconds while hosting:
+// the path (PathDirect or PathRelayed) and the bytes carried since the
+// host first saw them this run. A friend quiet that long is left out, as
+// one who left is. It names no addresses.
+type Peers struct {
+	Type  string        `json:"type"`
+	Peers []PeerTraffic `json:"peers"`
+}
+
+// Peer paths.
+const (
+	PathDirect  = "direct"
+	PathRelayed = "relayed"
+)
+
+type PeerTraffic struct {
+	// ID is the friend's ID, as in Guests.
+	ID      string `json:"id"`
+	Path    string `json:"path"`
+	RxBytes int64  `json:"rxBytes"`
+	TxBytes int64  `json:"txBytes"`
 }
 
 // Forwarding says the local ports are ready for the app.
@@ -362,7 +414,7 @@ var ErrNotEvent = errors.New("not an event")
 
 // Decode reads one line of the stream. It returns a *Hello, *Hosting,
 // *Guests, *Port, *Joining, *Waiting, *Connection, *Forwarding, *Launcher,
-// *Launch, *Ack or *Stopped; nil, with no error, for a type this package doesn't know (a
+// *Launch, *Quality, *Peers, *Ack or *Stopped; nil, with no error, for a type this package doesn't know (a
 // newer CLI's); and an error wrapping ErrNotEvent for anything else.
 func Decode(line []byte) (any, error) {
 	var head struct {
@@ -393,6 +445,10 @@ func Decode(line []byte) (any, error) {
 		ev = new(Launcher)
 	case TypeLaunch:
 		ev = new(Launch)
+	case TypeQuality:
+		ev = new(Quality)
+	case TypePeers:
+		ev = new(Peers)
 	case TypeAck:
 		ev = new(Ack)
 	case TypeStopped:

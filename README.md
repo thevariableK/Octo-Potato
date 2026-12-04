@@ -188,7 +188,10 @@ server is in the launcher under `name` (which the friend may have
 renamed), `waiting` while the launcher is open, then another `launcher`
 event once potato adds it, or `manual` with a `reason` (`not-found`,
 `off`, `undetectable` or `error`) when the friend adds the `address` by
-hand; and
+hand; `quality` every 15 seconds while forwarding (the connection `state`,
+the latest ping as `latencyMs`, `intervalMs`, and for each forwarded UDP
+`port` the datagrams `sent` to the host, `received` from it and `dropped`
+in that interval, `dialFailures` and open `flows`); and
 `stopped`; its refusal codes include `invite-invalid`,
 `port-busy`, `port-unavailable` and `connect-failed`. Flags potato can't parse,
 and a bad `-events` value, fail before `hello` with nothing on stdout; other
@@ -196,7 +199,12 @@ problems with the command end in `stopped`. The host's console commands still
 go to stdin. A program writes each as a JSON line, `{"id":"7","line":"allow
 1a2b3c Alice"}`, with an ID it picks; potato runs commands in order once it is
 hosting and answers each with an `ack` event carrying the same `id`, after any
-`guests` list the command changed. An `ack` has `error` null and the reply
+`guests` list the command changed. Every 30 seconds the host also sends
+`peers`: for each friend active in the last 3 minutes (a WireGuard
+handshake; one who left, or stayed quiet that long, is left out), their
+`id`, `path` (`direct` or `relayed`) and the `rxBytes` and `txBytes` carried
+since the host first saw them this run. Neither
+`quality` nor `peers` names an address. An `ack` has `error` null and the reply
 people would see in `message`, the full `friend` ID the command acted on, and a
 `warning` (a block that couldn't be saved lasts only until restart); or an
 `error` whose `code` is `unknown-command`, `stopping` (potato stopped before

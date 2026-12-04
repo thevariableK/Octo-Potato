@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/tailscale/tailcat"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/types/key"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
@@ -473,7 +474,7 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
-			logPeers(s, store)
+			logPeers(s, store, ev)
 			if n := store.Suppressed(); n > 0 {
 				log.Printf("%d more join requests weren't announced (rate limit); type `list` to see them", n)
 				guests()
@@ -486,25 +487,38 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	}
 }
 
-func logPeers(s *tailcat.Server, store *access.Store) {
+// peerActive is how recent a friend's last WireGuard handshake must be
+// for logPeers to count them: WireGuard uses no session older than 3
+// minutes, and a friend who left stays in the status until the host
+// restarts or kicks them.
+const peerActive = 3 * time.Minute
+
+// logPeers logs how each friend active recently is reached, and sends the
+// same as a peers event, without addresses.
+func logPeers(s interface{ Status() *ipnstate.Status }, store *access.Store, ev *events) {
 	st := s.Status()
 	if st == nil {
 		return
 	}
+	peers := stream.Peers{Type: stream.TypePeers, Peers: []stream.PeerTraffic{}}
 	for _, p := range st.Peer {
-		if p.LastHandshake.IsZero() {
+		if p.LastHandshake.IsZero() || time.Since(p.LastHandshake) > peerActive {
 			continue
 		}
-		path := "relay " + cmp.Or(p.Relay, "(unknown)")
+		path, kind := "relay "+cmp.Or(p.Relay, "(unknown)"), stream.PathRelayed
 		if p.CurAddr != "" {
-			path = "direct " + p.CurAddr
+			path, kind = "direct "+p.CurAddr, stream.PathDirect
 		}
-		who := access.ID(p.PublicKey)
+		id := access.ID(p.PublicKey)
+		who := id
 		if e, err := store.Lookup(who); err == nil {
 			who = e.Label()
 		}
 		log.Printf("friend %s: %s, rx %d tx %d", who, path, p.RxBytes, p.TxBytes)
+		peers.Peers = append(peers.Peers, stream.PeerTraffic{ID: id, Path: kind, RxBytes: p.RxBytes, TxBytes: p.TxBytes})
 	}
+	slices.SortFunc(peers.Peers, func(a, b stream.PeerTraffic) int { return strings.Compare(a.ID, b.ID) })
+	ev.emit(peers)
 }
 
 // runJoin is `potato join` on the process's own stdin, stdout and stderr.
@@ -766,6 +780,18 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 		}()
 	}
 
+	if ev != nil {
+		fwds := make([]interface{ Stats() forward.Stats }, len(udpFwds))
+		for i, u := range udpFwds {
+			fwds[i] = u
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reportQuality(ctx, ev, sess.Status, udpPorts, fwds)
+		}()
+	}
+
 	fmt.Fprintf(out, "\nForwarding TCP %s and UDP %s on %s.\n", joinPorts(tcpPorts), joinPorts(udpPorts), bind)
 	show := bind
 	if show.IsUnspecified() {
@@ -862,6 +888,41 @@ func plainDuration(d time.Duration) string {
 		return fmt.Sprintf("%d minutes", int(d/time.Minute))
 	}
 	return d.String()
+}
+
+// qualityEvery is how often join sends a quality event with -events json.
+// A variable for tests.
+var qualityEvery = 15 * time.Second
+
+// reportQuality sends, every qualityEvery, the session's state and latest
+// ping and each UDP port's traffic since the last report: ports[i] is
+// fwds[i]'s.
+func reportQuality(ctx context.Context, ev *events, status func() session.Status, ports []uint16, fwds []interface{ Stats() forward.Stats }) {
+	t := time.NewTicker(qualityEvery)
+	defer t.Stop()
+	prev := make([]forward.Stats, len(fwds))
+	for i, u := range fwds {
+		prev[i] = u.Stats()
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		st := status()
+		q := stream.Quality{Type: stream.TypeQuality, State: st.State.String(), IntervalMs: qualityEvery.Milliseconds(), UDP: []stream.UDPTraffic{}}
+		if st.State == session.Direct || st.State == session.Relayed {
+			q.LatencyMs = st.Latency.Milliseconds()
+		}
+		for i, u := range fwds {
+			cur := u.Stats()
+			d := cur.Sub(prev[i])
+			prev[i] = cur
+			q.UDP = append(q.UDP, stream.UDPTraffic{Port: ports[i], Sent: d.Sent, Received: d.Received, Dropped: d.Dropped(), DialFailures: d.DialFailures, Flows: d.Flows})
+		}
+		ev.emit(q)
+	}
 }
 
 // udpReportEvery is how often join checks a UDP forwarder for trouble.
