@@ -289,7 +289,9 @@ case). If the game
 can't be started, the join stops and frees its ports. A launcher that hands
 the game off to another process (Steam's, perhaps) looks to potato like the
 game closing, so it ends the join: join without `-launch` and use the address
-instead. This hasn't been tested with the Steam build yet.
+instead. This hasn't been tested with the Steam build yet. In the companion,
+**Launch Factorio** on the Join screen does the same, and asks for the program
+the first time.
 
 Your ID is printed when you connect. It's kept in `client-key.json` in your
 config folder, so a host's approval sticks across sessions. `potato

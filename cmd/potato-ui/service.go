@@ -52,6 +52,11 @@ type TunnelState struct {
 	AccessLabel string `json:"accessLabel,omitempty"`
 	Access      string `json:"access,omitempty"`
 	AccessHelp  string `json:"accessHelp,omitempty"`
+	// LaunchApp, for a join forwarding an invite whose game potato can
+	// start, is the game's name; Launch is what became of it: started,
+	// exited or failed (stream.Launch), "" before.
+	LaunchApp string `json:"launchApp,omitempty"`
+	Launch    string `json:"launch,omitempty"`
 }
 
 // InvitePreview is what joining some invite text would do. Error is set,
@@ -98,11 +103,16 @@ type UIState struct {
 	AdoptionPending bool `json:"adoptionPending"`
 	// DefaultUnset says the default identity has never shared anything:
 	// Start hosting then asks what to share instead of starting it.
-	DefaultUnset bool        `json:"defaultUnset"`
-	SharesBusy   bool        `json:"sharesBusy"`
-	SharesNote   string      `json:"sharesNote,omitempty"`
-	Apps         []AppOption `json:"apps"`
-	Join         TunnelState `json:"join"`
+	DefaultUnset bool `json:"defaultUnset"`
+	// LaunchBusy says a game launch or program choice is under way, and
+	// LaunchError why the last one failed. It may name files: the Join
+	// screen shows it, the log doesn't.
+	LaunchBusy  bool        `json:"launchBusy"`
+	LaunchError string      `json:"launchError,omitempty"`
+	SharesBusy  bool        `json:"sharesBusy"`
+	SharesNote  string      `json:"sharesNote,omitempty"`
+	Apps        []AppOption `json:"apps"`
+	Join        TunnelState `json:"join"`
 	// JoinRefusal, when set, is why potato refused the last join, until
 	// the next join, a clicked link, an invite that can't be joined, or
 	// Dismiss.
@@ -148,6 +158,10 @@ type Dependencies struct {
 	Settings  SettingsStore
 	Registrar Registrar
 	Clipboard Clipboard
+	// Launches and Picker start games for joins; without them the Join
+	// screen doesn't offer to.
+	Launches  LaunchStore
+	Picker    ProgramPicker
 	EmitState func(UIState)
 	EmitLog   func(LogEntry)
 }
@@ -198,6 +212,15 @@ type PotatoService struct {
 	joinStopErr   *stream.Error
 	joinPlan      joinplan.Plan
 	joinRunInvite string
+	// joinProc is the join run's process, joinCommands numbers its
+	// commands and joinAcks holds where each waiting one wants its ack,
+	// as for the host. joinGame is the latest launch state of its game,
+	// and launchRun the join run a launch or program choice is for.
+	joinProc     Process
+	joinCommands int64
+	joinAcks     map[string]chan *stream.Ack
+	joinGame     string
+	launchRun    int64
 	// hostCommands numbers the host run's commands, and hostAcks holds,
 	// by ID, where each command still waiting wants its ack.
 	hostCommands int64
@@ -840,6 +863,18 @@ func (s *PotatoService) handleJoinEvent(id int64, plan joinplan.Plan, ev any) {
 		case j.Phase == PhaseReady:
 			j.Message = connectionMessage(e)
 		}
+	case *stream.Launch:
+		s.joinGame = e.State
+		if j.Phase == PhaseReady {
+			j.Launch = e.State
+		}
+	case *stream.Ack:
+		if ch := s.joinAcks[e.ID]; ch != nil {
+			delete(s.joinAcks, e.ID)
+			ch <- e
+		}
+		s.mu.Unlock()
+		return
 	case *stream.Launcher:
 		// What potato did with the SPT launcher replaces the directions'
 		// "if potato added it" guess.
@@ -850,6 +885,9 @@ func (s *PotatoService) handleJoinEvent(id int64, plan joinplan.Plan, ev any) {
 		if j.Phase == PhaseStarting {
 			a := plan.Access(joinBind)
 			*j = TunnelState{Phase: PhaseReady, Run: id, Message: cmp.Or(s.joinPath, "forwarding"), AccessLabel: a.Label, Access: a.Text, AccessHelp: a.Help}
+			if p := plan.Profile; p != nil && p.Action.Launch != nil && plan.Primary != 0 {
+				j.LaunchApp = p.Name
+			}
 		}
 	case *stream.Stopped:
 		s.joinEnded = true
@@ -938,6 +976,9 @@ func (s *PotatoService) startJoin(inviteText string, retry bool) error {
 	s.joinDone = make(chan struct{})
 	s.joinLast, s.joinErr, s.joinEnded, s.joinPath = "", "", false, ""
 	s.joinStopErr, s.joinPlan, s.joinRunInvite = nil, plan, inviteText
+	s.joinCommands, s.joinAcks, s.joinGame = 0, map[string]chan *stream.Ack{}, ""
+	// A launch for an earlier join no longer marks this one.
+	s.launchRun, s.state.LaunchBusy, s.state.LaunchError = 0, false, ""
 	s.state.JoinRefusal = nil
 	// Still "from a link" only if it is the clicked link's text.
 	s.state.InviteFromLink = s.state.InviteFromLink && s.state.Invite == inviteText
@@ -956,6 +997,11 @@ func (s *PotatoService) startJoin(inviteText string, retry bool) error {
 		cancel()
 		return err
 	}
+	s.mu.Lock()
+	if s.joinID == id {
+		s.joinProc = proc
+	}
+	s.mu.Unlock()
 	go func() {
 		err := proc.Wait()
 		s.finishJoin(id, ctx.Err() != nil, err)
@@ -973,16 +1019,21 @@ func (s *PotatoService) finishJoin(id int64, stopped bool, err error) {
 	}
 	s.joinID = 0
 	s.joinCancel = nil
+	s.joinProc = nil
 	close(s.joinDone)
 	if failed(stopped, err, s.joinErr, s.joinEnded) {
 		// A coded error before forwarding is a refusal, with its own
-		// panel; one later is a connection that ended.
-		if s.state.Join.Phase == PhaseStarting {
+		// panel; one later is a connection that ended, except a game
+		// that couldn't start, which can be tried again.
+		if s.state.Join.Phase == PhaseStarting || s.joinStopErr != nil && s.joinStopErr.Code == codeLaunchFailed {
 			s.state.JoinRefusal = describeJoinRefusal(s.joinStopErr, s.joinPlan)
 		}
 		s.state.Join = TunnelState{Phase: PhaseError, Run: id, Message: exitMessage(s.joinErr, s.joinLast, err)}
 	} else {
 		s.state.Join = TunnelState{Phase: PhaseIdle}
+		if s.joinGame == stream.LaunchExited && !stopped {
+			s.state.Join.Message = "the game closed, so the join stopped"
+		}
 	}
 	state := s.snapshotLocked()
 	s.mu.Unlock()
@@ -997,6 +1048,8 @@ func (s *PotatoService) RetryJoin() error {
 	if r == nil || !r.Retry {
 		return errors.New("there's no refused join to try again")
 	}
+	// A game that couldn't start isn't started again here: the Join
+	// screen offers Launch and Change program once the ports forward.
 	return s.startJoin(text, true)
 }
 

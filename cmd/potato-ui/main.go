@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"log"
 	"os"
 	"os/exec"
@@ -53,6 +54,27 @@ func (c wailsClipboard) SetText(text string) bool {
 		return false
 	}
 	return c.app.Clipboard.SetText(text)
+}
+
+// wailsPicker asks for a program with the system's file dialog, over the
+// window, so the window waits for it. Programs come first: the dialog
+// takes its default extension from the first filter.
+type wailsPicker struct {
+	app    *application.App
+	window *application.WebviewWindow
+}
+
+func (p *wailsPicker) PickProgram(title, name string) (string, error) {
+	if p.app == nil || p.window == nil {
+		return "", errors.New("there's no window to ask in")
+	}
+	return pickResult(p.app.Dialog.OpenFile().
+		SetTitle(title).
+		CanChooseFiles(true).
+		AddFilter("Programs (*.exe)", "*.exe").
+		AddFilter(name, name).
+		AttachToWindow(p.window).
+		PromptForSingleSelection())
 }
 
 func executableExists(path string) bool {
@@ -124,12 +146,15 @@ func main() {
 	// One runner starts potato and lists its shares, so both share one
 	// compatibility check.
 	runner := &CLIProcessRunner{Path: cliPath}
+	picker := &wailsPicker{app: app}
 	service = NewPotatoService(Dependencies{
 		Runner:    runner,
 		Shares:    runner,
 		Settings:  fileSettingsStore{path: settingsPath},
 		Registrar: protocolRegistrar{exe: exe},
 		Clipboard: wailsClipboard{app: app},
+		Launches:  runner,
+		Picker:    picker,
 		EmitState: func(state UIState) {
 			app.Event.Emit("potato:state", state)
 		},
@@ -149,6 +174,7 @@ func main() {
 		DefaultContextMenuDisabled: true,
 		BackgroundColour:           application.NewRGB(10, 7, 10),
 	})
+	picker.window = window
 
 	presentArgs(os.Args[1:])
 	if err := app.Run(); err != nil {

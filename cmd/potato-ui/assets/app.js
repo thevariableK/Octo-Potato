@@ -18,6 +18,8 @@ const api = {
   StartAdoptedShare: (...args) => runtime.Call.ByName('main.PotatoService.StartAdoptedShare', ...args),
   DismissRefusal: (...args) => runtime.Call.ByName('main.PotatoService.DismissRefusal', ...args),
   RetryJoin: (...args) => runtime.Call.ByName('main.PotatoService.RetryJoin', ...args),
+  LaunchGame: (...args) => runtime.Call.ByName('main.PotatoService.LaunchGame', ...args),
+  ChooseProgram: (...args) => runtime.Call.ByName('main.PotatoService.ChooseProgram', ...args),
   DismissJoinRefusal: (...args) => runtime.Call.ByName('main.PotatoService.DismissJoinRefusal', ...args),
   RefreshShares: (...args) => runtime.Call.ByName('main.PotatoService.RefreshShares', ...args),
   CreateCustomShare: (...args) => runtime.Call.ByName('main.PotatoService.CreateCustomShare', ...args),
@@ -106,6 +108,11 @@ const els = {
   accessLabel: $('accessLabel'),
   accessAddress: $('accessAddress'),
   accessHelp: $('accessHelp'),
+  launchRow: $('launchRow'),
+  launchGame: $('launchGame'),
+  chooseProgram: $('chooseProgram'),
+  launchNote: $('launchNote'),
+  launchError: $('launchError'),
   copyAccess: $('copyAccess'),
   copyAccessStatus: $('copyAccessStatus'),
   protocolStatus: $('protocolStatus'),
@@ -206,6 +213,25 @@ function currentPreview() {
 // renderJoinRefusal shows why potato refused the last join, while the
 // invite box still holds that invite: the panel, and Try again, are
 // about that invite and no other.
+// renderLaunch offers to start the invite's game once the join forwards,
+// for a game potato can start. Errors may name files: they show here, not
+// in the log.
+function renderLaunch(state) {
+  const j = state.join || {};
+  const game = j.launchApp || '';
+  els.launchRow.hidden = !(j.phase === 'ready' && game);
+  if (els.launchRow.hidden) return;
+  const running = j.launch === 'started';
+  els.launchGame.textContent = `Launch ${game}`;
+  els.launchGame.disabled = state.launchBusy || running;
+  els.chooseProgram.disabled = state.launchBusy;
+  els.launchNote.textContent = running
+    ? `${game} is running. Closing it ends this join; Stop leaves it running.`
+    : `Starts ${game} connected to this address. The first time, potato asks which program to run.`;
+  els.launchError.textContent = state.launchError || '';
+  els.launchError.hidden = !state.launchError;
+}
+
 function renderJoinRefusal() {
   const ref = currentState?.joinRefusal;
   const shown = Boolean(ref) && els.inviteInput.value === (currentState?.invite || '');
@@ -590,6 +616,7 @@ function render(state) {
   els.accessHelp.textContent = state.join?.accessHelp || '';
   els.accessHelp.hidden = !state.join?.accessHelp;
   els.copyAccess.disabled = !state.join?.access;
+  renderLaunch(state);
 
   const warnings = [state.settingsWarning, state.registrationWarning].filter(Boolean);
   els.warningBar.hidden = warnings.length === 0;
@@ -707,6 +734,13 @@ els.retryJoin.addEventListener('click', async () => {
   } finally {
     els.retryJoin.disabled = activePhase(currentState?.join?.phase);
   }
+});
+// Both name the join session they were shown for.
+els.launchGame.addEventListener('click', () => {
+  runAction(() => api.LaunchGame(currentState?.join?.run || 0), 'join');
+});
+els.chooseProgram.addEventListener('click', () => {
+  runAction(() => api.ChooseProgram(currentState?.join?.run || 0), 'join');
 });
 els.dismissJoinRefusal.addEventListener('click', () => {
   runAction(() => api.DismissJoinRefusal(), 'join');

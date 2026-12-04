@@ -10,6 +10,10 @@ import (
 	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
+// codeLaunchFailed is potato's code for a game it couldn't start; the
+// join then stops.
+const codeLaunchFailed = "launch-failed"
+
 // JoinRefusal is why potato refused to join, as the Join screen shows it:
 // what happened and what to do. Like HostRefusal, it always carries the
 // CLI's own message.
@@ -57,6 +61,13 @@ func describeJoinRefusal(e *stream.Error, plan joinplan.Plan) *JoinRefusal {
 	case "connect-failed":
 		r.Title, r.Retry = "potato couldn't reach its network", true
 		r.Advice = "Check this PC's internet connection, and that a firewall or VPN isn't blocking potato.exe, then try again. A host that is offline doesn't cause this: potato would wait for them."
+	case codeLaunchFailed:
+		game := "the game"
+		if plan.Profile != nil {
+			game = plan.Profile.Name
+		}
+		r.Title, r.Retry = "potato couldn't start "+game, true
+		r.Advice = "The join stopped and freed its ports. Try again joins again; once it forwards, press Launch, or Change program… to pick another program for " + game + "."
 	case "invite-invalid":
 		// This window checked the invite before starting potato, so
 		// potato.exe reads invites differently: most likely it is older

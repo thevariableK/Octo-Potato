@@ -28,6 +28,8 @@ type HostProcess interface {
 // Process is a running potato join process.
 type Process interface {
 	Wait() error
+	// Send writes a command to potato's stdin, as for HostProcess.
+	Send(cmd stream.Command) error
 }
 
 // Output receives a potato process's output: Line gets each stderr line,
