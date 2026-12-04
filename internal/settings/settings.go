@@ -19,6 +19,9 @@ const (
 // Settings are the user preferences persisted by potato-ui.
 type Settings struct {
 	Theme string `json:"theme"`
+	// HostShare is the saved share Start hosting starts; "" is the
+	// default identity.
+	HostShare string `json:"hostShare,omitempty"`
 }
 
 // Default returns the first-run settings.
@@ -72,9 +75,10 @@ func Load(path string) (Settings, error) {
 	return s, nil
 }
 
-// Save writes settings atomically. Fields in the existing file that this
-// version doesn't know are kept, so an older build can't erase a newer
-// build's settings.
+// Save writes settings atomically: the theme, and the host share unless
+// it is the default. Fields in the existing file that this version
+// doesn't know are kept, so an older build can't erase a newer build's
+// settings.
 func Save(path string, s Settings) error {
 	if path == "" {
 		return errors.New("settings path is unavailable")
@@ -93,6 +97,14 @@ func Save(path string, s Settings) error {
 		return err
 	}
 	fields["theme"] = theme
+	delete(fields, "hostShare")
+	if s.HostShare != "" {
+		share, err := json.Marshal(s.HostShare)
+		if err != nil {
+			return err
+		}
+		fields["hostShare"] = share
+	}
 	b, err := json.MarshalIndent(fields, "", "  ")
 	if err != nil {
 		return err

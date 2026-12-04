@@ -122,6 +122,24 @@ func TestSaveKeepsUnknownFields(t *testing.T) {
 	}
 }
 
+func TestHostShareRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := Save(path, Settings{Theme: ThemeEmber, HostShare: "movies"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Load(path); err != nil || got != (Settings{Theme: ThemeEmber, HostShare: "movies"}) {
+		t.Fatalf("Load = %+v, %v", got, err)
+	}
+	// Back to the default identity: the field goes.
+	if err := Save(path, Settings{Theme: ThemeEmber}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	if strings.Contains(string(b), "hostShare") {
+		t.Errorf("default identity still saved: %s", b)
+	}
+}
+
 func TestEmptyPath(t *testing.T) {
 	if _, err := Load(""); err == nil {
 		t.Fatal("Load with no path succeeded")

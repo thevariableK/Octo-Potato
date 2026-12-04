@@ -24,7 +24,7 @@ func TestHelperVersion(t *testing.T) {
 	if !ok {
 		t.Skip("only runs as a child of the compatibility tests")
 	}
-	if slices.Contains(os.Args, "shares") {
+	if slices.Contains(os.Args, "shares") || slices.Contains(os.Args, "share") {
 		helperShares()
 	}
 	if d, err := time.ParseDuration(os.Getenv("POTATO_UI_VERSION_SLEEP")); err == nil {
