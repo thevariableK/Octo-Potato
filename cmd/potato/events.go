@@ -13,16 +13,20 @@ import (
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
 	"github.com/thevariableK/Octo-Potato/internal/apps"
+	"github.com/thevariableK/Octo-Potato/internal/session"
 )
 
-// The event stream: with `potato host -events json`, stdout carries one
-// JSON object per line for the companion, and everything meant for people
-// goes to stderr. Each object has a "type". The first is hello and the
-// last is stopped; hosting comes before any guests or port event. The
+// The event stream: with `potato host -events json` or `potato join
+// -events json`, stdout carries one JSON object per line for the
+// companion, and everything meant for people goes to stderr. Each object
+// has a "type". The first is hello and the last is stopped. A host sends
+// hosting before any guests or port event; a join sends joining, then
+// waiting (if the host doesn't answer at once), connection events and
+// forwarding. The
 // invite is private, so only the hosting event carries it: the people's
 // banner on stderr leaves it out, because the companion copies stderr into
 // its visible log. Stdout must therefore never be logged. Closing stdin
-// stops the host cleanly in this mode.
+// stops the host or join cleanly in this mode.
 //
 // eventSchema (version.go) is the stream's version. It changes when an
 // event or field is removed or redefined; new events and fields can appear
@@ -165,6 +169,86 @@ type portEvent struct {
 func newPort(target netip.Addr, port uint16, problem string) portEvent {
 	return portEvent{Type: "port", Proto: "tcp", Port: port, Address: netip.AddrPortFrom(target, port).String(),
 		Accepting: problem == "", Problem: problem}
+}
+
+// joiningEvent says what potato join is about to do, once the invite is
+// read and the local ports are reserved.
+type joiningEvent struct {
+	Type   string `json:"type"` // "joining"
+	HostID string `json:"hostId"`
+	// App is the app the invite names, "" for none.
+	App string `json:"app"`
+	// Ports are the ones forwarded, after -tcp and -udp.
+	Ports []endpoint `json:"ports"`
+	Bind  string     `json:"bind"`
+	// ID is this friend's ID, for the host to approve.
+	ID string `json:"id"`
+	// Lasting says the ID survives restarts (there is a key file), so an
+	// approval does too.
+	Lasting bool `json:"lasting"`
+}
+
+// endpoints lists tcp then udp ports, as [] when there are none.
+func endpoints(tcp, udp []uint16) []endpoint {
+	eps := []endpoint{}
+	for _, p := range tcp {
+		eps = append(eps, endpoint{"tcp", p})
+	}
+	for _, p := range udp {
+		eps = append(eps, endpoint{"udp", p})
+	}
+	return eps
+}
+
+// waitingEvent says the host hasn't answered: it hasn't approved this
+// friend yet, or it is offline. It comes once, before connected.
+type waitingEvent struct {
+	Type string `json:"type"` // "waiting"
+	ID   string `json:"id"`
+}
+
+// connectionEvent is the tunnel's state. The first is "connected", once
+// the host answers; later ones follow the link: "relayed" or "direct"
+// (with path and latency), "lost" (the host is offline, restarted or
+// removed this friend; potato keeps retrying), and "connecting" again
+// after a reconnect.
+type connectionEvent struct {
+	Type      string `json:"type"` // "connection"
+	State     string `json:"state"`
+	Path      string `json:"path,omitempty"`
+	LatencyMs int64  `json:"latencyMs,omitempty"`
+	// Reconnects counts how often the tunnel was rebuilt.
+	Reconnects int `json:"reconnects"`
+}
+
+func newConnection(st session.Status) connectionEvent {
+	ev := connectionEvent{Type: "connection", State: st.State.String(), Reconnects: st.Reconnects}
+	if st.State == session.Relayed || st.State == session.Direct {
+		ev.Path, ev.LatencyMs = st.Path, st.Latency.Milliseconds()
+	}
+	return ev
+}
+
+// forwardingEvent says the local ports are ready for the app.
+type forwardingEvent struct {
+	Type      string         `json:"type"` // "forwarding"
+	Addresses []localAddress `json:"addresses"`
+}
+
+type localAddress struct {
+	Proto   string `json:"proto"`
+	Port    uint16 `json:"port"`
+	Address string `json:"address"`
+}
+
+// newForwarding lists the local addresses; show is the address to give
+// apps (the bind address, or loopback for a wildcard bind).
+func newForwarding(show netip.Addr, tcp, udp []uint16) forwardingEvent {
+	ev := forwardingEvent{Type: "forwarding", Addresses: []localAddress{}}
+	for _, e := range endpoints(tcp, udp) {
+		ev.Addresses = append(ev.Addresses, localAddress{e.Proto, e.Port, netip.AddrPortFrom(show, e.Port).String()})
+	}
+	return ev
 }
 
 // stoppedEvent ends the stream. Error is null when the host was stopped,

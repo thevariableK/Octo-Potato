@@ -136,23 +136,23 @@ func TestWaitForHostRetries(t *testing.T) {
 
 	// Transient setup errors are retried.
 	p := &scriptedPinger{fails: maxSetupFailures - 1, err: setupErr}
-	if _, err := waitForHost(t.Context(), p, "abc"); err != nil {
+	if _, err := waitForHost(t.Context(), p, "abc", nil); err != nil {
 		t.Fatal(err)
 	}
 	// Persistent setup errors are reported, not retried forever.
 	p = &scriptedPinger{fails: 1 << 30, err: setupErr}
-	if _, err := waitForHost(t.Context(), p, "abc"); err == nil || p.calls != maxSetupFailures {
+	if _, err := waitForHost(t.Context(), p, "abc", nil); err == nil || p.calls != maxSetupFailures {
 		t.Fatalf("err = %v after %d calls, want an error after %d", err, p.calls, maxSetupFailures)
 	}
 	// Timeouts (host offline or not approved yet) wait indefinitely.
 	p = &scriptedPinger{fails: 3 * maxSetupFailures, err: timeout}
-	if _, err := waitForHost(t.Context(), p, "abc"); err != nil {
+	if _, err := waitForHost(t.Context(), p, "abc", nil); err != nil {
 		t.Fatalf("gave up while waiting for approval: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := waitForHost(ctx, &scriptedPinger{fails: 1 << 30, err: setupErr}, "abc"); !errors.Is(err, context.Canceled) {
+	if _, err := waitForHost(ctx, &scriptedPinger{fails: 1 << 30, err: setupErr}, "abc", nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled wait returned %v", err)
 	}
 }

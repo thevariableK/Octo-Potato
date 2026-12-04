@@ -83,19 +83,20 @@ func actionLabel(kind string) string {
 
 // offer runs the plan's action once the ports are forwarding. sptSpec is
 // join's -spt value and sptSet whether it was given.
-func offer(ctx context.Context, p joinplan.Plan, show netip.Addr, sptSpec string, sptSet bool) {
+// What the friend should do is written to out.
+func offer(ctx context.Context, out io.Writer, p joinplan.Plan, show netip.Addr, sptSpec string, sptSet bool) {
 	explicitSPT := sptSet && sptSpec != "off" && sptSpec != "auto"
 	switch {
 	case p.Profile != nil:
 		addr := netip.AddrPortFrom(show, p.Primary)
 		switch p.Profile.Action.Kind {
 		case apps.ActionSPT:
-			setupLauncher(ctx, sptSpec, hostID(p.Invite.Addr), addr)
+			setupLauncher(ctx, out, sptSpec, hostID(p.Invite.Addr), addr)
 			return
 		case apps.ActionOpenURL:
-			fmt.Printf("Open %s in your browser. %s\n", p.Profile.URL(addr), p.Profile.Friend)
+			fmt.Fprintf(out, "Open %s in your browser. %s\n", p.Profile.URL(addr), p.Profile.Friend)
 		case apps.ActionCopyAddress:
-			fmt.Printf("Address: %s\n%s\n", addr, p.Profile.Friend)
+			fmt.Fprintf(out, "Address: %s\n%s\n", addr, p.Profile.Friend)
 		}
 		if explicitSPT {
 			log.Printf("-spt ignored: this invite is for %s, not SPT", p.Profile.Name)
@@ -103,20 +104,20 @@ func offer(ctx context.Context, p joinplan.Plan, show netip.Addr, sptSpec string
 	case p.Invite.Tagged:
 		// Custom ports, an unknown app, or ports that no longer fit it:
 		// plain addresses, and the SPT launcher only if asked for.
-		fmt.Println("Point your app at:")
+		fmt.Fprintln(out, "Point your app at:")
 		for _, pp := range []struct {
 			proto string
 			ports []uint16
 		}{{"TCP", p.TCP}, {"UDP", p.UDP}} {
 			for _, port := range pp.ports {
-				fmt.Printf("  %s %s\n", pp.proto, netip.AddrPortFrom(show, port))
+				fmt.Fprintf(out, "  %s %s\n", pp.proto, netip.AddrPortFrom(show, port))
 			}
 		}
 		if explicitSPT && len(p.TCP) > 0 {
-			setupLauncher(ctx, sptSpec, hostID(p.Invite.Addr), netip.AddrPortFrom(show, p.Invite.BackendPort(p.TCP)))
+			setupLauncher(ctx, out, sptSpec, hostID(p.Invite.Addr), netip.AddrPortFrom(show, p.Invite.BackendPort(p.TCP)))
 		}
 	case len(p.TCP) > 0:
 		// An untagged invite from an older host: as before.
-		setupLauncher(ctx, sptSpec, hostID(p.Invite.Addr), netip.AddrPortFrom(show, p.Invite.BackendPort(p.TCP)))
+		setupLauncher(ctx, out, sptSpec, hostID(p.Invite.Addr), netip.AddrPortFrom(show, p.Invite.BackendPort(p.TCP)))
 	}
 }
