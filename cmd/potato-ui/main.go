@@ -6,13 +6,16 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
 	invitepkg "github.com/thevariableK/Octo-Potato/internal/invite"
@@ -123,6 +126,8 @@ func (t *toastService) ServiceShutdown() error {
 type toastNotifier struct {
 	svc    *toastService
 	window *application.WebviewWindow
+	// seq numbers toasts; Windows doesn't replace one by its ID.
+	seq atomic.Int64
 }
 
 func (n *toastNotifier) Notify(title, body string) error {
@@ -133,10 +138,64 @@ func (n *toastNotifier) Notify(title, body string) error {
 		return nil
 	}
 	return n.svc.ns.SendNotification(notifications.NotificationOptions{
-		ID:    "potato-friends-waiting",
+		ID:    fmt.Sprintf("potato-%d", n.seq.Add(1)),
 		Title: title,
 		Body:  body,
 	})
+}
+
+// trayView keeps the tray icon's tooltip with the window's state, and
+// says whether a share or a join runs. The tooltip changes on its own
+// goroutine: changing it waits on the window's thread, which closing the
+// window holds while runs end, and the state comes from their events.
+type trayView struct {
+	tray *application.SystemTray
+	kick chan struct{}
+
+	mu   sync.Mutex
+	runs bool
+	want string
+}
+
+func newTrayView(tray *application.SystemTray) *trayView {
+	t := &trayView{tray: tray, kick: make(chan struct{}, 1), want: "Potato"}
+	tray.SetTooltip(t.want)
+	go t.show()
+	return t
+}
+
+func (t *trayView) update(state UIState) {
+	tip := trayTooltip(state)
+	t.mu.Lock()
+	t.runs = runsInBackground(state)
+	changed := tip != t.want
+	t.want = tip
+	t.mu.Unlock()
+	if changed {
+		select {
+		case t.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (t *trayView) running() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.runs
+}
+
+func (t *trayView) show() {
+	shown := "Potato"
+	for range t.kick {
+		t.mu.Lock()
+		tip := t.want
+		t.mu.Unlock()
+		if tip != shown {
+			t.tray.SetTooltip(tip)
+			shown = tip
+		}
+	}
 }
 
 func executableExists(path string) bool {
@@ -179,16 +238,25 @@ func main() {
 
 	var window *application.WebviewWindow
 	var service *PotatoService
-	presentArgs := func(args []string) {
-		inviteText := protocol.InviteFromArgs(args, invitepkg.Scheme)
-		if inviteText == "" || service == nil {
-			return
-		}
-		service.PresentInvite(inviteText)
+	// showWindow brings the window back from the tray, the taskbar or
+	// behind others, as it was: maximized stays maximized.
+	showWindow := func() {
 		if window != nil {
-			window.Restore()
+			window.Show()
+			if window.IsMinimised() {
+				window.UnMinimise()
+			}
 			window.Focus()
 		}
+	}
+	presentArgs := func(args []string) bool {
+		inviteText := protocol.InviteFromArgs(args, invitepkg.Scheme)
+		if inviteText == "" || service == nil {
+			return false
+		}
+		service.PresentInvite(inviteText)
+		showWindow()
+		return true
 	}
 
 	app := application.New(application.Options{
@@ -199,8 +267,11 @@ func main() {
 		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "com.thevariablek.potato",
+			// Starting Potato again opens the window, also from the tray.
 			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
-				presentArgs(data.Args)
+				if !presentArgs(data.Args) {
+					showWindow()
+				}
 			},
 		},
 	})
@@ -211,6 +282,15 @@ func main() {
 	dialogs := &wailsDialogs{app: app}
 	toasts := &toastService{ns: notifications.New()}
 	notifier := &toastNotifier{svc: toasts}
+	tray := app.SystemTray.New()
+	tray.SetIcon(trayIcon())
+	trayMenu := application.NewMenu()
+	trayMenu.Add("Open Potato").OnClick(func(*application.Context) { showWindow() })
+	trayMenu.AddSeparator()
+	trayMenu.Add("Quit Potato").OnClick(func(*application.Context) { app.Quit() })
+	tray.SetMenu(trayMenu)
+	tray.OnClick(showWindow)
+	view := newTrayView(tray)
 	service = NewPotatoService(Dependencies{
 		Runner:    runner,
 		Shares:    runner,
@@ -222,6 +302,7 @@ func main() {
 		Reports:   dialogs,
 		Notifier:  notifier,
 		EmitState: func(state UIState) {
+			view.update(state)
 			app.Event.Emit("potato:state", state)
 		},
 		EmitLog: func(entry LogEntry) {
@@ -245,8 +326,21 @@ func main() {
 	notifier.window = window
 	toasts.ns.OnNotificationResponse(func(result notifications.NotificationResult) {
 		if result.Error == nil {
-			window.Restore()
-			window.Focus()
+			showWindow()
+		}
+	})
+	// Minimized while a share or a join runs, the window leaves the
+	// taskbar for the tray, saying so the first time. Without toasts to
+	// say so it stays in the taskbar: Windows may keep new tray icons
+	// out of sight.
+	var toldTray atomic.Bool
+	window.OnWindowEvent(events.Windows.WindowMinimise, func(*application.WindowEvent) {
+		if !view.running() || !toasts.ready.Load() {
+			return
+		}
+		window.Hide()
+		if !toldTray.Swap(true) {
+			_ = notifier.Notify("Potato is still running", "Your share or join goes on. Open it from Potato's icon in the notification area, which may be under the ^ arrow, or start Potato again.")
 		}
 	})
 

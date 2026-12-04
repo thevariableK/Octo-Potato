@@ -321,8 +321,9 @@ approval persistence, reconnects, launcher setup, key recovery, and packet
 hardening stay in one implementation. The window adds confirmation-first link
 handling, invite/address copy buttons, a visible signal log, clickable
 approve/deny actions for pending friends, a Windows notification when a
-friend asks to join while the window isn't in front, a friends list with
-kick, allow and rename, a host-console command box, a redacted field-test report to save
+friend asks to join while the window isn't in front, a tray icon that keeps
+the window out of the taskbar while minimized with a share or join running,
+a friends list with kick, allow and rename, a host-console command box, a redacted field-test report to save
 from the log, and four themes (Ditherfield Sunset, Ember Glass, Dark Glass,
 Retro 95).
 
