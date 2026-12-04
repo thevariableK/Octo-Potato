@@ -86,6 +86,9 @@ type HostRefusal struct {
 	// share instead: its own invite and guest list, so nobody who has
 	// access now reaches it.
 	SeparateApp string `json:"separateApp,omitempty"`
+	// Choose offers to choose what to share: an app or ports, as a new
+	// saved share.
+	Choose bool `json:"choose,omitempty"`
 }
 
 // AudienceView is an audience-change refusal's details, for people.
@@ -135,7 +138,7 @@ func describeRefusal(e *stream.Error) (r *HostRefusal, keep string) {
 			return r, ""
 		}
 		if d.Removed {
-			r.Advice = fmt.Sprintf("Share %q, and its invite, was removed since. This window can't make a new identity yet: run `potato host -new` in a terminal.", d.Share)
+			r.Advice = fmt.Sprintf("Share %q, and its invite, was removed since. Create a new share in the Shares panel, with its own invite.", d.Share)
 			return r, ""
 		}
 		r.StartShare = d.Share
@@ -143,6 +146,9 @@ func describeRefusal(e *stream.Error) (r *HostRefusal, keep string) {
 	case "adopt-pending":
 		r.Title = "Moving your invite into a saved share is unfinished"
 		r.Advice = "Nothing was started. Finish or undo the move in a terminal, as the message says, then start again."
+	case "no-service":
+		r.Title, r.Choose = "Choose what to share", true
+		r.Advice = "This identity has never shared anything, and potato serves any app, so it doesn't guess. Create a share for an app from the catalog or for your server's own ports."
 	case "share-busy":
 		r.Title = "Already hosting outside this window"
 		r.Advice = "Another potato is hosting this share. Stop it there, then start again here."

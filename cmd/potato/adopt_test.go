@@ -28,6 +28,7 @@ type legacySnapshot struct {
 // blocked friend, and returns its files.
 func legacyHost(t *testing.T) legacySnapshot {
 	t.Helper()
+	oldDefaultIdentity(t)
 	hs := start(t, shareOpts("", nil))
 	addGuest(t, hs)
 	k := key.NewNode().Public()
@@ -139,7 +140,7 @@ func TestAdoptMovesTheDefaultIdentity(t *testing.T) {
 	wantCode(t, runShareAdopt("other", &bytes.Buffer{}), "identity-adopted")
 
 	// -new makes a fresh default identity and clears the marker.
-	o := shareOpts("", nil)
+	o := shareOpts("", map[string]string{"tcp": "7777"}) // a new identity says what it shares
 	o.mode = keysNew
 	hs := start(t, o)
 	if sameIdentity(hs.keys, s.keys) || approvedCount(hs.store) != 0 {
@@ -551,7 +552,7 @@ func TestAdoptStaleMarkerIsCleared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := shareOpts("", nil)
+	o := shareOpts("", map[string]string{"tcp": "7777"}) // a new identity says what it shares
 	o.mode = keysNew
 	hs := start(t, o)
 	fresh := hs.keys
@@ -630,7 +631,7 @@ func TestAdoptShareDeletedBeforeCleanup(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "since been removed") {
 			t.Errorf("err = %v", err)
 		}
-		o := shareOpts("", nil)
+		o := shareOpts("", map[string]string{"tcp": "7777"})
 		o.mode = keysNew
 		hs := start(t, o)
 		if sameIdentity(hs.keys, s.keys) {

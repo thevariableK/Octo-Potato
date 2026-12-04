@@ -149,7 +149,7 @@ func TestAdoptedIdentityRefusal(t *testing.T) {
 	s.mu.Unlock()
 	ref = refuse(t, r, s, s.StartHost, &stream.Error{Code: "identity-adopted", Message: "moved",
 		Details: details(t, stream.IdentityAdopted{Share: "game", Removed: true})})
-	if ref.StartShare != "" || !strings.Contains(ref.Advice, "-new") {
+	if ref.StartShare != "" || !strings.Contains(ref.Advice, "new share") {
 		t.Fatalf("removed share's refusal = %+v", ref)
 	}
 	if err := s.StartAdoptedShare(); err == nil {

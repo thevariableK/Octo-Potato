@@ -55,9 +55,9 @@ func reservePorts(bind netip.Addr, tcp, udp []uint16) (*reservation, error) {
 func bindError(proto string, p uint16, bind netip.Addr, err error) error {
 	details := stream.LocalPort{Proto: strings.ToLower(proto), Port: p, Bind: bind.String()}
 	if addrInUse(err) {
-		who := "a local SPT server or another potato?"
+		who := "a local server or another potato?"
 		if proto == "UDP" {
-			who = "a local game or another potato?"
+			who = "a local game or server, or another potato?"
 		}
 		return &codedError{Code: "port-busy", Err: err, Details: details, Msg: fmt.Sprintf("%s port %d on %s is already in use (%s): %v", proto, p, bind, who, err)}
 	}

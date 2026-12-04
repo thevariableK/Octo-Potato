@@ -104,6 +104,6 @@ func (c *counters) snapshot(flows int) Stats {
 // OversizeHint explains a too-big datagram to a player.
 func OversizeHint(n int) string {
 	return fmt.Sprintf("dropped a %d-byte UDP packet: the tunnel carries at most %d bytes per packet. "+
-		"Fika's default packet size (1024) fits, so the game's packet size (MTU) was probably raised; lower it",
+		"most games' default packet sizes fit, so the app's packet size (MTU) was probably raised; lower it",
 		n, maxPayload)
 }

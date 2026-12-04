@@ -145,6 +145,7 @@ func TestBindingCustomShareToApp(t *testing.T) {
 
 func TestLegacyHostTagsAndDefaults(t *testing.T) {
 	useConfigDir(t)
+	oldDefaultIdentity(t)
 	hs := start(t, shareOpts("", nil))
 	if hs.tag != "" || !hs.fikaDefaults || hs.rec.portList() != "tcp 6969, udp 25565" {
 		t.Fatalf("plain host: tag %q fikaDefaults %v ports %q", hs.tag, hs.fikaDefaults, hs.rec.portList())

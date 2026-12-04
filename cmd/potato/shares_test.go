@@ -32,7 +32,7 @@ func useConfigDir(t *testing.T) string {
 
 // shareOpts is `potato host -share name` plus the given flags.
 func shareOpts(name string, flags map[string]string) hostOpts {
-	o := hostOpts{tcp: defaultTCP, udp: defaultUDP, target: "127.0.0.1", share: name, set: map[string]bool{}}
+	o := hostOpts{target: "127.0.0.1", share: name, set: map[string]bool{}}
 	if name == "" {
 		o.keyFile = defaultKeyFile()
 	}
@@ -57,6 +57,16 @@ func shareOpts(name string, flags map[string]string) hostOpts {
 		}
 	}
 	return o
+}
+
+// oldDefaultIdentity makes the default host identity as a potato from
+// before service records did: plain `potato host` then goes on sharing
+// the ports it always shared.
+func oldDefaultIdentity(t *testing.T) {
+	t.Helper()
+	if _, err := loadOrCreateKeys(defaultKeyFile(), keysLoad); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func start(t *testing.T, o hostOpts) *hostSetup {
@@ -167,6 +177,7 @@ func TestSharesAreIndependent(t *testing.T) {
 
 func TestConcurrentStartRefused(t *testing.T) {
 	useConfigDir(t)
+	oldDefaultIdentity(t)
 	hs := start(t, shareOpts("game", nil))
 	_, err := prepareHost(shareOpts("game", nil))
 	wantCode(t, err, "share-busy")
@@ -230,6 +241,7 @@ func TestOpenShareNeedsDecisionWithoutGuests(t *testing.T) {
 
 func TestLegacyFirstUpgrade(t *testing.T) {
 	useConfigDir(t)
+	oldDefaultIdentity(t)
 	// A host from before records existed, with an approved friend.
 	hs := start(t, shareOpts("", nil))
 	addGuest(t, hs)
@@ -351,6 +363,7 @@ func TestScriptedModeKeepsNoRecord(t *testing.T) {
 
 func TestSharesListIsReadOnly(t *testing.T) {
 	useConfigDir(t)
+	oldDefaultIdentity(t)
 	start(t, shareOpts("", nil)).Release()
 	start(t, shareOpts("idle", map[string]string{"tcp": "7777", "udp": ""})).Release()
 	running := start(t, shareOpts("busy", nil))
@@ -492,6 +505,7 @@ func TestRecoveryHintNamesTheShare(t *testing.T) {
 
 func TestOneLockPerIdentity(t *testing.T) {
 	useConfigDir(t)
+	oldDefaultIdentity(t)
 	legacy := start(t, shareOpts("", nil))
 	// Scripted mode on the default key is still the default identity.
 	_, err := prepareHost(shareOpts("", map[string]string{"friends": filepath.Join(t.TempDir(), "f.json")}))
@@ -528,6 +542,7 @@ func TestLegacyBaselineIsTheDefaultService(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			useConfigDir(t)
+			oldDefaultIdentity(t)
 			hs := start(t, shareOpts("", nil))
 			addGuest(t, hs)
 			hs.Release()
@@ -536,6 +551,7 @@ func TestLegacyBaselineIsTheDefaultService(t *testing.T) {
 		})
 	}
 	useConfigDir(t)
+	oldDefaultIdentity(t)
 	hs := start(t, shareOpts("", nil))
 	addGuest(t, hs)
 	hs.Release()
@@ -604,6 +620,7 @@ func TestAudienceWording(t *testing.T) {
 
 func TestRelativeKeyFileFindsTheSameLock(t *testing.T) {
 	useConfigDir(t)
+	oldDefaultIdentity(t)
 	legacy := start(t, shareOpts("", nil))
 	defer legacy.Release()
 	game := start(t, shareOpts("game", nil))
@@ -617,6 +634,7 @@ func TestRelativeKeyFileFindsTheSameLock(t *testing.T) {
 
 func TestExplicitDefaultKeyFileIsScripted(t *testing.T) {
 	useConfigDir(t)
+	oldDefaultIdentity(t)
 	hs := start(t, shareOpts("", nil))
 	addGuest(t, hs)
 	hs.Release()
@@ -632,7 +650,7 @@ func TestScriptedModeStartsWhenItCantLock(t *testing.T) {
 	useConfigDir(t)
 	kf := filepath.Join(t.TempDir(), "k.json")
 	os.Mkdir(kf+".lock", 0o700) // the lock file can't be created
-	hs := start(t, shareOpts("", map[string]string{"key-file": kf}))
+	hs := start(t, shareOpts("", map[string]string{"key-file": kf, "tcp": "7777"}))
 	hs.Release()
 	if hs.keys.Node.IsZero() {
 		t.Error("no identity")

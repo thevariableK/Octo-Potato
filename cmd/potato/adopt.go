@@ -285,11 +285,11 @@ func checkAdoption(defaultIdentity bool, share string, newIdentity bool) (clearM
 	}
 	if _, err := os.Stat(shareDir(m.Name)); errors.Is(err, os.ErrNotExist) {
 		return false, &codedError{Code: "identity-adopted", Details: stream.IdentityAdopted{Share: m.Name, Removed: true}, Msg: fmt.Sprintf(
-			"the default host identity moved to share %q (`potato share adopt`), which has since been removed, and its invite with it. Run `potato host -new` for a fresh default identity with a new invite",
+			"the default host identity moved to share %q (`potato share adopt`), which has since been removed, and its invite with it. Run `potato host -new` with what to share (-app <id>, or -tcp/-udp) for a fresh default identity with a new invite",
 			m.Name)}
 	}
 	return false, &codedError{Code: "identity-adopted", Details: stream.IdentityAdopted{Share: m.Name}, Msg: fmt.Sprintf(
-		"the default host identity moved to share %q (`potato share adopt`), with its invite and friends. Start it with `potato host -share %s`, or run `potato host -new` for a fresh default identity with a new invite",
+		"the default host identity moved to share %q (`potato share adopt`), with its invite and friends. Start it with `potato host -share %s`, or run `potato host -new` with what to share for a fresh default identity with a new invite",
 		m.Name, m.Name)}
 }
 
@@ -631,7 +631,7 @@ func lostShare(it adoptIntent) error {
 		return err
 	}
 	return &codedError{Code: "identity-lost", Msg: fmt.Sprintf(
-		"share %q no longer holds the identity being moved, and the default copy was already removed: that identity and its invite are gone. Run `potato host -new` for a fresh one", it.Name)}
+		"share %q no longer holds the identity being moved, and the default copy was already removed: that identity and its invite are gone. Run `potato host -new` with what to share (-app <id>, or -tcp/-udp) for a fresh one", it.Name)}
 }
 
 // rollbackAdoption undoes a move that was never published: it removes the

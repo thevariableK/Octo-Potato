@@ -200,6 +200,16 @@ func takeLock(path, who string) (*fileLock, error) {
 	}
 }
 
+// errNoService refuses a start that doesn't say what to share, for an
+// identity that has never shared anything.
+var errNoService = &codedError{Code: "no-service", Msg: "say what to share: an app (`potato host -app <id>`; `potato apps` lists them) or your server's ports (for example `potato host -tcp 7777 -udp 7777`)"}
+
+// identityExists reports whether key file k (or its backup, or a key being
+// written) is there: the identity was made by an earlier start.
+func identityExists(k string) bool {
+	return k != "" && (fileExists(k) || fileExists(backupPath(k)) || fileExists(stagingPath(k)))
+}
+
 // defaultRecord is what plain `potato host` shared before records existed.
 func defaultRecord() serviceRecord {
 	tcp, _ := invite.ParsePorts(defaultTCP)
@@ -303,9 +313,20 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 			return nil, err
 		}
 	}
+	// Nothing says what to share: no -app and no ports. potato serves any
+	// app, so it doesn't guess. An identity that shared something keeps
+	// sharing it: the default identity repeats its record, and one from
+	// before records existed (or a -key-file one, which has none) the
+	// ports plain `potato host` always shared then. A new identity asks.
+	unset := o.share == "" && o.app == "" && !o.set["tcp"] && !o.set["udp"]
+	legacyReplay := unset && legacy && havePrev
+	if unset && !havePrev && (o.mode == keysNew || !identityExists(hs.keyFile)) {
+		return nil, errNoService
+	}
 	// A named share repeats its saved service; flags change parts of it.
-	// The legacy record is only compared: flags always say it all.
-	replay := havePrev && !legacy
+	// The legacy record is only compared when flags are given: they say it
+	// all.
+	replay := havePrev && !legacy || legacyReplay
 	binding := false
 	if replay && o.app != "" && o.app != prev.App {
 		if prev.App != appCustom || o.app == appCustom {
@@ -331,8 +352,11 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 	case o.app != "" || o.set["tcp"] || o.set["udp"]:
 		// Ports given by hand: a friend's potato shows plain addresses
 		// instead of guessing (untagged TCP invites go to the SPT
-		// launcher). Plain `potato host` with no ports stays untagged: it
-		// still means the Fika defaults to every friend's potato.
+		// launcher). Plain `potato host` sharing the old defaults stays
+		// untagged: its invites, from before tags, mean those ports.
+		hs.tag = appCustom
+	case legacyReplay && !hs.rec.equal(defaultRecord()):
+		// The default identity repeating ports it was given by hand.
 		hs.tag = appCustom
 	}
 	if hs.recordPath != "" {

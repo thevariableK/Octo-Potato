@@ -26,8 +26,8 @@ func TestShareRows(t *testing.T) {
 		{Name: "fresh", Status: lists.StatusStopped, Friends: friends(0)},
 	}})
 	want := []ShareRow{
-		// No default identity listed: plain `potato host` would make one.
-		{Label: "Default identity", Service: "fika at 127.0.0.1 · TCP 6969 · UDP 25565", TCP: "6969", UDP: "25565", Target: "127.0.0.1", Status: "not created yet", Friends: "no friends yet"},
+		// No default identity listed: it shares nothing until told what.
+		{Label: "Default identity", Service: "nothing chosen yet", Status: "not created yet", Friends: "no friends yet"},
 		{Name: "movies", Label: "movies", Service: "jellyfin at 127.0.0.1 · TCP 8096", TCP: "8096", Target: "127.0.0.1", Status: "running", Friends: "1 approved friend"},
 		{Name: "broken", Label: "broken", Service: "unknown: its record can't be read", Status: "stopped", Friends: "guest list unreadable", Problem: "its record is damaged: x/share.json"},
 		{Name: "fresh", Label: "fresh", Service: "nothing recorded yet", Status: "stopped", Friends: "0 approved friends"},

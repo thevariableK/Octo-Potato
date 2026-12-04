@@ -3,8 +3,9 @@
 //	potato host -tcp 7777 -udp 7777   # share the printed invite with friends
 //	potato join <invite>              # then point the game at 127.0.0.1:7777
 //
-// It works with any game server on TCP and/or UDP ports. The default ports
-// (TCP 6969, UDP 25565) are those of the first test target, SPT/Tushonka + Fika.
+// It works with any game or server on TCP and/or UDP ports: a first start
+// says which, with -app or -tcp/-udp. SPT/Tushonka + Fika, the first test
+// target, has app-specific help (-app fika, and the SPT launcher on join).
 package main
 
 import (
@@ -182,8 +183,10 @@ func checkBind(a netip.Addr, expose bool) error {
 // console.
 func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) (err error) {
 	fs := flag.NewFlagSet("host", flag.ExitOnError)
-	tcpFlag := fs.String("tcp", defaultTCP, "comma-separated TCP ports to share")
-	udpFlag := fs.String("udp", defaultUDP, "comma-separated UDP ports to share")
+	// No flag defaults: what a start shares comes from -app, these flags,
+	// or the identity's record.
+	tcpFlag := fs.String("tcp", "", "comma-separated TCP ports to share (default: the app's, or what this share shared last)")
+	udpFlag := fs.String("udp", "", "comma-separated UDP ports to share (default: the app's, or what this share shared last)")
 	targetFlag := fs.String("target", "127.0.0.1", "address the game server listens on")
 	shareFlag := fs.String("share", "", "a saved share: its own identity, guest list and settings, reused on the next start")
 	appFlag := fs.String("app", "", "what you're sharing, from `potato apps`; custom for the ports you give (a named app is its own share)")
@@ -295,7 +298,7 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		log.Printf("note: forwarding friends to %v, another machine on your network", target)
 	}
 	if hs.fikaDefaults {
-		log.Printf("note: no -app or ports given, so sharing the default ports (SPT/Fika's). `potato apps` lists other apps; -tcp/-udp share any ports")
+		log.Printf("note: no -app or ports given, so sharing the ports this identity always shared (TCP %s, UDP %s, SPT/Fika's). `potato apps` lists other apps; -tcp/-udp share any ports", defaultTCP, defaultUDP)
 	}
 
 	friendsPath, store := hs.friendsPath, hs.store

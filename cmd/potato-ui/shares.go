@@ -200,9 +200,11 @@ func appOptions() []AppOption {
 // a typo is caught before anything starts. The CLI checks again.
 var shareNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
-// defaultService is what plain `potato host` shares with nothing
-// recorded: SPT/Fika's ports on this machine.
-var defaultService = stream.Service{App: "fika", Target: "127.0.0.1", Ports: []stream.Endpoint{
+// defaultService is what plain `potato host` shares for a default identity
+// from before records existed: the ports it always shared then (the first
+// test target's, SPT/Fika's) on this machine. A new identity shares
+// nothing until told what.
+var defaultService = stream.Service{App: apps.Custom, Target: "127.0.0.1", Ports: []stream.Endpoint{
 	{Proto: "tcp", Port: mustPort(invite.DefaultTCP)}, {Proto: "udp", Port: mustPort(invite.DefaultUDP)},
 }}
 
@@ -226,13 +228,15 @@ func shareRows(l lists.Shares) []ShareRow {
 	case l.Adopted != nil:
 		row := ShareRow{Label: "Default identity", Status: "moved", Service: fmt.Sprintf("moved to share %q", l.Adopted.Share)}
 		if l.Adopted.Removed {
-			row.Problem = "That share was removed, with its invite. Run `potato host -new` in a terminal for a new one."
+			row.Problem = "That share was removed, with its invite. Create a new share for a new invite."
 		} else {
 			row.Problem = fmt.Sprintf("Use share %q: it has this identity's invite and friends.", l.Adopted.Share)
 		}
 		rows = append(rows, row)
 	case !haveDefault:
-		rows = append(rows, serviceRow(ShareRow{Label: "Default identity", Status: "not created yet", Friends: "no friends yet"}, defaultService))
+		// potato serves any app: a new identity shares nothing until told
+		// what to share.
+		rows = append(rows, ShareRow{Label: "Default identity", Status: "not created yet", Service: "nothing chosen yet", Friends: "no friends yet"})
 	}
 	for _, sh := range l.Shares {
 		row := ShareRow{Name: sh.Name, Label: sh.Name, Status: sh.Status}
@@ -289,6 +293,20 @@ func recordProblem(code, file string) string {
 	return "its record can't be read: " + file
 }
 
+// defaultUnset reports that the default identity has never been made, so
+// plain `potato host` would ask what to share.
+func defaultUnset(l lists.Shares) bool {
+	if l.Adopted != nil {
+		return false
+	}
+	for _, sh := range l.Shares {
+		if sh.Default {
+			return false
+		}
+	}
+	return true
+}
+
 // sharesNote explains an unfinished adoption, which blocks starts.
 func sharesNote(a *lists.Adoption) string {
 	switch {
@@ -335,6 +353,7 @@ func (s *PotatoService) RefreshShares() error {
 			}
 		}
 		s.state.SharesNote = sharesNote(l.Adoption)
+		s.state.DefaultUnset = defaultUnset(l)
 		s.pendingAdoption = ""
 		if l.Adoption != nil {
 			s.pendingAdoption = l.Adoption.Name
