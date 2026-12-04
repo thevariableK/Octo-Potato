@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/lists"
 	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
@@ -213,12 +214,7 @@ func adoptEvidence() (string, error) {
 }
 
 // adoptionInfo is an unfinished adoption, for `potato shares -json`.
-type adoptionInfo struct {
-	// Name is the destination share, or "" when the intent is damaged.
-	Name string `json:"name"`
-	// Error is the refusal code starts get meanwhile.
-	Error string `json:"error"`
-}
+type adoptionInfo = lists.Adoption
 
 func pendingAdoption() *adoptionInfo {
 	it, err := readAdoptIntent()
@@ -229,6 +225,19 @@ func pendingAdoption() *adoptionInfo {
 		return nil
 	}
 	return &adoptionInfo{Error: cmp.Or(errorCode(err), "error")}
+}
+
+// adoptedTo is where the default identity moved, for `potato shares
+// -json`; nil when plain `potato host` isn't refused for it. It only reads.
+func adoptedTo() *stream.IdentityAdopted {
+	_, err := checkAdoption(true, "", false)
+	var ce *codedError
+	if errors.As(err, &ce) && ce.Code == "identity-adopted" {
+		if d, ok := ce.Details.(stream.IdentityAdopted); ok {
+			return &d
+		}
+	}
+	return nil
 }
 
 func adoptPending(it adoptIntent) error {

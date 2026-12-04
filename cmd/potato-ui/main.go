@@ -121,8 +121,12 @@ func main() {
 		},
 	})
 
+	// One runner starts potato and lists its shares, so both share one
+	// compatibility check.
+	runner := &CLIProcessRunner{Path: cliPath}
 	service = NewPotatoService(Dependencies{
-		Runner:    &CLIProcessRunner{Path: cliPath},
+		Runner:    runner,
+		Lister:    runner,
 		Settings:  fileSettingsStore{path: settingsPath},
 		Registrar: protocolRegistrar{exe: exe},
 		Clipboard: wailsClipboard{app: app},

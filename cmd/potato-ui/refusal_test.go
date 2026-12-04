@@ -17,6 +17,7 @@ func TestHostArgs(t *testing.T) {
 	}{
 		{HostOptions{}, "host -events json -copy=false"},
 		{HostOptions{Share: "game"}, "host -events json -copy=false -share game"},
+		{HostOptions{Share: "tv", App: "jellyfin"}, "host -events json -copy=false -share tv -app jellyfin"},
 		{HostOptions{Share: "game", KeepGuests: "0123456789abcdef"}, "host -events json -copy=false -share game -keep-guests=0123456789abcdef"},
 	} {
 		if got := strings.Join(hostArgs(c.opts), " "); got != c.want {

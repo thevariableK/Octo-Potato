@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -31,16 +30,6 @@ var capsTimeout = 10 * time.Second
 
 // maxCapsOutput bounds what the query's output is read into.
 const maxCapsOutput = 64 * 1024
-
-// cappedBuffer keeps the first maxCapsOutput bytes written to it.
-type cappedBuffer struct{ bytes.Buffer }
-
-func (b *cappedBuffer) Write(p []byte) (int, error) {
-	if room := maxCapsOutput - b.Len(); room > 0 {
-		b.Buffer.Write(p[:min(len(p), room)])
-	}
-	return len(p), nil
-}
 
 // compatCheck remembers that the CLI at a path passed the check, until the
 // file changes.

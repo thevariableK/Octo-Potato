@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/thevariableK/Octo-Potato/internal/invite"
@@ -77,11 +78,18 @@ type UIState struct {
 	HostShare string `json:"hostShare"`
 	// HostRefusal is why potato last refused to start hosting, until the
 	// next start or Dismiss.
-	HostRefusal         *HostRefusal `json:"hostRefusal,omitempty"`
-	Join                TunnelState  `json:"join"`
-	PendingFriends      []string     `json:"pendingFriends"`
-	SettingsWarning     string       `json:"settingsWarning,omitempty"`
-	RegistrationWarning string       `json:"registrationWarning,omitempty"`
+	HostRefusal *HostRefusal `json:"hostRefusal,omitempty"`
+	// Shares are the saved shares, the default identity first;
+	// SharesError says why they couldn't be read, and SharesNote warns of
+	// an unfinished adoption. Apps are what a new share can serve.
+	Shares              []ShareRow  `json:"shares"`
+	SharesError         string      `json:"sharesError,omitempty"`
+	SharesNote          string      `json:"sharesNote,omitempty"`
+	Apps                []AppOption `json:"apps"`
+	Join                TunnelState `json:"join"`
+	PendingFriends      []string    `json:"pendingFriends"`
+	SettingsWarning     string      `json:"settingsWarning,omitempty"`
+	RegistrationWarning string      `json:"registrationWarning,omitempty"`
 }
 
 // LogEntry is a process output line forwarded to the frontend.
@@ -113,6 +121,7 @@ type Clipboard interface {
 // Dependencies are the service's replaceable platform and process edges.
 type Dependencies struct {
 	Runner    Runner
+	Lister    Lister
 	Settings  SettingsStore
 	Registrar Registrar
 	Clipboard Clipboard
@@ -123,6 +132,12 @@ type Dependencies struct {
 // PotatoService is the bound backend service for the desktop UI.
 type PotatoService struct {
 	deps Dependencies
+
+	// refreshMu runs one share listing at a time; refreshQueued says one
+	// is waiting for it, and closing that the window is closing.
+	refreshMu     sync.Mutex
+	refreshQueued atomic.Bool
+	closing       atomic.Bool
 
 	mu         sync.Mutex
 	state      UIState
@@ -156,14 +171,19 @@ type PotatoService struct {
 	// by ID, where each command still waiting wants its ack.
 	hostCommands int64
 	hostAcks     map[string]chan *stream.Ack
-	// hostStopErr is the host run's stopped error, and hostRunShare the
-	// share it started.
+	// hostStopErr is the host run's stopped error, and hostRunShare and
+	// hostRunApp the share and app it started.
 	hostStopErr  *stream.Error
 	hostRunShare string
+	hostRunApp   string
+	// hostApp is the app Start hosting passes with HostShare: set for a
+	// share this window created, whose record may not exist yet.
+	hostApp string
 	// keepDigest confirms the audience change HostRefusal shows, for that
 	// share; "" when it shows none.
 	keepDigest string
 	keepShare  string
+	keepApp    string
 }
 
 // shutdownWait bounds how long closing the window waits for the CLI
@@ -191,6 +211,8 @@ func NewPotatoService(deps Dependencies) *PotatoService {
 		Host:              TunnelState{Phase: PhaseIdle},
 		Join:              TunnelState{Phase: PhaseIdle},
 		PendingFriends:    []string{},
+		Shares:            []ShareRow{},
+		Apps:              appOptions(),
 	}
 	if deps.Settings != nil {
 		loaded, err := deps.Settings.Load()
@@ -378,6 +400,8 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 		if s.state.Host.Phase == PhaseStarting {
 			s.state.Host = TunnelState{Phase: PhaseReady, Message: s.hostMessageLocked(), Invite: e.Invite}
 		}
+		// The share now shows as running, and a new one is listed.
+		s.refreshSharesLater()
 	case *stream.Guests:
 		// A whole new list: requests answered elsewhere (or typed in the
 		// console) lose their row, and ones the CLI didn't announce get one.
@@ -423,9 +447,9 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 // window hosts, the default identity until one is chosen.
 func (s *PotatoService) StartHost() error {
 	s.mu.Lock()
-	share := s.state.HostShare
+	share, app := s.state.HostShare, s.hostApp
 	s.mu.Unlock()
-	return s.startHost(HostOptions{Share: share})
+	return s.startHost(HostOptions{Share: share, App: app})
 }
 
 // KeepAccessAndStart starts hosting again, confirming exactly the audience
@@ -433,12 +457,12 @@ func (s *PotatoService) StartHost() error {
 // refuses again and shows the new change.
 func (s *PotatoService) KeepAccessAndStart() error {
 	s.mu.Lock()
-	digest, share := s.keepDigest, s.keepShare
+	digest, share, app := s.keepDigest, s.keepShare, s.keepApp
 	s.mu.Unlock()
 	if digest == "" {
 		return errors.New("there's no audience change to confirm")
 	}
-	return s.startHost(HostOptions{Share: share, KeepGuests: digest})
+	return s.startHost(HostOptions{Share: share, App: app, KeepGuests: digest})
 }
 
 // StartAdoptedShare starts the saved share the default identity moved to,
@@ -475,10 +499,10 @@ func (s *PotatoService) startHost(opts HostOptions) error {
 		s.mu.Unlock()
 		return errors.New("hosting is already running")
 	}
-	s.state.HostShare = opts.Share
+	s.state.HostShare, s.hostApp = opts.Share, opts.App
 	s.state.HostRefusal = nil
-	s.keepDigest, s.keepShare = "", ""
-	s.hostStopErr, s.hostRunShare = nil, opts.Share
+	s.keepDigest, s.keepShare, s.keepApp = "", "", ""
+	s.hostStopErr, s.hostRunShare, s.hostRunApp = nil, opts.Share, opts.App
 	s.nextID++
 	id := s.nextID
 	ctx, cancel := context.WithCancel(context.Background())
@@ -539,7 +563,7 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 			var keep string
 			s.state.HostRefusal, keep = describeRefusal(e)
 			if keep != "" {
-				s.keepDigest, s.keepShare = keep, s.hostRunShare
+				s.keepDigest, s.keepShare, s.keepApp = keep, s.hostRunShare, s.hostRunApp
 			}
 		}
 	} else {
@@ -548,6 +572,7 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 	state := s.snapshotLocked()
 	s.mu.Unlock()
 	s.emit(state)
+	s.refreshSharesLater()
 }
 
 // StopHost requests host shutdown.
@@ -958,6 +983,7 @@ func (s *PotatoService) CopyText(text string) bool {
 // for them to end: the companion exiting first would leave a potato process
 // sharing or forwarding with no window to stop it.
 func (s *PotatoService) ServiceShutdown() error {
+	s.closing.Store(true)
 	s.StopHost()
 	s.StopJoin()
 	s.mu.Lock()
