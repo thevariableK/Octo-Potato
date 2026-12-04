@@ -49,20 +49,43 @@ func factorioLaunches(path string) *fakeLaunches {
 	}}}
 }
 
+// fakePicker is the file dialog: it picks path, or, with none, is
+// cancelled as the Wails dialog is. With wait set, it stays open until
+// wait closes.
 type fakePicker struct {
 	mu    sync.Mutex
 	path  string
 	calls int
+	wait  chan struct{}
 }
 
 func (p *fakePicker) PickProgram(title, name string) (string, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.calls++
+	path, wait := p.path, p.wait
+	p.mu.Unlock()
+	if wait != nil {
+		<-wait
+	}
 	if !strings.Contains(title, "Factorio") || name != "factorio.exe" {
 		return "", errors.New("asked for the wrong program")
 	}
-	return p.path, nil
+	if path == "" {
+		return pickResult("", errors.New(dialogCancelled))
+	}
+	return pickResult(path, nil)
+}
+
+func TestPickResult(t *testing.T) {
+	if path, err := pickResult("", errors.New(dialogCancelled)); path != "" || err != nil {
+		t.Errorf("cancelled: %q, %v", path, err)
+	}
+	if _, err := pickResult("", errors.New("no dialog")); err == nil {
+		t.Error("a failed dialog was a cancel")
+	}
+	if path, err := pickResult(gamePath, nil); path != gamePath || err != nil {
+		t.Errorf("picked: %q, %v", path, err)
+	}
 }
 
 // answerJoin has the join process answer each command with reply's ack.
@@ -201,8 +224,45 @@ func stopJoin(t *testing.T, r *fakeRunner, s *PotatoService) {
 	waitFor(t, "the join to end", func() bool { return s.State().Join.Phase == PhaseIdle })
 }
 
-// A game that can't start ends the join; Try again joins and starts it
-// again.
+// A choice still open when its join ends changes nothing for the next
+// join: it doesn't keep that join's buttons busy, show its error there, or
+// send it anything.
+func TestLaunchOutlivesJoin(t *testing.T) {
+	r := &fakeRunner{}
+	store := factorioLaunches("")
+	picker := &fakePicker{path: gamePath, wait: make(chan struct{})}
+	s := NewPotatoService(Dependencies{Runner: r, Launches: store, Picker: picker})
+	link := appLink(t, "factorio", nil, []uint16{34197})
+	if err := s.StartJoin(link); err != nil {
+		t.Fatal(err)
+	}
+	r.joinEvent(forwarding)
+	old := s.State().Join.Run
+	launched := make(chan error, 1)
+	go func() { launched <- s.LaunchGame(old) }()
+	waitFor(t, "the dialog", func() bool { return s.State().LaunchBusy })
+
+	stopJoin(t, r, s)
+	if err := s.StartJoin(link); err != nil {
+		t.Fatal(err)
+	}
+	if s.State().LaunchBusy {
+		t.Fatal("the new join is busy with the old one's launch")
+	}
+	close(picker.wait)
+	if err := <-launched; err == nil {
+		t.Fatal("the old join's launch succeeded")
+	}
+	if got := s.State(); got.LaunchBusy || got.LaunchError != "" {
+		t.Fatalf("new join: busy %v, error %q", got.LaunchBusy, got.LaunchError)
+	}
+	if sent := r.joinProc.sent(); len(sent) != 0 {
+		t.Fatalf("sent %q", sent)
+	}
+}
+
+// A game that can't start ends the join; Try again joins again without
+// starting it, so a program that can't start isn't tried in a loop.
 func TestLaunchFailedRetries(t *testing.T) {
 	r := &fakeRunner{}
 	s := NewPotatoService(Dependencies{Runner: r, Launches: factorioLaunches(gamePath), Picker: &fakePicker{}})
@@ -223,16 +283,17 @@ func TestLaunchFailedRetries(t *testing.T) {
 	r.joinProc.waitCh <- errors.New("exit status 1")
 	waitFor(t, "the refusal", func() bool { return s.State().JoinRefusal != nil })
 	ref := s.State().JoinRefusal
-	if !ref.Retry || !strings.Contains(ref.Title, "Factorio") {
+	if !ref.Retry || !strings.Contains(ref.Title, "Factorio") || !strings.Contains(ref.Advice, "Change program") {
 		t.Fatalf("refusal: %+v", ref)
-	}
-	if r.joinLaunch {
-		t.Fatal("the first join asked potato to launch")
 	}
 	if err := s.RetryJoin(); err != nil {
 		t.Fatal(err)
 	}
-	if r.joinStarts != 2 || !r.joinLaunch {
-		t.Fatalf("retry: %d starts, launch %v", r.joinStarts, r.joinLaunch)
+	if r.joinStarts != 2 || len(r.joinProc.sent()) != 0 {
+		t.Fatalf("retry: %d starts, sent %q", r.joinStarts, r.joinProc.sent())
+	}
+	r.joinEvent(forwarding)
+	if got := s.State().Join; got.LaunchApp != "Factorio" || got.Launch != "" {
+		t.Fatalf("retried join: %+v", got)
 	}
 }

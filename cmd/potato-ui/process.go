@@ -70,9 +70,7 @@ func (o HostOptions) service() HostOptions {
 // it is killed if it hasn't ended within stopGrace.
 type Runner interface {
 	StartHost(ctx context.Context, opts HostOptions, out Output) (HostProcess, error)
-	// StartJoin joins inviteText; with launch, potato also starts the
-	// invite's app once the ports forward (-launch).
-	StartJoin(ctx context.Context, inviteText string, launch bool, out Output) (Process, error)
+	StartJoin(ctx context.Context, inviteText string, out Output) (Process, error)
 }
 
 // CLIProcessRunner runs a potato executable beside the UI or on PATH.
@@ -302,11 +300,7 @@ func hostArgs(opts HostOptions) []string {
 }
 
 // StartJoin starts `potato join -events json` with the already validated
-// invite, and -launch with launch.
-func (r *CLIProcessRunner) StartJoin(ctx context.Context, inviteText string, launch bool, out Output) (Process, error) {
-	args := []string{"join", "-events", "json"}
-	if launch {
-		args = append(args, "-launch")
-	}
-	return r.start(ctx, append(args, "--", inviteText), out)
+// invite.
+func (r *CLIProcessRunner) StartJoin(ctx context.Context, inviteText string, out Output) (Process, error) {
+	return r.start(ctx, []string{"join", "-events", "json", "--", inviteText}, out)
 }

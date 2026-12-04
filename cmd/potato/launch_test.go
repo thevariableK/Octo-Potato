@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -82,6 +83,25 @@ func TestLaunchConfig(t *testing.T) {
 	}
 	if _, err := run(); err == nil || !strings.Contains(err.Error(), "version 2") {
 		t.Errorf("a newer config: %v", err)
+	}
+}
+
+// Starting a program fails with why, never where it is.
+func TestPathless(t *testing.T) {
+	dir := t.TempDir()
+	gone := filepath.Join(dir, "gone")
+	_, startErr := startApp(gone, nil)
+	for _, err := range []error{
+		startErr,
+		&exec.Error{Name: gone, Err: exec.ErrNotFound},
+		fmt.Errorf("start: %w", &exec.Error{Name: gone, Err: &os.PathError{Op: "stat", Path: gone, Err: os.ErrNotExist}}),
+	} {
+		if err == nil {
+			t.Fatal("a missing program started")
+		}
+		if got := pathless(err).Error(); strings.Contains(got, dir) {
+			t.Errorf("%v -> %q", err, got)
+		}
 	}
 }
 

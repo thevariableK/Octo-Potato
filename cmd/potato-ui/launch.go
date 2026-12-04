@@ -75,22 +75,43 @@ func (s *PotatoService) launchTarget(run int64) (apps.Profile, error) {
 	return *p, nil
 }
 
-// beginLaunch marks a launch or program choice as under way; end clears
-// it. One runs at a time: each may wait on a file dialog.
-func (s *PotatoService) beginLaunch() (end func(), err error) {
+// beginLaunch marks a launch or program choice for join run run as under
+// way; end clears it. One runs at a time: each may wait on a file dialog.
+// A new join clears both, so one that outlives its join doesn't mark the
+// next.
+func (s *PotatoService) beginLaunch(run int64) (end func(), err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.LaunchBusy {
 		return nil, errors.New("the game is being started already")
 	}
-	s.state.LaunchBusy, s.state.LaunchError = true, ""
-	return func() { s.update(func(st *UIState) { st.LaunchBusy = false }) }, nil
+	s.launchRun, s.state.LaunchBusy, s.state.LaunchError = run, true, ""
+	return func() {
+		s.mu.Lock()
+		if s.launchRun != run {
+			s.mu.Unlock()
+			return
+		}
+		s.launchRun, s.state.LaunchBusy = 0, false
+		state := s.snapshotLocked()
+		s.mu.Unlock()
+		s.emit(state)
+	}, nil
 }
 
 // launchFailed shows why on the Join screen, since it may name files, and
-// returns an error for the button that doesn't.
-func (s *PotatoService) launchFailed(err error) error {
-	s.update(func(st *UIState) { st.LaunchError = err.Error() })
+// returns an error for the button that doesn't. Join run run's error
+// shows only while it is the current join.
+func (s *PotatoService) launchFailed(run int64, err error) error {
+	s.mu.Lock()
+	if s.joinID != run {
+		s.mu.Unlock()
+		return errors.New("that join has ended")
+	}
+	s.state.LaunchError = err.Error()
+	state := s.snapshotLocked()
+	s.mu.Unlock()
+	s.emit(state)
 	return errors.New("couldn't start the game; the Join screen says why")
 }
 
@@ -102,17 +123,17 @@ func (s *PotatoService) LaunchGame(run int64) error {
 	if err != nil {
 		return err
 	}
-	end, err := s.beginLaunch()
+	end, err := s.beginLaunch(run)
 	if err != nil {
 		return err
 	}
 	defer end()
 	s.emit(s.State())
-	ctx, cancel := context.WithTimeout(context.Background(), 2*changeTimeout)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), listTimeout)
 	l, err := s.deps.Launches.Launches(ctx)
+	cancel()
 	if err != nil {
-		return s.launchFailed(err)
+		return s.launchFailed(run, err)
 	}
 	set := false
 	known := false
@@ -122,19 +143,19 @@ func (s *PotatoService) LaunchGame(run int64) error {
 		}
 	}
 	if !known {
-		return s.launchFailed(fmt.Errorf("this potato.exe can't start %s: install it and this window from the same release", app.Name))
+		return s.launchFailed(run, fmt.Errorf("this potato.exe can't start %s: install it and this window from the same release", app.Name))
 	}
 	if !set {
-		picked, err := s.pickProgram(ctx, app)
+		picked, err := s.pickProgram(app)
 		if err != nil {
-			return s.launchFailed(err)
+			return s.launchFailed(run, err)
 		}
 		if !picked {
 			return nil
 		}
 	}
 	if err := s.sendJoinCommand(run, "launch"); err != nil {
-		return s.launchFailed(err)
+		return s.launchFailed(run, err)
 	}
 	return nil
 }
@@ -146,32 +167,45 @@ func (s *PotatoService) ChooseProgram(run int64) error {
 	if err != nil {
 		return err
 	}
-	end, err := s.beginLaunch()
+	end, err := s.beginLaunch(run)
 	if err != nil {
 		return err
 	}
 	defer end()
 	s.emit(s.State())
-	ctx, cancel := context.WithTimeout(context.Background(), 2*changeTimeout)
-	defer cancel()
-	if _, err := s.pickProgram(ctx, app); err != nil {
-		return s.launchFailed(err)
+	if _, err := s.pickProgram(app); err != nil {
+		return s.launchFailed(run, err)
 	}
 	return nil
 }
 
 // pickProgram asks for app's program and has potato keep it. picked is
-// false when the user cancelled.
-func (s *PotatoService) pickProgram(ctx context.Context, app apps.Profile) (picked bool, err error) {
+// false when the user cancelled. The dialog takes as long as the user
+// does; potato's time starts once they've chosen.
+func (s *PotatoService) pickProgram(app apps.Profile) (picked bool, err error) {
 	exe := app.Action.Launch.Executable
 	path, err := s.deps.Picker.PickProgram(fmt.Sprintf("Choose %s's program (%s)", app.Name, exe), exe)
 	if err != nil || path == "" {
 		return false, err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), changeTimeout)
+	defer cancel()
 	if err := s.deps.Launches.SetLaunch(ctx, app.ID, path); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// dialogCancelled is how the Wails file dialog says the user cancelled.
+const dialogCancelled = "cancelled by user"
+
+// pickResult turns a file dialog's answer into a ProgramPicker's: a
+// cancelled dialog picked nothing, and that isn't an error.
+func pickResult(path string, err error) (string, error) {
+	if path == "" && err != nil && err.Error() == dialogCancelled {
+		return "", nil
+	}
+	return path, err
 }
 
 // sendJoinCommand runs one command in join run run and returns what

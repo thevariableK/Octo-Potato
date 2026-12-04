@@ -67,10 +67,7 @@ func describeJoinRefusal(e *stream.Error, plan joinplan.Plan) *JoinRefusal {
 			game = plan.Profile.Name
 		}
 		r.Title, r.Retry = "potato couldn't start "+game, true
-		r.Advice = "The join stopped and freed its ports. Check the program potato starts (Change program… on the next join picks another), then Try again: it joins and starts " + game + " again."
-	case "launch-unset", "launch-settings":
-		r.Title = "potato doesn't know which program to start"
-		r.Advice = "Join again, then press Launch to choose it."
+		r.Advice = "The join stopped and freed its ports. Try again joins again; once it forwards, press Launch, or Change program… to pick another program for " + game + "."
 	case "invite-invalid":
 		// This window checked the invite before starting potato, so
 		// potato.exe reads invites differently: most likely it is older

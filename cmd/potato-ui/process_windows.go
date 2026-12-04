@@ -44,8 +44,11 @@ func childJob() (windows.Handle, error) {
 		BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{
 			// A game potato starts for a friend leaves the job (it is
 			// created with CREATE_BREAKAWAY_FROM_JOB), so closing the
-			// window doesn't close the game. potato.exe is put in the
-			// job after it starts, and stays.
+			// window doesn't close the game, unless this window itself
+			// runs in a job that forbids breakaway: potato then starts
+			// the game inside the job and logs a note. potato.exe is put
+			// in the job after it starts, and stays: a process can't
+			// take itself out of a job.
 			LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK,
 		},
 	}

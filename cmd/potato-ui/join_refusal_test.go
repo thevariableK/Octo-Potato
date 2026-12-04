@@ -144,7 +144,7 @@ func TestRetryAfterAClickedLink(t *testing.T) {
 	waitFor(t, "the refusal", func() bool { return s.State().JoinRefusal != nil })
 	other := appLink(t, "jellyfin", []uint16{8096}, nil)
 	s.PresentInvite(other)
-	if err := s.startJoin(link, true, false); err == nil {
+	if err := s.startJoin(link, true); err == nil {
 		t.Fatal("retried an invite the window no longer shows")
 	}
 	r.mu.Lock()

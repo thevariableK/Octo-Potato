@@ -214,11 +214,13 @@ type PotatoService struct {
 	joinRunInvite string
 	// joinProc is the join run's process, joinCommands numbers its
 	// commands and joinAcks holds where each waiting one wants its ack,
-	// as for the host. joinGame is the latest launch state of its game.
+	// as for the host. joinGame is the latest launch state of its game,
+	// and launchRun the join run a launch or program choice is for.
 	joinProc     Process
 	joinCommands int64
 	joinAcks     map[string]chan *stream.Ack
 	joinGame     string
+	launchRun    int64
 	// hostCommands numbers the host run's commands, and hostAcks holds,
 	// by ID, where each command still waiting wants its ack.
 	hostCommands int64
@@ -929,16 +931,13 @@ func joinArgument(inviteText string) (string, error) {
 // StartJoin validates inviteText and starts the CLI only after this explicit
 // confirmation action. Presenting a URI never calls this method by itself.
 func (s *PotatoService) StartJoin(inviteText string) error {
-	return s.startJoin(inviteText, false, false)
+	return s.startJoin(inviteText, false)
 }
 
 // startJoin starts joining inviteText. retry says it answers a refusal's
 // Try again: it then starts only while that refusal, for that invite, is
 // still shown, since a link clicked meanwhile replaces both.
-//
-// launch has potato start the invite's game once the ports forward: a
-// retry after the game couldn't start.
-func (s *PotatoService) startJoin(inviteText string, retry, launch bool) error {
+func (s *PotatoService) startJoin(inviteText string, retry bool) error {
 	plan, err := planInvite(inviteText)
 	if err != nil {
 		s.update(func(state *UIState) {
@@ -978,7 +977,8 @@ func (s *PotatoService) startJoin(inviteText string, retry, launch bool) error {
 	s.joinLast, s.joinErr, s.joinEnded, s.joinPath = "", "", false, ""
 	s.joinStopErr, s.joinPlan, s.joinRunInvite = nil, plan, inviteText
 	s.joinCommands, s.joinAcks, s.joinGame = 0, map[string]chan *stream.Ack{}, ""
-	s.state.LaunchError = ""
+	// A launch for an earlier join no longer marks this one.
+	s.launchRun, s.state.LaunchBusy, s.state.LaunchError = 0, false, ""
 	s.state.JoinRefusal = nil
 	// Still "from a link" only if it is the clicked link's text.
 	s.state.InviteFromLink = s.state.InviteFromLink && s.state.Invite == inviteText
@@ -988,7 +988,7 @@ func (s *PotatoService) startJoin(inviteText string, retry, launch bool) error {
 	s.mu.Unlock()
 	s.emit(state)
 
-	proc, err := s.deps.Runner.StartJoin(ctx, joinArg, launch, Output{
+	proc, err := s.deps.Runner.StartJoin(ctx, joinArg, Output{
 		Line:  func(line string) { s.handleJoinLine(id, line) },
 		Event: func(ev any) { s.handleJoinEvent(id, plan, ev) },
 	})
@@ -1048,8 +1048,9 @@ func (s *PotatoService) RetryJoin() error {
 	if r == nil || !r.Retry {
 		return errors.New("there's no refused join to try again")
 	}
-	// A game that couldn't start is started again.
-	return s.startJoin(text, true, r.Code == codeLaunchFailed)
+	// A game that couldn't start isn't started again here: the Join
+	// screen offers Launch and Change program once the ports forward.
+	return s.startJoin(text, true)
 }
 
 // DismissJoinRefusal clears the join refusal.

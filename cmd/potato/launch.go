@@ -141,6 +141,23 @@ func exeName(p apps.Profile) string {
 	return strings.TrimSuffix(p.Action.Launch.Executable, ".exe")
 }
 
+// pathless is why starting a program failed, without the program's path:
+// os and os/exec errors quote it, and it is the friend's own.
+func pathless(err error) error {
+	for {
+		var pe *os.PathError
+		var ee *exec.Error
+		switch {
+		case errors.As(err, &pe):
+			err = pe.Err
+		case errors.As(err, &ee):
+			err = ee.Err
+		default:
+			return err
+		}
+	}
+}
+
 // runLaunchCmd is `potato launch`: which program potato starts for an app
 // when a join asks it to (`potato join -launch`).
 func runLaunchCmd(args []string, out io.Writer) error {
@@ -302,11 +319,7 @@ func (g *gameLaunch) start() (a answer, ended error) {
 	cmd, err := startApp(exe, append(slices.Clone(launchPrefix), p.Action.Launch.Argv(g.addr)...))
 	if err != nil {
 		// Not the whole error: it names the program's path.
-		why := err
-		var pe *os.PathError
-		if errors.As(err, &pe) {
-			why = pe.Err
-		}
+		why := pathless(err)
 		ce := &codedError{Code: codeLaunchFailed, Msg: fmt.Sprintf("couldn't start %s: %v", p.Name, why), Err: why}
 		return g.fail(p, ce), ce
 	}
