@@ -125,6 +125,25 @@ func TestKeepGuestsDigestCoversTheIdentity(t *testing.T) {
 	refusal(t, err)
 }
 
+// A digest must not drift between releases or refactors: a host may
+// confirm a refusal printed by the potato before an upgrade. The value is
+// what potato computed before the details moved into internal/stream.
+func TestKeepGuestsDigestIsStable(t *testing.T) {
+	d := audienceDetails{
+		AudienceChange: stream.AudienceChange{
+			Share: "game", KeyFile: "k",
+			Requested: shareRecordInfo{App: "fika", Target: "127.0.0.1", Ports: []endpoint{{Proto: "tcp", Port: 6969}}},
+			Open:      true, InviteHolders: true, Approved: []string{"aaaa"}, Blocked: []string{"bbbb"},
+			// The refusal's own digest is left out.
+			Digest: "0000000000000000",
+		},
+		identity: "nodekey:1", approvedKeys: []string{"nodekey:2"}, blockedKeys: []string{"nodekey:3"},
+	}
+	if got := d.digest(); got != "d71e5b1b77d4ad77" {
+		t.Errorf("digest = %s", got)
+	}
+}
+
 // Friend IDs abbreviate keys; the digest covers the full keys.
 func TestKeepGuestsDigestUsesFullKeys(t *testing.T) {
 	a := audienceDetails{AudienceChange: stream.AudienceChange{Approved: []string{"abcde"}, Blocked: []string{}}, approvedKeys: []string{"nodekey:1"}}

@@ -531,8 +531,11 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 	close(s.hostDone)
 	s.state.PendingFriends = []string{}
 	if failed(stopped, err, s.hostErr, s.hostEnded) {
+		// A coded error before the share went online is a refusal to
+		// start; one after it is just why the run ended.
+		refused := s.state.Host.Phase == PhaseStarting
 		s.state.Host = TunnelState{Phase: PhaseError, Message: exitMessage(s.hostErr, s.hostLast, err)}
-		if e := s.hostStopErr; e != nil && e.Code != "" {
+		if e := s.hostStopErr; refused && e != nil && e.Code != "" {
 			var keep string
 			s.state.HostRefusal, keep = describeRefusal(e)
 			if keep != "" {

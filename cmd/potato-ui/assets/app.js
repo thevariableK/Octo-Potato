@@ -316,7 +316,7 @@ function render(state) {
   els.sendHostCommand.disabled = !hostActive;
   renderPendingFriends(state.pendingFriends || []);
   els.hostShare.hidden = !state.hostShare;
-  els.hostShare.textContent = state.hostShare ? `Hosting saved share "${state.hostShare}".` : '';
+  els.hostShare.textContent = state.hostShare ? `Start hosting starts saved share "${state.hostShare}".` : '';
   renderRefusal(state.hostRefusal);
 
   // Only replace the box when the backend's invite changed (a clicked link,
@@ -376,12 +376,18 @@ els.startHost.addEventListener('click', () => {
 els.stopHost.addEventListener('click', () => {
   runAction(() => api.StopHost(), 'host');
 });
-els.keepAccess.addEventListener('click', () => {
-  runAction(() => api.KeepAccessAndStart(), 'host');
-});
-els.startAdopted.addEventListener('click', () => {
-  runAction(() => api.StartAdoptedShare(), 'host');
-});
+// The panel's starts hide it once the start begins; until then, a second
+// click would only be refused as "already running".
+async function startFromRefusal(button, call) {
+  button.disabled = true;
+  try {
+    await runAction(call, 'host');
+  } finally {
+    button.disabled = false;
+  }
+}
+els.keepAccess.addEventListener('click', () => startFromRefusal(els.keepAccess, () => api.KeepAccessAndStart()));
+els.startAdopted.addEventListener('click', () => startFromRefusal(els.startAdopted, () => api.StartAdoptedShare()));
 els.dismissRefusal.addEventListener('click', () => {
   runAction(() => api.DismissRefusal(), 'host');
 });

@@ -45,8 +45,8 @@ type AudienceView struct {
 // mode admits whoever holds the invite, so nobody is listed.
 const inviteHoldersNote = "Anyone with the existing invite can connect to the new destination unless you have blocked them."
 
-// describeRefusal turns a host run's stopped error into what the window
-// shows. keep is the -keep-guests digest that confirms an audience change,
+// describeRefusal turns the stopped error of a host run that never went
+// online into what the window shows. keep is the -keep-guests digest that confirms an audience change,
 // "" for any other refusal (or one whose details can't be read: the
 // window then shows the message and offers nothing it can't bind to).
 func describeRefusal(e *stream.Error) (r *HostRefusal, keep string) {
@@ -73,6 +73,9 @@ func describeRefusal(e *stream.Error) (r *HostRefusal, keep string) {
 		}
 		r.StartShare = d.Share
 		r.Advice = fmt.Sprintf("Start share %q to keep your invite and approved friends.", d.Share)
+	case "adopt-pending":
+		r.Title = "Moving your invite into a saved share is unfinished"
+		r.Advice = "Nothing was started. Finish or undo the move in a terminal, as the message says, then start again."
 	case "share-busy":
 		r.Title = "Already hosting outside this window"
 		r.Advice = "Another potato is hosting this share. Stop it there, then start again here."
@@ -88,7 +91,7 @@ func describeAudience(d stream.AudienceChange) *AudienceView {
 		Share:     "the default identity",
 		Recorded:  "unknown: nothing was recorded before",
 		Requested: describeService(d.Requested),
-		Friends:   append([]string{}, d.Approved...),
+		Friends:   []string{},
 		Blocked:   len(d.Blocked),
 	}
 	if d.Share != "" {
@@ -97,6 +100,9 @@ func describeAudience(d stream.AudienceChange) *AudienceView {
 	if d.Recorded != nil {
 		v.Recorded = describeService(*d.Recorded)
 	}
+	// Open mode admits whoever holds the invite, so a list of approved
+	// friends would understate who keeps access: list them only in
+	// approval mode.
 	switch {
 	case d.InviteHolders:
 		v.Who = inviteHoldersNote
@@ -104,6 +110,7 @@ func describeAudience(d stream.AudienceChange) *AudienceView {
 		v.Who = "No approved friends yet, but the new service would be shared with whoever you approve."
 	default:
 		v.Who = "These approved friends keep access:"
+		v.Friends = append(v.Friends, d.Approved...)
 	}
 	return v
 }

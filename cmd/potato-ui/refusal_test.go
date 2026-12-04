@@ -70,7 +70,7 @@ func TestAudienceChangeRefusal(t *testing.T) {
 		Blocked:   []string{"bbbb2222"},
 		Digest:    "0123456789abcdef",
 	}
-	ref := refuse(t, r, s, s.StartHost, &stream.Error{Code: "audience-change", Message: "asks first", Details: details(t, change)})
+	ref := refuse(t, r, s, s.StartHost, &stream.Error{Code: "audience-change", Message: "asks first: -keep-guests=" + change.Digest, Details: details(t, change)})
 	want := &AudienceView{
 		Share:     "the default identity",
 		Recorded:  "custom at 127.0.0.1 · TCP 7777",
@@ -82,11 +82,6 @@ func TestAudienceChangeRefusal(t *testing.T) {
 	if !reflect.DeepEqual(ref.Audience, want) {
 		t.Errorf("audience = %+v\nwant %+v", ref.Audience, want)
 	}
-	// The digest stays in the service: the window only offers the button.
-	if strings.Contains(string(details(t, s.State())), change.Digest) {
-		t.Error("the digest reached the window's state")
-	}
-
 	// Keep access and start confirms exactly that change, once.
 	if err := s.KeepAccessAndStart(); err != nil {
 		t.Fatalf("KeepAccessAndStart: %v", err)
@@ -104,7 +99,7 @@ func TestAudienceChangeRefusal(t *testing.T) {
 	// record the baseline is unknown.
 	change.InviteHolders, change.Recorded = true, nil
 	ref = refuse(t, r, s, s.StartHost, &stream.Error{Code: "audience-change", Message: "asks first", Details: details(t, change)})
-	if ref.Audience.Who != inviteHoldersNote || !strings.HasPrefix(ref.Audience.Recorded, "unknown") {
+	if ref.Audience.Who != inviteHoldersNote || len(ref.Audience.Friends) != 0 || !strings.HasPrefix(ref.Audience.Recorded, "unknown") {
 		t.Errorf("open audience = %+v", ref.Audience)
 	}
 	// Cancel changes nothing, and leaves nothing to confirm.
@@ -161,6 +156,40 @@ func TestAdoptedIdentityRefusal(t *testing.T) {
 	}
 }
 
+// Keep access and start confirms the change for the share that was
+// refused.
+func TestKeepAccessForASavedShare(t *testing.T) {
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	s.mu.Lock()
+	s.state.HostShare = "game"
+	s.mu.Unlock()
+	change := stream.AudienceChange{Share: "game", Approved: []string{}, Blocked: []string{}, Digest: "fedcba9876543210"}
+	refuse(t, r, s, s.StartHost, &stream.Error{Code: "audience-change", Message: "asks first", Details: details(t, change)})
+	if err := s.KeepAccessAndStart(); err != nil {
+		t.Fatalf("KeepAccessAndStart: %v", err)
+	}
+	if r.hostOpts != (HostOptions{Share: "game", KeepGuests: change.Digest}) {
+		t.Fatalf("opts = %+v", r.hostOpts)
+	}
+}
+
+// A coded error after the share went online isn't a refusal to start.
+func TestErrorAfterHostingIsNoRefusal(t *testing.T) {
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	if err := s.StartHost(); err != nil {
+		t.Fatal(err)
+	}
+	r.hostEvent(hostingEvent(testInvite(t)))
+	r.hostEvent(&stream.Stopped{Type: stream.TypeStopped, Error: &stream.Error{Code: "share-busy", Message: "lost the share"}})
+	r.hostProc.waitCh <- errors.New("exit status 1")
+	waitFor(t, "the error", func() bool { return s.State().Host.Phase == PhaseError })
+	if got := s.State(); got.HostRefusal != nil || got.Host.Message != "lost the share" {
+		t.Errorf("state = %+v", got)
+	}
+}
+
 func TestOtherRefusals(t *testing.T) {
 	r := &fakeRunner{}
 	s := NewPotatoService(Dependencies{Runner: r})
@@ -168,6 +197,7 @@ func TestOtherRefusals(t *testing.T) {
 		"share-busy":     "Stop it there",
 		"record-invalid": "Nothing was changed",
 		"record-too-new": "Nothing was changed",
+		"adopt-pending":  "Finish or undo",
 		// A code this window doesn't know: the CLI's message says it all.
 		"something-new": "",
 	} {
