@@ -65,8 +65,9 @@ func TestNoImplicitService(t *testing.T) {
 	wantCode(t, err, "no-service")
 }
 
-// An identity from before records keeps the ports it always shared, and
-// once recorded, repeats them with the invite untagged, as before.
+// A default identity from before records keeps the ports it always
+// shared, and once recorded, repeats them with the invite untagged, as
+// before.
 func TestOldIdentityKeepsItsPorts(t *testing.T) {
 	useConfigDir(t)
 	oldDefaultIdentity(t)
@@ -81,14 +82,53 @@ func TestOldIdentityKeepsItsPorts(t *testing.T) {
 	}
 	hs.Release()
 
-	// A scripted identity from before (a key file of its own) too.
-	kf := filepath.Join(t.TempDir(), "k.json")
-	if _, err := loadOrCreateKeys(kf, keysLoad); err != nil {
-		t.Fatal(err)
-	}
-	hs = start(t, shareOpts("", map[string]string{"key-file": kf}))
-	if hs.rec.portList() != "tcp 6969, udp 25565" || !hs.fikaDefaults {
-		t.Fatalf("scripted: %q fikaDefaults %v", hs.rec.portList(), hs.fikaDefaults)
+	// Another target isn't in the invite: it stays untagged.
+	hs = start(t, shareOpts("", map[string]string{"target": "192.168.1.5", "tcp": "6969", "udp": "25565"}))
+	hs.Release()
+	hs = start(t, shareOpts("", nil))
+	if hs.rec.Target.String() != "192.168.1.5" || hs.tag != "" {
+		t.Fatalf("other target: %v tag %q", hs.rec.Target, hs.tag)
 	}
 	hs.Release()
+}
+
+// A saved share, or a -key-file identity, has no ports it always shared:
+// without a record, it says what to share.
+func TestNoServiceForSharesAndScripts(t *testing.T) {
+	useConfigDir(t)
+	_, err := prepareHost(shareOpts("brandnew", nil))
+	wantCode(t, err, "no-service")
+	o := shareOpts("brandnew", nil)
+	o.mode = keysNew
+	_, err = prepareHost(o)
+	wantCode(t, err, "no-service")
+	if _, err := os.Stat(filepath.Join(shareDir("brandnew"), "host-key.json")); !os.IsNotExist(err) {
+		t.Fatal("a refused share start made an identity")
+	}
+	start(t, shareOpts("brandnew", map[string]string{"tcp": "7777"})).Release()
+	if hs := start(t, shareOpts("brandnew", nil)); hs.rec.portList() != "tcp 7777" {
+		t.Fatalf("share restart: %q", hs.rec.portList())
+	} else {
+		hs.Release()
+	}
+
+	// A scripted identity keeps no record, so even an existing one is asked.
+	kf := filepath.Join(t.TempDir(), "k.json")
+	start(t, shareOpts("", map[string]string{"key-file": kf, "tcp": "7777"})).Release()
+	_, err = prepareHost(shareOpts("", map[string]string{"key-file": kf}))
+	wantCode(t, err, "no-service")
+}
+
+// A default identity left only in its backup is listed, so the companion
+// doesn't take it for one that was never made.
+func TestBackupOnlyIdentityIsListed(t *testing.T) {
+	useConfigDir(t)
+	oldDefaultIdentity(t)
+	if err := os.Remove(defaultKeyFile()); err != nil {
+		t.Fatal(err)
+	}
+	infos, err := listShares()
+	if err != nil || len(infos) != 1 || !infos[0].Default {
+		t.Fatalf("listing: %+v, %v", infos, err)
+	}
 }

@@ -31,6 +31,10 @@ func useConfigDir(t *testing.T) string {
 }
 
 // shareOpts is `potato host -share name` plus the given flags.
+// ports is what a new share's first start says it shares: potato doesn't
+// guess.
+func ports() map[string]string { return map[string]string{"tcp": "6969", "udp": "25565"} }
+
 func shareOpts(name string, flags map[string]string) hostOpts {
 	o := hostOpts{target: "127.0.0.1", share: name, set: map[string]bool{}}
 	if name == "" {
@@ -159,9 +163,9 @@ func TestNamedShareRestartsSavedSettings(t *testing.T) {
 
 func TestSharesAreIndependent(t *testing.T) {
 	useConfigDir(t)
-	a := start(t, shareOpts("a", nil))
+	a := start(t, shareOpts("a", ports()))
 	defer a.Release()
-	b := start(t, shareOpts("b", nil)) // runs alongside a
+	b := start(t, shareOpts("b", ports())) // runs alongside a
 	defer b.Release()
 	if a.keys.Node.Public() == b.keys.Node.Public() {
 		t.Error("two shares got the same identity")
@@ -178,7 +182,7 @@ func TestSharesAreIndependent(t *testing.T) {
 func TestConcurrentStartRefused(t *testing.T) {
 	useConfigDir(t)
 	oldDefaultIdentity(t)
-	hs := start(t, shareOpts("game", nil))
+	hs := start(t, shareOpts("game", ports()))
 	_, err := prepareHost(shareOpts("game", nil))
 	wantCode(t, err, "share-busy")
 	legacy := start(t, shareOpts("", nil)) // a different identity isn't affected
@@ -230,7 +234,7 @@ func TestAudienceChanges(t *testing.T) {
 
 func TestOpenShareNeedsDecisionWithoutGuests(t *testing.T) {
 	useConfigDir(t)
-	start(t, shareOpts("lan", nil)).Release()
+	start(t, shareOpts("lan", ports())).Release()
 	o := shareOpts("lan", map[string]string{"target": "10.0.0.9"})
 	start(t, o).Release() // no guests, not open: nobody to protect
 	o = shareOpts("lan", map[string]string{"target": "10.0.0.8"})
@@ -283,7 +287,7 @@ func TestLegacyFirstUpgrade(t *testing.T) {
 
 func TestBadRecords(t *testing.T) {
 	useConfigDir(t)
-	start(t, shareOpts("game", nil)).Release()
+	start(t, shareOpts("game", ports())).Release()
 	p := filepath.Join(shareDir("game"), "share.json")
 	for body, code := range map[string]string{
 		`{"version": 1, "app": "custom", "target": "127.0.0.1", "ports": [`:                                                                      "record-invalid",
@@ -308,7 +312,7 @@ func TestBadRecords(t *testing.T) {
 
 func TestFailedRecordWriteSharesNothing(t *testing.T) {
 	useConfigDir(t)
-	start(t, shareOpts("game", nil)).Release()
+	start(t, shareOpts("game", ports())).Release()
 	p := filepath.Join(shareDir("game"), "share.json")
 	before, _ := os.ReadFile(p)
 
@@ -355,7 +359,7 @@ func TestScriptedModeKeepsNoRecord(t *testing.T) {
 		t.Errorf("second scripted start: %v", err)
 	}
 	hs.Release()
-	start(t, shareOpts("", map[string]string{"key-file": kf, "target": "10.0.0.2"})).Release()
+	start(t, shareOpts("", map[string]string{"key-file": kf, "target": "10.0.0.2", "tcp": "7777"})).Release()
 	if _, err := os.Stat(filepath.Join(filepath.Dir(kf), "share.json")); !os.IsNotExist(err) {
 		t.Error("scripted mode wrote a service record")
 	}
@@ -366,7 +370,7 @@ func TestSharesListIsReadOnly(t *testing.T) {
 	oldDefaultIdentity(t)
 	start(t, shareOpts("", nil)).Release()
 	start(t, shareOpts("idle", map[string]string{"tcp": "7777", "udp": ""})).Release()
-	running := start(t, shareOpts("busy", nil))
+	running := start(t, shareOpts("busy", ports()))
 	defer running.Release()
 	addGuest(t, running)
 	os.MkdirAll(shareDir("fresh"), 0o700) // created, never recorded
@@ -460,7 +464,7 @@ func TestSharesListIsReadOnly(t *testing.T) {
 
 func TestShareRemove(t *testing.T) {
 	useConfigDir(t)
-	hs := start(t, shareOpts("game", nil))
+	hs := start(t, shareOpts("game", ports()))
 	id := hs.keys.Node.Public()
 
 	err := removeShare("game", "game", nil, &bytes.Buffer{})
@@ -485,7 +489,7 @@ func TestShareRemove(t *testing.T) {
 	}
 
 	// The same name starts over with a new identity and no guests.
-	hs = start(t, shareOpts("game", nil))
+	hs = start(t, shareOpts("game", ports()))
 	defer hs.Release()
 	if hs.keys.Node.Public() == id || approvedCount(hs.store) != 0 {
 		t.Error("recreated share reused the old identity or guests")
@@ -512,7 +516,7 @@ func TestOneLockPerIdentity(t *testing.T) {
 	wantCode(t, err, "share-busy")
 	legacy.Release()
 
-	game := start(t, shareOpts("game", nil))
+	game := start(t, shareOpts("game", ports()))
 	_, err = prepareHost(shareOpts("", map[string]string{"key-file": filepath.Join(shareDir("game"), "host-key.json")}))
 	wantCode(t, err, "share-busy")
 	game.Release()
@@ -562,13 +566,17 @@ func TestLegacyBaselineIsTheDefaultService(t *testing.T) {
 
 func TestOpenShareWithoutRecord(t *testing.T) {
 	useConfigDir(t)
-	o := shareOpts("pub", nil)
+	o := shareOpts("pub", ports())
 	o.open = true
 	start(t, o).Release() // brand new: nobody has the invite yet
 	os.Remove(filepath.Join(shareDir("pub"), "share.json"))
+	// Without a record, a share says what it shares again.
 	o = shareOpts("pub", map[string]string{"target": "10.0.0.5"})
-	o.open = true
 	_, err := prepareHost(o)
+	wantCode(t, err, "no-service")
+	o = shareOpts("pub", map[string]string{"target": "10.0.0.5", "tcp": "6969", "udp": "25565"})
+	o.open = true
+	_, err = prepareHost(o)
 	wantCode(t, err, "audience-change")
 	if !strings.Contains(err.Error(), "anyone with the invite") {
 		t.Errorf("error doesn't name the open audience: %v", err)
@@ -579,7 +587,7 @@ func TestOpenShareWithoutRecord(t *testing.T) {
 
 func TestResendReminderSurvivesFailedStart(t *testing.T) {
 	useConfigDir(t)
-	start(t, shareOpts("game", nil)).Release()
+	start(t, shareOpts("game", ports())).Release()
 	hs := start(t, shareOpts("game", map[string]string{"udp": ""}))
 	hs.Release() // the tunnel never started: no invite shown
 	hs = start(t, shareOpts("game", nil))
@@ -623,7 +631,7 @@ func TestRelativeKeyFileFindsTheSameLock(t *testing.T) {
 	oldDefaultIdentity(t)
 	legacy := start(t, shareOpts("", nil))
 	defer legacy.Release()
-	game := start(t, shareOpts("game", nil))
+	game := start(t, shareOpts("game", ports()))
 	defer game.Release()
 	t.Chdir(configDir())
 	for _, kf := range []string{"host-key.json", filepath.Join("shares", "game", "host-key.json")} {
@@ -659,7 +667,7 @@ func TestScriptedModeStartsWhenItCantLock(t *testing.T) {
 
 func TestReturningToShownPortsNeedsNoReminder(t *testing.T) {
 	useConfigDir(t)
-	hs := start(t, shareOpts("game", nil))
+	hs := start(t, shareOpts("game", ports()))
 	hs.InviteShown()
 	hs.Release()
 	start(t, shareOpts("game", map[string]string{"tcp": "6969,7000"})).Release() // failed start
@@ -672,7 +680,7 @@ func TestReturningToShownPortsNeedsNoReminder(t *testing.T) {
 
 func TestRemovePromptDoesntHoldTheLock(t *testing.T) {
 	useConfigDir(t)
-	start(t, shareOpts("game", nil)).Release()
+	start(t, shareOpts("game", ports())).Release()
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
 	go func() { done <- removeShare("game", "", pr, io.Discard) }()

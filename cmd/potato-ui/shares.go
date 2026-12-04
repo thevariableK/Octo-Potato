@@ -364,7 +364,7 @@ func (s *PotatoService) RefreshShares() error {
 		// One this window just created isn't listed until it starts.
 		if name := s.state.HostShare; name != "" && s.hostCancel == nil && s.hostNew == (HostOptions{}) && !s.listedLocked(name) {
 			s.state.HostShare, forgot = "", true
-			s.state.SharesMessage = fmt.Sprintf("Share %q is gone, so Start hosting starts the default identity.", name)
+			s.state.SharesMessage = fmt.Sprintf("Share %q is gone, so Start hosting no longer starts it.", name)
 		}
 	}
 	state := s.snapshotLocked()

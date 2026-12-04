@@ -86,9 +86,10 @@ accepting connections. That only shows something is listening, not that it's
 the right app or that the app is ready. UDP ports can't be checked this way.
 
 potato serves any app, so it doesn't guess what to share: the first
-`potato host` needs `-app` or `-tcp`/`-udp` (`potato apps` lists the catalog),
-and refuses without them. After that, plain `potato host` shares what it
-shared last, and flags state the whole port set again. Giving only one of
+`potato host` (or `potato host -share <name>`) needs `-app` or `-tcp`/`-udp`
+(`potato apps` lists the catalog), and refuses without them. After that, a
+start without them shares what it shared last, and flags state the whole
+port set again. Giving only one of
 `-tcp` and `-udp` shares only that protocol. The invite carries the shared ports
 (`potato://join/tc...?v=1&tcp=7777&udp=7777`), so friends don't have to
 match them by hand.
@@ -219,8 +220,8 @@ state the whole port set. The first start after upgrading records those ports
 without asking. If that first start
 uses other ports or another `-target` and you have approved friends, potato
 asks for `-keep-guests` first. `-key-file`/`-friends` remain for scripts: they
-skip the record and you manage the guest list yourself; they can't be combined
-with `-share` or `-app`.
+skip the record, so every start gives `-tcp`/`-udp`, and you manage the guest
+list yourself; they can't be combined with `-share` or `-app`.
 
 Changes in this version:
 
@@ -232,8 +233,10 @@ Changes in this version:
   potato then shows plain addresses and doesn't touch the SPT launcher. Plain
   `potato host` on an identity from before this version still shares Fika's
   ports with an untagged invite, as before.
-- A new identity no longer defaults to Fika's ports: give `-app` or
+- A new identity or share no longer defaults to Fika's ports: give `-app` or
   `-tcp`/`-udp` on its first start (`potato host -app fika` for Fika).
+  `-key-file`/`-friends` starts, which keep no record, give `-tcp`/`-udp`
+  every time (`-tcp 6969 -udp 25565` for what they used to share).
 - Hosting Fika on other ports? To keep friends' launcher setup and your
   invite, move the identity into a share and bind it to Fika once:
   `potato share adopt fika`, then `potato host -app fika`. Binding keeps the

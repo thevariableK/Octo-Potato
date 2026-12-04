@@ -314,13 +314,14 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 		}
 	}
 	// Nothing says what to share: no -app and no ports. potato serves any
-	// app, so it doesn't guess. An identity that shared something keeps
-	// sharing it: the default identity repeats its record, and one from
-	// before records existed (or a -key-file one, which has none) the
-	// ports plain `potato host` always shared then. A new identity asks.
-	unset := o.share == "" && o.app == "" && !o.set["tcp"] && !o.set["udp"]
+	// app, so it doesn't guess. An identity with a record repeats it. The
+	// only other identity that starts is the default one from before
+	// records existed: it keeps the ports plain `potato host` always shared
+	// then. A new identity, a saved share without a record, or a -key-file
+	// one (which never has a record) asks.
+	unset := o.app == "" && !o.set["tcp"] && !o.set["udp"]
 	legacyReplay := unset && legacy && havePrev
-	if unset && !havePrev && (o.mode == keysNew || !identityExists(hs.keyFile)) {
+	if unset && !havePrev && (!legacy || o.mode == keysNew || !identityExists(hs.keyFile)) {
 		return nil, errNoService
 	}
 	// A named share repeats its saved service; flags change parts of it.
@@ -355,8 +356,9 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 		// launcher). Plain `potato host` sharing the old defaults stays
 		// untagged: its invites, from before tags, mean those ports.
 		hs.tag = appCustom
-	case legacyReplay && !hs.rec.equal(defaultRecord()):
-		// The default identity repeating ports it was given by hand.
+	case legacyReplay && !hs.rec.invitePorts().equal(defaultRecord().invitePorts()):
+		// The default identity repeating ports it was given by hand. Its
+		// target isn't in the invite, so another one keeps it untagged.
 		hs.tag = appCustom
 	}
 	if hs.recordPath != "" {
@@ -622,7 +624,9 @@ func listShares() ([]shareInfo, error) {
 		def             bool
 	}
 	var rows []row
-	if fileExists(defaultKeyFile()) || fileExists(filepath.Join(configDir(), "share.json")) {
+	// A default identity left only in its backup is listed too: plain
+	// `potato host` offers -restore for it.
+	if identityExists(defaultKeyFile()) || fileExists(filepath.Join(configDir(), "share.json")) {
 		rows = append(rows, row{"", legacyLockPath(), configDir(), true})
 	}
 	ents, err := os.ReadDir(sharesDir())
@@ -680,7 +684,7 @@ func runSharesCmd(args []string, out io.Writer) error {
 		defer fmt.Fprintln(out, note)
 	}
 	if len(infos) == 0 {
-		fmt.Fprintln(out, "No saved shares. `potato host -share <name>` creates one.")
+		fmt.Fprintln(out, "No saved shares. `potato host -share <name> -app <id>` (or -tcp/-udp) creates one.")
 		return nil
 	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
