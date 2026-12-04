@@ -67,6 +67,15 @@ func TestConsole(t *testing.T) {
 	}
 	expect("allow "+access.ID(bob)+" Bob Jones", "allowed Bob Jones")
 	expect("allow "+access.ID(bob)+" alice smith", "already called") // names stay unique
+	expect("name "+access.ID(bob)[:6]+" Robert  Jones", "renamed Robert Jones ("+access.ID(bob)+")")
+	expect("name robert jones Bob", "isn't an ID")
+	expect("name "+access.ID(bob), "usage")
+	expect("kick "+access.ID(bob), "blocked")
+	expect("name "+access.ID(bob)+" Bob", "isn't an allowed friend")
+	if store.Allow(bob) {
+		t.Fatal("naming a blocked friend let them in")
+	}
+	expect("help", "name <id> <name>")
 	expect("deny nobody", "error: no friend")
 	expect("allow", "error: which friend")
 	expect("dance", "unknown command")

@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/joinplan"
@@ -116,10 +118,23 @@ type UIState struct {
 	// JoinRefusal, when set, is why potato refused the last join, until
 	// the next join, a clicked link, an invite that can't be joined, or
 	// Dismiss.
-	JoinRefusal         *JoinRefusal `json:"joinRefusal,omitempty"`
-	PendingFriends      []string     `json:"pendingFriends"`
-	SettingsWarning     string       `json:"settingsWarning,omitempty"`
-	RegistrationWarning string       `json:"registrationWarning,omitempty"`
+	JoinRefusal    *JoinRefusal `json:"joinRefusal,omitempty"`
+	PendingFriends []string     `json:"pendingFriends"`
+	// Friends is the running host's guest list, from potato's latest
+	// snapshot, without pending requests: allowed and blocked friends,
+	// and those -open let in for this run.
+	Friends             []FriendRow `json:"friends"`
+	SettingsWarning     string      `json:"settingsWarning,omitempty"`
+	RegistrationWarning string      `json:"registrationWarning,omitempty"`
+}
+
+// FriendRow is a friend in the running host's guest list: their ID, the
+// name the host gave them, and their status (stream.GuestAllowed,
+// GuestBlocked or GuestOpen).
+type FriendRow struct {
+	ID     string `json:"id"`
+	Name   string `json:"name,omitempty"`
+	Status string `json:"status"`
 }
 
 // LogEntry is a process output line forwarded to the frontend.
@@ -276,6 +291,7 @@ func NewPotatoService(deps Dependencies) *PotatoService {
 		Host:              TunnelState{Phase: PhaseIdle},
 		Join:              TunnelState{Phase: PhaseIdle},
 		PendingFriends:    []string{},
+		Friends:           []FriendRow{},
 		Shares:            []ShareRow{},
 		Apps:              appOptions(),
 	}
@@ -307,6 +323,7 @@ func (s *PotatoService) snapshotLocked() UIState {
 	out := s.state
 	out.Themes = append([]ThemeOption(nil), s.state.Themes...)
 	out.PendingFriends = append([]string(nil), s.state.PendingFriends...)
+	out.Friends = append([]FriendRow(nil), s.state.Friends...)
 	return out
 }
 
@@ -476,13 +493,16 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 	case *stream.Guests:
 		// A whole new list: requests answered elsewhere (or typed in the
 		// console) lose their row, and ones the CLI didn't announce get one.
-		pending := []string{}
+		pending, friends := []string{}, []FriendRow{}
 		for _, g := range e.Guests {
-			if g.Status == stream.GuestPending {
+			switch g.Status {
+			case stream.GuestPending:
 				pending = append(pending, g.ID)
+			case stream.GuestAllowed, stream.GuestBlocked, stream.GuestOpen:
+				friends = append(friends, FriendRow{ID: g.ID, Name: g.Name, Status: g.Status})
 			}
 		}
-		s.state.PendingFriends = pending
+		s.state.PendingFriends, s.state.Friends = pending, friends
 	case *stream.Port:
 		if e.Accepting {
 			delete(s.hostDown, e.Address)
@@ -597,7 +617,7 @@ func (s *PotatoService) startHost(opts HostOptions) error {
 	s.hostLast, s.hostErr, s.hostEnded, s.hostDown = "", "", false, map[string]string{}
 	s.hostCommands, s.hostAcks = 0, map[string]chan *stream.Ack{}
 	s.state.Host = TunnelState{Phase: PhaseStarting, Run: id, Message: "starting potato host"}
-	s.state.PendingFriends = []string{}
+	s.state.PendingFriends, s.state.Friends = []string{}, []FriendRow{}
 	state := s.snapshotLocked()
 	s.mu.Unlock()
 	s.emit(state)
@@ -638,7 +658,7 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 	s.hostCancel = nil
 	s.hostProc = nil
 	close(s.hostDone)
-	s.state.PendingFriends = []string{}
+	s.state.PendingFriends, s.state.Friends = []string{}, []FriendRow{}
 	if failed(stopped, err, s.hostErr, s.hostEnded) {
 		// A coded error before the share went online is a refusal to
 		// start; one after it is just why the run ended.
@@ -772,12 +792,14 @@ func (s *PotatoService) SendHostCommand(run int64, command string) error {
 	return s.sendHostCommand(run, command)
 }
 
-func (s *PotatoService) answerFriend(run int64, id, verb string) error {
+// answerFriend runs verb on friend id in host run run, with any further
+// words (a new name).
+func (s *PotatoService) answerFriend(run int64, id, verb string, more ...string) error {
 	id = strings.TrimSpace(id)
-	if id == "" || strings.ContainsAny(id, " \t\r\n") {
+	if !friendIDPattern.MatchString(id) || strings.ContainsAny(id, " \t\r\n") {
 		return fmt.Errorf("invalid friend ID %q", id)
 	}
-	return s.sendHostCommand(run, verb+" "+id)
+	return s.sendHostCommand(run, strings.Join(append([]string{verb, id}, more...), " "))
 }
 
 // ApproveFriend approves a pending friend of host run run through the
@@ -789,6 +811,48 @@ func (s *PotatoService) ApproveFriend(run int64, id string) error {
 // DenyFriend denies a pending friend of host run run through the host CLI.
 func (s *PotatoService) DenyFriend(run int64, id string) error {
 	return s.answerFriend(run, id, "deny")
+}
+
+// KickFriend disconnects a friend of host run run and blocks them; Allow
+// (ApproveFriend) undoes it.
+func (s *PotatoService) KickFriend(run int64, id string) error {
+	return s.answerFriend(run, id, "kick")
+}
+
+// friendIDPattern is a friend ID as potato's guest lists give it, or a
+// prefix of one: hex only, so it can't carry a second word.
+var friendIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{1,64}$`)
+
+// maxFriendName bounds the name a host gives a friend, in characters.
+const maxFriendName = 40
+
+// RenameFriend gives an allowed friend of host run run a name, which
+// potato keeps with their approval.
+func (s *PotatoService) RenameFriend(run int64, id, name string) error {
+	name = strings.Join(strings.Fields(name), " ")
+	switch {
+	case name == "":
+		return errors.New("type a name")
+	case utf8.RuneCountInString(name) > maxFriendName:
+		return fmt.Errorf("a name has at most %d characters", maxFriendName)
+	case strings.IndexFunc(name, unicode.IsControl) >= 0:
+		return errors.New("a name can't hold control characters")
+	case friendIDPattern.MatchString(name):
+		// potato's rule: IDs and names are looked up alike.
+		return fmt.Errorf("%q looks like an ID: pick a name with a letter outside a to f", name)
+	}
+	s.mu.Lock()
+	allowed := slices.ContainsFunc(s.state.Friends, func(f FriendRow) bool {
+		return f.ID == id && f.Status == stream.GuestAllowed
+	})
+	s.mu.Unlock()
+	if !allowed {
+		// potato refuses too; this says so before asking.
+		return errors.New("only an allowed friend can be renamed")
+	}
+	// name finds the friend by ID only and renames only an allowed one,
+	// so a friend kicked meanwhile isn't let back in, unlike with allow.
+	return s.answerFriend(run, id, "name", name)
 }
 
 func (s *PotatoService) handleJoinLine(id int64, line string) {

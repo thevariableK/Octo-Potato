@@ -108,9 +108,10 @@ friend be83679794 wants to join. Type `allow be83679794 [name]` to let them in, 
 ```
 
 Console commands: `list`, `allow <id> [name]`, `deny <id>`, `kick <id>` (cuts
-them off and blocks them; `allow` undoes it), `help`. IDs can be shortened to
-any unique prefix, or replaced by the friend's name (names must be unique and
-can't look like an ID). Approvals are kept in `friends.json` next to the host
+them off and blocks them; `allow` undoes it), `name <id> <name>` (renames an
+allowed friend, found by ID only, and lets nobody in), `help`. IDs can be
+shortened to any unique prefix, or, except for `name`, replaced by the
+friend's name (names must be unique and can't look like an ID). Approvals are kept in `friends.json` next to the host
 key (`<name>.friends.json` for a custom `-key-file`), so friends only need
 approving once. The console reads from the terminal, so run `potato host` in
 one; without it, only `-open` lets new friends in. `potato host -open` skips
@@ -311,9 +312,10 @@ the tunnel engine: host and join actions run the `potato.exe` beside it, so
 approval persistence, reconnects, launcher setup, key recovery, and packet
 hardening stay in one implementation. The window adds confirmation-first link
 handling, invite/address copy buttons, a visible signal log, clickable
-approve/deny actions for pending friends, a host-console command box, a
-redacted field-test report to save from the log, and four themes (Ditherfield
-Sunset, Ember Glass, Dark Glass, Retro 95).
+approve/deny actions for pending friends, a friends list with kick, allow
+and rename, a host-console command box, a redacted field-test report to save
+from the log, and four themes (Ditherfield Sunset, Ember Glass, Dark Glass,
+Retro 95).
 
 Build both executables into the same directory:
 
