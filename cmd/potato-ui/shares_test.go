@@ -42,7 +42,7 @@ func TestShareRows(t *testing.T) {
 	if len(got) != 1 || got[0].Name != "" || got[0].Friends != "2 approved friends" || got[0].TCP != "6969" {
 		t.Errorf("default row: %+v", got)
 	}
-	if note := sharesNote(&lists.Adoption{Name: "game", Error: "adopt-pending"}); !strings.Contains(note, "potato share adopt game") {
+	if note := sharesNote(&lists.Adoption{Name: "game", Error: "adopt-pending"}); !strings.Contains(note, `share "game"`) || !strings.Contains(note, "Finish the move") {
 		t.Errorf("adoption note: %q", note)
 	}
 	if note := sharesNote(&lists.Adoption{Error: "adopt-conflict"}); !strings.Contains(note, "damaged") {
@@ -61,8 +61,10 @@ type fakeLister struct {
 	list  lists.Shares
 	err   error
 	calls int
-	// changeErr fails RemoveShare and AdoptShare.
+	// changeErr fails RemoveShare and AdoptShare; hold, when set, keeps
+	// RemoveShare running until it is closed.
 	changeErr error
+	hold      chan struct{}
 }
 
 func (l *fakeLister) Shares(context.Context) (lists.Shares, error) {

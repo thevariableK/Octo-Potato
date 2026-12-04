@@ -119,15 +119,35 @@ func (r *CLIProcessRunner) RemoveShare(ctx context.Context, name string) error {
 	return err
 }
 
-// AdoptShare runs `potato share adopt`, and returns the first line of its
-// report, which names no files.
+// AdoptShare runs `potato share adopt`, and returns what its report says
+// happened, which names no files: a cleared or undone earlier move, then
+// the move. Its advice on what to type in a terminal is left out.
 func (r *CLIProcessRunner) AdoptShare(ctx context.Context, name string) (string, error) {
 	out, err := r.capture(ctx, fmt.Sprintf("move the default identity into share %q", name), changeTimeout, "share", "adopt", name)
 	if err != nil {
 		return "", err
 	}
-	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
-	return strings.TrimSpace(line), nil
+	return adoptReport(string(out)), nil
+}
+
+// adoptReport keeps the lines of `potato share adopt`'s report that say
+// what it did; the first line if none does.
+func adoptReport(out string) string {
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(out, "\r\n", "\n")), "\n")
+	var said []string
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		for _, p := range []string{"Cleared ", "Undid ", "Finished ", "Moved "} {
+			if strings.HasPrefix(line, p) {
+				said = append(said, line)
+				break
+			}
+		}
+	}
+	if len(said) == 0 {
+		return strings.TrimSpace(lines[0])
+	}
+	return strings.Join(said, " ")
 }
 
 // ShareRow is a saved share as the Host screen lists it. The default
@@ -146,6 +166,10 @@ type ShareRow struct {
 	Friends string `json:"friends"`
 	// Problem says why its record can't be read, naming the file.
 	Problem string `json:"problem,omitempty"`
+	// CanMove says `potato share adopt` would move this row, the default
+	// identity, into a saved share: it has a readable record, and no
+	// other move is unfinished.
+	CanMove bool `json:"canMove,omitempty"`
 }
 
 // AppOption is a catalog app a new share can serve.
@@ -221,6 +245,7 @@ func shareRows(l lists.Shares) []ShareRow {
 		default:
 			row.Friends = fmt.Sprintf("%d approved friends", *sh.Friends)
 		}
+		row.CanMove = sh.Default && sh.Record != nil && l.Adoption == nil
 		switch {
 		case sh.Record != nil:
 			row = serviceRow(row, *sh.Record)
@@ -270,7 +295,7 @@ func sharesNote(a *lists.Adoption) string {
 	case a.Name == "":
 		return "A move of the default identity into a saved share was interrupted, and its notes are damaged. Run `potato share adopt` in a terminal to sort it out."
 	}
-	return fmt.Sprintf("Moving the default identity into share %q is unfinished. Run `potato share adopt %s` in a terminal to finish or undo it.", a.Name, a.Name)
+	return fmt.Sprintf("Moving the default identity into share %q is unfinished. Finish the move finishes it, or undoes it if it hadn't got far enough.", a.Name)
 }
 
 // RefreshShares reads the saved shares again. A failure is shown in the
@@ -353,6 +378,27 @@ func (s *PotatoService) SelectShare(name string) error {
 	return nil
 }
 
+// beginShareChange marks a removal or move as running, unless one already
+// is: Start hosting waits for it, so a share isn't started as it goes.
+// check, run under s.mu first, refuses the change. The returned end
+// clears the mark.
+func (s *PotatoService) beginShareChange(check func() error) (end func(), err error) {
+	s.mu.Lock()
+	if s.state.SharesBusy {
+		s.mu.Unlock()
+		return nil, errors.New("another share change is still running")
+	}
+	if err := check(); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	s.state.SharesBusy = true
+	state := s.snapshotLocked()
+	s.mu.Unlock()
+	s.emit(state)
+	return func() { s.update(func(state *UIState) { state.SharesBusy = false }) }, nil
+}
+
 // shareChangeFailed shows why a change failed in the shares panel, where
 // potato's words may name files, and returns an error that doesn't.
 func (s *PotatoService) shareChangeFailed(what string, err error) error {
@@ -368,17 +414,21 @@ func (s *PotatoService) RemoveShare(name, confirm string) error {
 	if s.deps.Shares == nil {
 		return errors.New("potato isn't available to remove shares")
 	}
-	s.mu.Lock()
-	listed, running := s.listedLocked(name), s.hostCancel != nil && s.state.HostShare == name
-	s.mu.Unlock()
-	switch {
-	case name == "" || !listed:
-		return errors.New("pick a saved share in the list to remove")
-	case confirm != name:
-		return errors.New("type the share's name to confirm removing it")
-	case running:
-		return errors.New("stop hosting it before removing it")
+	end, err := s.beginShareChange(func() error {
+		switch {
+		case name == "" || !s.listedLocked(name):
+			return errors.New("pick a saved share in the list to remove")
+		case confirm != name:
+			return errors.New("type the share's name to confirm removing it")
+		case s.hostCancel != nil && s.state.HostShare == name:
+			return errors.New("stop hosting it before removing it")
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
+	defer end()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*changeTimeout)
 	defer cancel()
 	if err := s.deps.Shares.RemoveShare(ctx, name); err != nil {
@@ -388,14 +438,12 @@ func (s *PotatoService) RemoveShare(name, confirm string) error {
 	s.update(func(state *UIState) {
 		state.SharesError = ""
 		state.SharesMessage = fmt.Sprintf("Removed share %q: its invites no longer work.", name)
-		if state.HostShare == name {
-			state.HostShare, forgot = "", true
+		// Nothing started meanwhile: starts wait for the change.
+		if state.HostShare == name && s.hostCancel == nil {
+			state.HostShare, s.hostApp, forgot = "", "", true
 		}
 	})
 	if forgot {
-		s.mu.Lock()
-		s.hostApp = ""
-		s.mu.Unlock()
 		s.saveSettings()
 	}
 	return s.RefreshShares()
@@ -412,12 +460,16 @@ func (s *PotatoService) AdoptShare(name string) error {
 	if !shareNamePattern.MatchString(name) {
 		return errors.New("a share name is 1-32 lowercase letters, digits, - or _, starting with a letter or digit")
 	}
-	s.mu.Lock()
-	hosting := s.hostCancel != nil && s.state.HostShare == ""
-	s.mu.Unlock()
-	if hosting {
-		return errors.New("stop hosting the default identity before moving it")
+	end, err := s.beginShareChange(func() error {
+		if s.hostCancel != nil && s.state.HostShare == "" {
+			return errors.New("stop hosting the default identity before moving it")
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
+	defer end()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*changeTimeout)
 	defer cancel()
 	report, err := s.deps.Shares.AdoptShare(ctx, name)

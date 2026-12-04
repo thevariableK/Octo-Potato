@@ -87,8 +87,10 @@ type UIState struct {
 	// SharesMessage reports the last change to the shares.
 	SharesMessage string `json:"sharesMessage,omitempty"`
 	// AdoptionPending says the shares panel can finish an interrupted
-	// move of the default identity.
+	// move of the default identity. SharesBusy says a share is being
+	// removed or moved: nothing starts until it is done.
 	AdoptionPending     bool        `json:"adoptionPending"`
+	SharesBusy          bool        `json:"sharesBusy"`
 	SharesNote          string      `json:"sharesNote,omitempty"`
 	Apps                []AppOption `json:"apps"`
 	Join                TunnelState `json:"join"`
@@ -140,7 +142,10 @@ type PotatoService struct {
 
 	// refreshMu runs one share listing at a time; refreshQueued says one
 	// is waiting for it, and closing that the window is closing.
-	refreshMu     sync.Mutex
+	refreshMu sync.Mutex
+	// settingsMu runs one settings save at a time, from reading what to
+	// save to recording what was saved.
+	settingsMu    sync.Mutex
 	refreshQueued atomic.Bool
 	closing       atomic.Bool
 
@@ -512,6 +517,10 @@ func (s *PotatoService) startHost(opts HostOptions) error {
 	if s.hostCancel != nil {
 		s.mu.Unlock()
 		return errors.New("hosting is already running")
+	}
+	if s.state.SharesBusy {
+		s.mu.Unlock()
+		return errors.New("wait for the share change to finish")
 	}
 	s.state.HostShare, s.hostApp = opts.Share, opts.App
 	s.state.HostRefusal = nil
@@ -918,29 +927,37 @@ func (s *PotatoService) SetTheme(theme string) error {
 	if !settings.ValidTheme(theme) {
 		return fmt.Errorf("invalid theme %q", theme)
 	}
-	if s.deps.Settings != nil {
-		s.mu.Lock()
-		share := s.savedShare
-		s.mu.Unlock()
-		if err := s.deps.Settings.Save(settings.Settings{Theme: theme, HostShare: share}); err != nil {
-			return err
-		}
+	if s.deps.Settings == nil {
+		s.update(func(state *UIState) { state.Theme = theme })
+		return nil
+	}
+	// The theme in the state changes only once saved, under settingsMu:
+	// a share saved meanwhile keeps it.
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	s.mu.Lock()
+	share := s.savedShare
+	s.mu.Unlock()
+	if err := s.deps.Settings.Save(settings.Settings{Theme: theme, HostShare: share}); err != nil {
+		return err
 	}
 	s.update(func(state *UIState) {
 		state.Theme = theme
-		if s.deps.Settings != nil {
-			state.SettingsWarning = ""
-		}
+		state.SettingsWarning = ""
 	})
 	return nil
 }
 
 // saveSettings remembers the host share for the next time the window
 // opens. Saving it can fail without stopping anything; the window says so.
+// Saves run one at a time, so the last one holds the latest share and
+// theme.
 func (s *PotatoService) saveSettings() {
 	if s.deps.Settings == nil {
 		return
 	}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	s.mu.Lock()
 	theme, share := s.state.Theme, s.state.HostShare
 	if share == s.savedShare {

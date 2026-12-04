@@ -357,7 +357,7 @@ function shareActionForm(share, hostActive) {
   go.type = 'submit';
   go.className = remove ? 'small danger' : 'primary small';
   go.textContent = remove ? 'Remove for good' : 'Move';
-  go.disabled = hostActive || shareActionBusy;
+  go.disabled = hostActive || shareActionBusy || !!currentState.sharesBusy;
   const cancel = document.createElement('button');
   cancel.type = 'button';
   cancel.className = 'small';
@@ -401,7 +401,7 @@ function shareActionButton(text, action, hostActive) {
   button.type = 'button';
   button.className = 'small';
   button.textContent = text;
-  button.disabled = hostActive || shareActionBusy;
+  button.disabled = hostActive || shareActionBusy || !!currentState.sharesBusy;
   button.addEventListener('click', () => {
     shareAction = { ...action, text: '' };
     render(currentState);
@@ -413,6 +413,9 @@ function shareActionButton(text, action, hostActive) {
 // starts. Another can be picked only while nothing is hosted.
 function renderShares(state, hostActive) {
   const shares = state.shares || [];
+  // The confirmation form is built again: keep the caret where it was.
+  const typing = els.shareList.querySelector('.share-action input');
+  const caret = typing && document.activeElement === typing ? [typing.selectionStart, typing.selectionEnd] : null;
   els.shareList.textContent = '';
   for (const share of shares) {
     const row = document.createElement('div');
@@ -447,7 +450,7 @@ function renderShares(state, hostActive) {
     if (share.name) {
       action = { kind: 'remove', name: share.name };
       buttons.append(shareActionButton('Remove…', action, hostActive));
-    } else if (share.status !== 'moved' && share.status !== 'not created yet') {
+    } else if (share.canMove) {
       action = { kind: 'move', name: '' };
       buttons.append(shareActionButton('Move into a share…', action, hostActive));
     }
@@ -457,6 +460,11 @@ function renderShares(state, hostActive) {
       els.shareList.append(shareActionForm(share, hostActive));
     }
   }
+  const input = els.shareList.querySelector('.share-action input');
+  if (input && caret) {
+    input.focus();
+    input.setSelectionRange(caret[0], caret[1]);
+  }
   els.sharesError.hidden = !state.sharesError;
   els.sharesError.textContent = state.sharesError || '';
   els.sharesNote.hidden = !state.sharesNote;
@@ -464,9 +472,9 @@ function renderShares(state, hostActive) {
   els.sharesMessage.hidden = !state.sharesMessage;
   els.sharesMessage.textContent = state.sharesMessage || '';
   els.resumeAdoption.hidden = !state.adoptionPending;
-  els.resumeAdoption.disabled = hostActive;
+  els.resumeAdoption.disabled = hostActive || !!state.sharesBusy;
   els.newShareToggle.disabled = hostActive;
-  els.createShare.disabled = hostActive || creatingShare;
+  els.createShare.disabled = hostActive || creatingShare || !!state.sharesBusy;
   els.sharesLoading.hidden = shares.length > 0 || !!state.sharesError;
 
   // The app list is the catalog; fill it once, keeping the choice.
@@ -500,7 +508,7 @@ function render(state) {
   renderTunnel('join', state.join || { phase: 'idle' });
 
   const hostActive = activePhase(state.host?.phase);
-  els.startHost.disabled = hostActive;
+  els.startHost.disabled = hostActive || !!state.sharesBusy;
   els.stopHost.disabled = !hostActive;
   setSecret(els.hostInvite, state.host?.invite || '', 'Start hosting to generate an invite.');
   els.copyInvite.disabled = !state.host?.invite;
