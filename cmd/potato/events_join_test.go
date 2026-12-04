@@ -1,18 +1,25 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net"
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/tailscale/tailcat"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tstest/integration"
+	"tailscale.com/types/key"
 
+	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/forward"
 	"github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/session"
 	"github.com/thevariableK/Octo-Potato/internal/stream"
@@ -61,6 +68,9 @@ func TestForwardingEvent(t *testing.T) {
 // ends the stream with a clean stop. Refusals carry stable codes.
 func TestJoinEvents(t *testing.T) {
 	useConfigDir(t)
+	prevEvery := qualityEvery
+	qualityEvery = 50 * time.Millisecond
+	t.Cleanup(func() { qualityEvery = prevEvery })
 	dm := integration.RunDERPAndSTUN(t, t.Logf, "127.0.0.1")
 	var logs syncBuffer
 	prev := log.Writer()
@@ -97,6 +107,11 @@ func TestJoinEvents(t *testing.T) {
 	fwd := r.next(t, "forwarding", nil)
 	if fmt.Sprint(fwd["addresses"]) != "[map[address:127.0.0.1:"+port+" port:"+port+" proto:tcp]]" {
 		t.Errorf("forwarding: %v", fwd)
+	}
+	// Quality reports follow while forwarding, without addresses.
+	q := r.next(t, "quality", nil)
+	if q["intervalMs"] != float64(50) || fmt.Sprint(q["udp"]) != "[]" || q["path"] != nil {
+		t.Errorf("quality: %v", q)
 	}
 
 	// The companion stops the join by closing stdin.
@@ -153,4 +168,94 @@ func TestJoinEvents(t *testing.T) {
 		})
 	}
 
+}
+
+// statsSeq gives its values in turn, then the last one again.
+type statsSeq struct {
+	mu     sync.Mutex
+	values []forward.Stats
+}
+
+func (f *statsSeq) Stats() forward.Stats {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v := f.values[0]
+	if len(f.values) > 1 {
+		f.values = f.values[1:]
+	}
+	return v
+}
+
+// reportQuality sends each UDP port's traffic in the interval, and the
+// latency only for a working path.
+func TestReportQuality(t *testing.T) {
+	prevEvery := qualityEvery
+	qualityEvery = 20 * time.Millisecond
+	t.Cleanup(func() { qualityEvery = prevEvery })
+	var out syncBuffer
+	ev := newEvents(&out)
+	u := &statsSeq{values: []forward.Stats{
+		{Sent: 10, Received: 8, QueueDrops: 1, Flows: 1},
+		{Sent: 110, Received: 58, QueueDrops: 3, Oversize: 1, DialFailures: 2, Flows: 2},
+	}}
+	status := func() session.Status { return session.Status{State: session.Direct, Latency: 23 * time.Millisecond} }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		reportQuality(ctx, ev, status, []uint16{34197}, []interface{ Stats() forward.Stats }{u})
+	}()
+	var q stream.Quality
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		if lines[0] != "" {
+			if err := json.Unmarshal([]byte(lines[0]), &q); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	want := stream.UDPTraffic{Port: 34197, Sent: 100, Received: 50, Dropped: 3, DialFailures: 2, Flows: 2}
+	if q.Type != stream.TypeQuality || q.State != "direct" || q.LatencyMs != 23 || q.IntervalMs != 20 || len(q.UDP) != 1 || q.UDP[0] != want {
+		t.Fatalf("quality: %+v", q)
+	}
+}
+
+type statusOf struct{ st *ipnstate.Status }
+
+func (s statusOf) Status() *ipnstate.Status { return s.st }
+
+// The host's peers event says how each friend whose tunnel is up is
+// reached, by ID, without addresses; friends never connected are left
+// out.
+func TestPeersEvent(t *testing.T) {
+	store, _ := access.Load("", false, nil)
+	direct, relayed, never := key.NewNode().Public(), key.NewNode().Public(), key.NewNode().Public()
+	st := &ipnstate.Status{Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+		direct:  {PublicKey: direct, CurAddr: "198.51.100.7:41641", RxBytes: 100, TxBytes: 200, LastHandshake: time.Now()},
+		relayed: {PublicKey: relayed, Relay: "nyc", RxBytes: 5, TxBytes: 6, LastHandshake: time.Now()},
+		never:   {PublicKey: never},
+	}}
+	var out syncBuffer
+	logPeers(statusOf{st}, store, newEvents(&out))
+	if strings.Contains(out.String(), "198.51.100.7") || strings.Contains(out.String(), "nyc") {
+		t.Errorf("the event names an address: %s", out.String())
+	}
+	var ev stream.Peers
+	if err := json.Unmarshal([]byte(out.String()), &ev); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]stream.PeerTraffic{
+		access.ID(direct):  {ID: access.ID(direct), Path: stream.PathDirect, RxBytes: 100, TxBytes: 200},
+		access.ID(relayed): {ID: access.ID(relayed), Path: stream.PathRelayed, RxBytes: 5, TxBytes: 6},
+	}
+	if ev.Type != stream.TypePeers || len(ev.Peers) != 2 || ev.Peers[0] != want[ev.Peers[0].ID] || ev.Peers[1] != want[ev.Peers[1].ID] || ev.Peers[0].ID > ev.Peers[1].ID {
+		t.Fatalf("peers: %+v", ev)
+	}
+	// Without -events json nothing is written.
+	logPeers(statusOf{st}, store, nil)
 }

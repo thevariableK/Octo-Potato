@@ -98,6 +98,8 @@ const els = {
   joinDot: $('joinDot'),
   joinPhase: $('joinPhase'),
   joinMessage: $('joinMessage'),
+  joinQualityRow: $('joinQualityRow'),
+  joinQuality: $('joinQuality'),
   joinRefusalPanel: $('joinRefusalPanel'),
   joinRefusalTitle: $('joinRefusalTitle'),
   joinRefusalMessage: $('joinRefusalMessage'),
@@ -226,6 +228,28 @@ function currentPreview() {
 // renderLaunch offers to start the invite's game once the join forwards,
 // for a game potato can start. Errors may name files: they show here, not
 // in the log.
+// renderQuality shows the join's latest connection report: path, ping
+// and each UDP port's packets, with a warning colour when packets were
+// dropped.
+function renderQuality(join) {
+  const shown = join.phase === 'ready' && !!join.quality;
+  els.joinQualityRow.hidden = !shown;
+  els.joinQuality.textContent = shown ? join.quality : '';
+  els.joinQuality.classList.toggle('warning-text', shown && !!join.qualityWarn);
+}
+
+// byteSize says n bytes for people: 1.2 MB.
+function byteSize(n) {
+  const units = ['bytes', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  let v = n;
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  return i === 0 ? `${v} bytes` : `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+}
+
 function renderLaunch(state) {
   const j = state.join || {};
   const game = j.launchApp || '';
@@ -434,6 +458,14 @@ function renderFriends(friends, run) {
     status.className = `friend-status ${friend.status}`;
     status.textContent = friendStatus[friend.status] || friend.status;
     who.append(name, id, status);
+    if (friend.path) {
+      // potato's peers report: how this PC reaches them, and what the
+      // tunnel carried since it started.
+      const traffic = document.createElement('span');
+      traffic.className = 'friend-traffic';
+      traffic.textContent = `${friend.path} · received ${byteSize(friend.rxBytes || 0)}, sent ${byteSize(friend.txBytes || 0)}`;
+      who.append(traffic);
+    }
     if (friend.status === 'blocked') {
       actions.append(button('Allow', true, () => api.ApproveFriend(run, friend.id)));
     } else {
@@ -747,6 +779,7 @@ function render(state) {
 
   renderTunnel('host', state.host || { phase: 'idle' });
   renderTunnel('join', state.join || { phase: 'idle' });
+  renderQuality(state.join || {});
 
   const hostActive = activePhase(state.host?.phase);
   els.startHost.disabled = hostActive || !!state.sharesBusy;

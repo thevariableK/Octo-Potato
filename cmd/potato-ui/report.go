@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/thevariableK/Octo-Potato/internal/compat"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 // A field-test report is what a tester saves after trying a share or a
@@ -150,6 +151,9 @@ func (s *PotatoService) fieldReport(now time.Time) string {
 	if r := st.HostRefusal; r != nil {
 		fmt.Fprintf(&b, "  refused: %s\n", red(r.Title+" ("+r.Code+")"))
 	}
+	if paths := friendPaths(st.Friends); paths != "" {
+		fmt.Fprintf(&b, "  friends connected: %s\n", paths)
+	}
 	join := tunnelSummary(st.Join)
 	if p := plan.Profile; p != nil && st.Join.Phase != PhaseIdle {
 		join += "; app " + p.ID
@@ -157,6 +161,9 @@ func (s *PotatoService) fieldReport(now time.Time) string {
 	fmt.Fprintf(&b, "Joining: %s\n", red(join))
 	if st.Join.LaunchApp != "" {
 		fmt.Fprintf(&b, "  game: %s\n", red(st.Join.LaunchApp+", "+cmp.Or(st.Join.Launch, "not started")))
+	}
+	if st.Join.Quality != "" {
+		fmt.Fprintf(&b, "  connection: %s\n", red(st.Join.Quality))
 	}
 	if r := st.JoinRefusal; r != nil {
 		fmt.Fprintf(&b, "  refused: %s\n", red(r.Title+" ("+r.Code+")"))
@@ -273,4 +280,22 @@ func redactName(text, name string) string {
 	}
 	b.WriteString(text[last:])
 	return b.String()
+}
+
+// friendPaths counts the friends whose tunnel is up, by path, without
+// saying who: "2 (1 direct, 1 relayed)".
+func friendPaths(friends []FriendRow) string {
+	var direct, relayed int
+	for _, f := range friends {
+		switch f.Path {
+		case stream.PathDirect:
+			direct++
+		case stream.PathRelayed:
+			relayed++
+		}
+	}
+	if direct+relayed == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d (%d direct, %d relayed)", direct+relayed, direct, relayed)
 }

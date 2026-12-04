@@ -759,6 +759,8 @@ button.danger { border-color: var(--danger); color: var(--danger); }
 .friend-who strong { color: var(--text); overflow-wrap: anywhere; }
 .friend-status { font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.75; }
 .friend-status.blocked { color: var(--warning); opacity: 1; }
+.friend-traffic { font-size: 11px; opacity: 0.8; }
+.detail.wide { grid-column: 1 / -1; }
 .friend-name-input {
   min-width: 0;
   color: var(--text);
