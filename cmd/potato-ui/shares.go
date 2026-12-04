@@ -18,28 +18,44 @@ import (
 	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
-// Lister reads the CLI's saved shares. The list holds paths into the
-// user's home folder, so it is captured, never copied to the visible log.
-type Lister interface {
+// ShareStore lists the CLI's saved shares and changes them. The list, and
+// what potato says while changing them, hold paths into the user's home
+// folder: all of it is captured, never copied to the visible log.
+type ShareStore interface {
 	Shares(ctx context.Context) (lists.Shares, error)
+	// RemoveShare deletes a stopped share: its identity, so its invites
+	// stop working for good, and its guest list.
+	RemoveShare(ctx context.Context, name string) error
+	// AdoptShare moves the default identity into a new share, or finishes
+	// or undoes an interrupted move into it. It returns potato's report.
+	AdoptShare(ctx context.Context, name string) (string, error)
 }
 
-// listTimeout bounds `potato shares -json`; maxListOutput bounds what is
-// read of it.
+// listTimeout bounds `potato shares -json`, and changeTimeout a change;
+// maxListOutput bounds what is read of either.
 const (
 	listTimeout   = 10 * time.Second
+	changeTimeout = 30 * time.Second
 	maxListOutput = 1 << 20
 )
 
-// Shares runs `potato shares -json`. An error may quote potato's own
-// message, which can name files: show it in the window, not the log.
-func (r *CLIProcessRunner) Shares(ctx context.Context) (lists.Shares, error) {
+// cliError is a capture-only command's failure: Code is potato's stable
+// code, if any, and Message its own words, which may name files.
+type cliError struct {
+	What, Code, Message string
+}
+
+func (e *cliError) Error() string { return "couldn't " + e.What + ": " + e.Message }
+
+// capture runs potato with args after the compatibility check and returns
+// its stdout. what says what it does, for errors.
+func (r *CLIProcessRunner) capture(ctx context.Context, what string, timeout time.Duration, args ...string) ([]byte, error) {
 	if err := r.compat.ensure(ctx, r.Path, r.prefix); err != nil {
-		return lists.Shares{}, err
+		return nil, err
 	}
-	qctx, cancel := context.WithTimeout(ctx, listTimeout)
+	qctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(qctx, r.Path, append(append([]string(nil), r.prefix...), "shares", "-json")...)
+	cmd := exec.CommandContext(qctx, r.Path, append(append([]string(nil), r.prefix...), args...)...)
 	hideConsole(cmd)
 	out, errOut := &cappedBuffer{max: maxListOutput}, &cappedBuffer{}
 	cmd.Stdout, cmd.Stderr = out, errOut
@@ -48,18 +64,47 @@ func (r *CLIProcessRunner) Shares(ctx context.Context) (lists.Shares, error) {
 	name := filepath.Base(r.Path)
 	switch {
 	case ctx.Err() != nil:
-		return lists.Shares{}, ctx.Err()
+		return nil, ctx.Err()
 	case qctx.Err() != nil:
-		return lists.Shares{}, fmt.Errorf("couldn't list the saved shares: %s didn't answer within %v", name, listTimeout)
+		return nil, &cliError{What: what, Message: fmt.Sprintf("%s didn't answer within %v", name, timeout)}
 	case runErr != nil:
-		if msg := firstLine(errOut.Bytes()); msg != "" {
-			return lists.Shares{}, fmt.Errorf("couldn't list the saved shares: %s", msg)
+		code, msg := potatoError(errOut.Bytes())
+		if msg == "" {
+			msg = fmt.Sprintf("%s failed (%v)", name, runErr)
 		}
-		return lists.Shares{}, fmt.Errorf("couldn't list the saved shares: %s failed (%v)", name, runErr)
+		return nil, &cliError{What: what, Code: code, Message: msg}
 	}
+	return out.Bytes(), nil
+}
+
+// logTime and errorCode match potato's last stderr line: its log time,
+// then the error, which ends with " [code]" when it has one.
+var (
+	logTime   = regexp.MustCompile(`^\d{2}:\d{2}:\d{2} `)
+	errorCode = regexp.MustCompile(` \[([a-z0-9-]+)\]$`)
+)
+
+// potatoError reads why potato failed from its stderr: the last line.
+func potatoError(stderr []byte) (code, msg string) {
+	lines := strings.Split(strings.TrimSpace(string(stderr)), "\n")
+	msg = logTime.ReplaceAllString(strings.TrimSpace(lines[len(lines)-1]), "")
+	if m := errorCode.FindStringSubmatch(msg); m != nil {
+		code, msg = m[1], strings.TrimSuffix(msg, m[0])
+	}
+	return code, msg
+}
+
+// Shares runs `potato shares -json`. An error may quote potato's own
+// message, which can name files: show it in the window, not the log.
+func (r *CLIProcessRunner) Shares(ctx context.Context) (lists.Shares, error) {
+	out, err := r.capture(ctx, "list the saved shares", listTimeout, "shares", "-json")
+	if err != nil {
+		return lists.Shares{}, err
+	}
+	name := filepath.Base(r.Path)
 	var l lists.Shares
-	if err := json.Unmarshal(out.Bytes(), &l); err != nil {
-		return lists.Shares{}, fmt.Errorf("couldn't read %s's share list (%d bytes)", name, out.Len())
+	if err := json.Unmarshal(out, &l); err != nil {
+		return lists.Shares{}, fmt.Errorf("couldn't read %s's share list (%d bytes)", name, len(out))
 	}
 	if l.Schema != lists.Schema {
 		return lists.Shares{}, fmt.Errorf("%s lists shares in format %d, and this window reads %d: install both from the same release", name, l.Schema, lists.Schema)
@@ -67,9 +112,22 @@ func (r *CLIProcessRunner) Shares(ctx context.Context) (lists.Shares, error) {
 	return l, nil
 }
 
-func firstLine(b []byte) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
-	return strings.TrimSpace(line)
+// RemoveShare runs `potato share remove`, confirmed: the window asked for
+// the share's name already.
+func (r *CLIProcessRunner) RemoveShare(ctx context.Context, name string) error {
+	_, err := r.capture(ctx, fmt.Sprintf("remove share %q", name), changeTimeout, "share", "remove", "-confirm", name, name)
+	return err
+}
+
+// AdoptShare runs `potato share adopt`, and returns the first line of its
+// report, which names no files.
+func (r *CLIProcessRunner) AdoptShare(ctx context.Context, name string) (string, error) {
+	out, err := r.capture(ctx, fmt.Sprintf("move the default identity into share %q", name), changeTimeout, "share", "adopt", name)
+	if err != nil {
+		return "", err
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	return strings.TrimSpace(line), nil
 }
 
 // ShareRow is a saved share as the Host screen lists it. The default
@@ -220,7 +278,7 @@ func sharesNote(a *lists.Adoption) string {
 // and returned errors go to the visible log. Until a listing succeeds
 // there are no rows.
 func (s *PotatoService) RefreshShares() error {
-	if s.deps.Lister == nil {
+	if s.deps.Shares == nil {
 		return nil
 	}
 	s.refreshMu.Lock()
@@ -229,18 +287,34 @@ func (s *PotatoService) RefreshShares() error {
 	s.refreshQueued.Store(false)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*listTimeout)
 	defer cancel()
-	l, err := s.deps.Lister.Shares(ctx)
+	l, err := s.deps.Shares.Shares(ctx)
 	s.mu.Lock()
+	forgot := false
 	if err != nil {
 		s.state.SharesError = err.Error()
 	} else {
 		s.state.SharesError = ""
 		s.state.Shares = shareRows(l)
 		s.state.SharesNote = sharesNote(l.Adoption)
+		s.pendingAdoption = ""
+		if l.Adoption != nil {
+			s.pendingAdoption = l.Adoption.Name
+		}
+		s.state.AdoptionPending = s.pendingAdoption != ""
+		// A remembered share that is gone (removed in a terminal, say)
+		// would be made again from scratch: start the default instead.
+		// One this window just created isn't listed until it starts.
+		if name := s.state.HostShare; name != "" && s.hostCancel == nil && s.hostApp == "" && !s.listedLocked(name) {
+			s.state.HostShare, forgot = "", true
+			s.state.SharesMessage = fmt.Sprintf("Share %q is gone, so Start hosting starts the default identity.", name)
+		}
 	}
 	state := s.snapshotLocked()
 	s.mu.Unlock()
 	s.emit(state)
+	if forgot {
+		s.saveSettings()
+	}
 	return nil
 }
 
@@ -248,25 +322,22 @@ func (s *PotatoService) RefreshShares() error {
 // run's state changed: one refresh at most waits behind the running one,
 // and none starts once the window is closing.
 func (s *PotatoService) refreshSharesLater() {
-	if s.deps.Lister == nil || s.closing.Load() || !s.refreshQueued.CompareAndSwap(false, true) {
+	if s.deps.Shares == nil || s.closing.Load() || !s.refreshQueued.CompareAndSwap(false, true) {
 		return
 	}
 	go s.RefreshShares()
 }
 
-// SelectShare picks the share Start hosting starts: "" is the default
-// identity.
+// SelectShare picks the share Start hosting starts, now and next time the
+// window opens: "" is the default identity.
 func (s *PotatoService) SelectShare(name string) error {
 	s.mu.Lock()
-	defer func() {
-		state := s.snapshotLocked()
-		s.mu.Unlock()
-		s.emit(state)
-	}()
 	if s.hostCancel != nil {
+		s.mu.Unlock()
 		return errors.New("stop hosting before picking another share")
 	}
 	if name != "" && !s.listedLocked(name) {
+		s.mu.Unlock()
 		return fmt.Errorf("there's no saved share %q; refresh the list", name)
 	}
 	s.state.HostShare, s.hostApp = name, ""
@@ -275,7 +346,113 @@ func (s *PotatoService) SelectShare(name string) error {
 	if s.state.Host.Phase == PhaseError {
 		s.state.Host = TunnelState{Phase: PhaseIdle}
 	}
+	state := s.snapshotLocked()
+	s.mu.Unlock()
+	s.emit(state)
+	s.saveSettings()
 	return nil
+}
+
+// shareChangeFailed shows why a change failed in the shares panel, where
+// potato's words may name files, and returns an error that doesn't.
+func (s *PotatoService) shareChangeFailed(what string, err error) error {
+	s.update(func(state *UIState) {
+		state.SharesError, state.SharesMessage = err.Error(), ""
+	})
+	return fmt.Errorf("couldn't %s; the Shares panel says why", what)
+}
+
+// RemoveShare deletes a stopped saved share: its identity, so its invites
+// stop working for good, and its guest list. confirm must repeat the name.
+func (s *PotatoService) RemoveShare(name, confirm string) error {
+	if s.deps.Shares == nil {
+		return errors.New("potato isn't available to remove shares")
+	}
+	s.mu.Lock()
+	listed, running := s.listedLocked(name), s.hostCancel != nil && s.state.HostShare == name
+	s.mu.Unlock()
+	switch {
+	case name == "" || !listed:
+		return errors.New("pick a saved share in the list to remove")
+	case confirm != name:
+		return errors.New("type the share's name to confirm removing it")
+	case running:
+		return errors.New("stop hosting it before removing it")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*changeTimeout)
+	defer cancel()
+	if err := s.deps.Shares.RemoveShare(ctx, name); err != nil {
+		return s.shareChangeFailed(fmt.Sprintf("remove share %q", name), err)
+	}
+	forgot := false
+	s.update(func(state *UIState) {
+		state.SharesError = ""
+		state.SharesMessage = fmt.Sprintf("Removed share %q: its invites no longer work.", name)
+		if state.HostShare == name {
+			state.HostShare, forgot = "", true
+		}
+	})
+	if forgot {
+		s.mu.Lock()
+		s.hostApp = ""
+		s.mu.Unlock()
+		s.saveSettings()
+	}
+	return s.RefreshShares()
+}
+
+// AdoptShare moves the default identity into a new saved share, with its
+// invite and friends, and hosts that share from then on. For an
+// interrupted move into name, potato finishes or undoes it.
+func (s *PotatoService) AdoptShare(name string) error {
+	if s.deps.Shares == nil {
+		return errors.New("potato isn't available to move the identity")
+	}
+	name = strings.TrimSpace(name)
+	if !shareNamePattern.MatchString(name) {
+		return errors.New("a share name is 1-32 lowercase letters, digits, - or _, starting with a letter or digit")
+	}
+	s.mu.Lock()
+	hosting := s.hostCancel != nil && s.state.HostShare == ""
+	s.mu.Unlock()
+	if hosting {
+		return errors.New("stop hosting the default identity before moving it")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*changeTimeout)
+	defer cancel()
+	report, err := s.deps.Shares.AdoptShare(ctx, name)
+	if err != nil {
+		return s.shareChangeFailed(fmt.Sprintf("move the default identity into share %q", name), err)
+	}
+	s.update(func(state *UIState) {
+		state.SharesError, state.SharesMessage = "", report
+	})
+	s.RefreshShares()
+	// Host the share it moved to, unless the move was only undone.
+	s.mu.Lock()
+	moved := s.listedLocked(name) && s.hostCancel == nil
+	if moved {
+		s.state.HostShare, s.hostApp = name, ""
+	}
+	state := s.snapshotLocked()
+	s.mu.Unlock()
+	s.emit(state)
+	if moved {
+		s.saveSettings()
+	}
+	return nil
+}
+
+// ResumeAdoption finishes or undoes the interrupted move the shares panel
+// warns about.
+func (s *PotatoService) ResumeAdoption() error {
+	s.mu.Lock()
+	name := s.pendingAdoption
+	s.mu.Unlock()
+	if name == "" {
+		return errors.New("there's no interrupted move this window can finish: run `potato share adopt` in a terminal")
+	}
+	return s.AdoptShare(name)
 }
 
 func (s *PotatoService) listedLocked(name string) bool {

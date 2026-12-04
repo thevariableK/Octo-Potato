@@ -18,6 +18,9 @@ const api = {
   StartAdoptedShare: (...args) => runtime.Call.ByName('main.PotatoService.StartAdoptedShare', ...args),
   DismissRefusal: (...args) => runtime.Call.ByName('main.PotatoService.DismissRefusal', ...args),
   RefreshShares: (...args) => runtime.Call.ByName('main.PotatoService.RefreshShares', ...args),
+  RemoveShare: (...args) => runtime.Call.ByName('main.PotatoService.RemoveShare', ...args),
+  AdoptShare: (...args) => runtime.Call.ByName('main.PotatoService.AdoptShare', ...args),
+  ResumeAdoption: (...args) => runtime.Call.ByName('main.PotatoService.ResumeAdoption', ...args),
   SelectShare: (...args) => runtime.Call.ByName('main.PotatoService.SelectShare', ...args),
   CreateShare: (...args) => runtime.Call.ByName('main.PotatoService.CreateShare', ...args),
 };
@@ -56,6 +59,8 @@ const els = {
   sharesLoading: $('sharesLoading'),
   sharesError: $('sharesError'),
   sharesNote: $('sharesNote'),
+  sharesMessage: $('sharesMessage'),
+  resumeAdoption: $('resumeAdoption'),
   refreshShares: $('refreshShares'),
   newShareToggle: $('newShareToggle'),
   newShareForm: $('newShareForm'),
@@ -323,6 +328,87 @@ function renderRefusal(ref) {
 // must not enable it again.
 let creatingShare = false;
 
+// shareAction is the row action being confirmed: { kind: 'remove' | 'move',
+// name, text }. It survives re-rendering, and so does what was typed.
+let shareAction = null;
+let shareActionBusy = false;
+
+// shareActionForm asks for a name before removing a share for good, or
+// before moving the default identity into a new share.
+function shareActionForm(share, hostActive) {
+  const form = document.createElement('form');
+  form.className = 'share-action';
+  const remove = shareAction.kind === 'remove';
+  const label = document.createElement('div');
+  label.className = 'microcopy';
+  label.textContent = remove
+    ? `Removing "${share.name}" deletes its identity and guest list: its invites stop working for good. Type its name to confirm.`
+    : 'Moving the default identity into a saved share keeps its invite and approved friends. Name the share.';
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.maxLength = 32;
+  input.spellcheck = false;
+  input.autocomplete = 'off';
+  input.value = shareAction.text;
+  input.addEventListener('input', () => {
+    shareAction.text = input.value;
+  });
+  const go = document.createElement('button');
+  go.type = 'submit';
+  go.className = remove ? 'small danger' : 'primary small';
+  go.textContent = remove ? 'Remove for good' : 'Move';
+  go.disabled = hostActive || shareActionBusy;
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'small';
+  cancel.textContent = 'Cancel';
+  cancel.addEventListener('click', () => {
+    shareAction = null;
+    render(currentState);
+  });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (shareActionBusy) return;
+    shareActionBusy = true;
+    go.disabled = true;
+    const action = shareAction;
+    try {
+      if (action.kind === 'remove') {
+        await api.RemoveShare(action.name, action.text);
+      } else {
+        await api.AdoptShare(action.text);
+      }
+      shareAction = null;
+    } catch (err) {
+      appendLog('host', errorText(err));
+    } finally {
+      shareActionBusy = false;
+      render(currentState);
+    }
+  });
+  const buttons = document.createElement('div');
+  buttons.className = 'actions';
+  buttons.append(go, cancel);
+  form.append(label, input, buttons);
+  queueMicrotask(() => {
+    if (document.activeElement === document.body) input.focus();
+  });
+  return form;
+}
+
+function shareActionButton(text, action, hostActive) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'small';
+  button.textContent = text;
+  button.disabled = hostActive || shareActionBusy;
+  button.addEventListener('click', () => {
+    shareAction = { ...action, text: '' };
+    render(currentState);
+  });
+  return button;
+}
+
 // renderShares lists the saved shares, marking the one Start hosting
 // starts. Another can be picked only while nothing is hosted.
 function renderShares(state, hostActive) {
@@ -352,13 +438,33 @@ function renderShares(state, hostActive) {
     pick.textContent = current ? 'Selected' : 'Use';
     pick.disabled = current || hostActive;
     pick.addEventListener('click', () => runAction(() => api.SelectShare(share.name), 'host'));
-    row.append(text, pick);
+    const buttons = document.createElement('div');
+    buttons.className = 'friend-actions';
+    buttons.append(pick);
+    // A saved share can be removed; the default identity, until it has
+    // moved, can be moved into a saved share.
+    let action = null;
+    if (share.name) {
+      action = { kind: 'remove', name: share.name };
+      buttons.append(shareActionButton('Remove…', action, hostActive));
+    } else if (share.status !== 'moved' && share.status !== 'not created yet') {
+      action = { kind: 'move', name: '' };
+      buttons.append(shareActionButton('Move into a share…', action, hostActive));
+    }
+    row.append(text, buttons);
     els.shareList.append(row);
+    if (action && shareAction && shareAction.kind === action.kind && shareAction.name === action.name) {
+      els.shareList.append(shareActionForm(share, hostActive));
+    }
   }
   els.sharesError.hidden = !state.sharesError;
   els.sharesError.textContent = state.sharesError || '';
   els.sharesNote.hidden = !state.sharesNote;
   els.sharesNote.textContent = state.sharesNote || '';
+  els.sharesMessage.hidden = !state.sharesMessage;
+  els.sharesMessage.textContent = state.sharesMessage || '';
+  els.resumeAdoption.hidden = !state.adoptionPending;
+  els.resumeAdoption.disabled = hostActive;
   els.newShareToggle.disabled = hostActive;
   els.createShare.disabled = hostActive || creatingShare;
   els.sharesLoading.hidden = shares.length > 0 || !!state.sharesError;
@@ -481,6 +587,7 @@ els.refreshShares.addEventListener('click', () => {
   runAction(() => api.RefreshShares(), 'host');
 });
 els.newShareToggle.addEventListener('click', () => showNewShare());
+els.resumeAdoption.addEventListener('click', () => startFromRefusal(els.resumeAdoption, () => api.ResumeAdoption()));
 els.cancelNewShare.addEventListener('click', () => {
   els.newShareForm.hidden = true;
 });

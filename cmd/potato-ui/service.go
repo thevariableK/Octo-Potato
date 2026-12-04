@@ -82,8 +82,13 @@ type UIState struct {
 	// Shares are the saved shares, the default identity first;
 	// SharesError says why they couldn't be read, and SharesNote warns of
 	// an unfinished adoption. Apps are what a new share can serve.
-	Shares              []ShareRow  `json:"shares"`
-	SharesError         string      `json:"sharesError,omitempty"`
+	Shares      []ShareRow `json:"shares"`
+	SharesError string     `json:"sharesError,omitempty"`
+	// SharesMessage reports the last change to the shares.
+	SharesMessage string `json:"sharesMessage,omitempty"`
+	// AdoptionPending says the shares panel can finish an interrupted
+	// move of the default identity.
+	AdoptionPending     bool        `json:"adoptionPending"`
 	SharesNote          string      `json:"sharesNote,omitempty"`
 	Apps                []AppOption `json:"apps"`
 	Join                TunnelState `json:"join"`
@@ -121,7 +126,7 @@ type Clipboard interface {
 // Dependencies are the service's replaceable platform and process edges.
 type Dependencies struct {
 	Runner    Runner
-	Lister    Lister
+	Shares    ShareStore
 	Settings  SettingsStore
 	Registrar Registrar
 	Clipboard Clipboard
@@ -179,6 +184,10 @@ type PotatoService struct {
 	// hostApp is the app Start hosting passes with HostShare: set for a
 	// share this window created, whose record may not exist yet.
 	hostApp string
+	// savedShare is the host share settings.json holds.
+	savedShare string
+	// pendingAdoption is the share an interrupted adoption moves into.
+	pendingAdoption string
 	// keepDigest confirms the audience change HostRefusal shows, for that
 	// share; "" when it shows none.
 	keepDigest string
@@ -217,6 +226,9 @@ func NewPotatoService(deps Dependencies) *PotatoService {
 	if deps.Settings != nil {
 		loaded, err := deps.Settings.Load()
 		s.state.Theme = loaded.Theme
+		if shareNamePattern.MatchString(loaded.HostShare) {
+			s.state.HostShare, s.savedShare = loaded.HostShare, loaded.HostShare
+		}
 		if err != nil {
 			s.state.SettingsWarning = err.Error()
 		}
@@ -400,8 +412,10 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 		if s.state.Host.Phase == PhaseStarting {
 			s.state.Host = TunnelState{Phase: PhaseReady, Message: s.hostMessageLocked(), Invite: e.Invite}
 		}
-		// The share now shows as running, and a new one is listed.
+		// The share now shows as running, and a new one is listed. One
+		// that went online is the one to host next time too.
 		s.refreshSharesLater()
+		go s.saveSettings()
 	case *stream.Guests:
 		// A whole new list: requests answered elsewhere (or typed in the
 		// console) lose their row, and ones the CLI didn't announce get one.
@@ -905,7 +919,10 @@ func (s *PotatoService) SetTheme(theme string) error {
 		return fmt.Errorf("invalid theme %q", theme)
 	}
 	if s.deps.Settings != nil {
-		if err := s.deps.Settings.Save(settings.Settings{Theme: theme}); err != nil {
+		s.mu.Lock()
+		share := s.savedShare
+		s.mu.Unlock()
+		if err := s.deps.Settings.Save(settings.Settings{Theme: theme, HostShare: share}); err != nil {
 			return err
 		}
 	}
@@ -916,6 +933,30 @@ func (s *PotatoService) SetTheme(theme string) error {
 		}
 	})
 	return nil
+}
+
+// saveSettings remembers the host share for the next time the window
+// opens. Saving it can fail without stopping anything; the window says so.
+func (s *PotatoService) saveSettings() {
+	if s.deps.Settings == nil {
+		return
+	}
+	s.mu.Lock()
+	theme, share := s.state.Theme, s.state.HostShare
+	if share == s.savedShare {
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	err := s.deps.Settings.Save(settings.Settings{Theme: theme, HostShare: share})
+	s.update(func(state *UIState) {
+		if err != nil {
+			state.SettingsWarning = "couldn't remember the share to host: " + err.Error()
+			return
+		}
+		s.savedShare = share
+		state.SettingsWarning = ""
+	})
 }
 
 // describeHolder names whoever else opens potato:// links now, for the

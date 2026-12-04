@@ -721,6 +721,14 @@ body[data-theme="retro95"] .log-panel summary {
 .share-row strong { color: var(--text); }
 .warning-text { color: var(--warning); }
 .new-share { display: grid; gap: 6px; margin-top: 8px; }
+.share-action {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px dashed var(--border);
+}
+.share-action input { min-width: 0; color: var(--text); background: var(--panel); border: 1px solid var(--border); padding: 6px; }
+button.danger { border-color: var(--danger); color: var(--danger); }
 .new-share input,
 .new-share select { min-width: 0; color: var(--text); background: var(--panel); border: 1px solid var(--border); padding: 6px; }
 .refusal-panel { border-color: var(--danger); }

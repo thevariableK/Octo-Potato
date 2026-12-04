@@ -126,7 +126,7 @@ func main() {
 	runner := &CLIProcessRunner{Path: cliPath}
 	service = NewPotatoService(Dependencies{
 		Runner:    runner,
-		Lister:    runner,
+		Shares:    runner,
 		Settings:  fileSettingsStore{path: settingsPath},
 		Registrar: protocolRegistrar{exe: exe},
 		Clipboard: wailsClipboard{app: app},

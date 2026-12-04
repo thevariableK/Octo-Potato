@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -60,6 +61,8 @@ type fakeLister struct {
 	list  lists.Shares
 	err   error
 	calls int
+	// changeErr fails RemoveShare and AdoptShare.
+	changeErr error
 }
 
 func (l *fakeLister) Shares(context.Context) (lists.Shares, error) {
@@ -79,7 +82,7 @@ func TestSharesInTheService(t *testing.T) {
 	r := &fakeRunner{}
 	l := &fakeLister{list: lists.Shares{Schema: lists.Schema, Shares: []lists.Share{{Name: "movies", Status: lists.StatusStopped, Friends: friends(0)}}}}
 	var logs serviceLog
-	s := NewPotatoService(Dependencies{Runner: r, Lister: l, EmitLog: logs.add})
+	s := NewPotatoService(Dependencies{Runner: r, Shares: l, EmitLog: logs.add})
 	if len(s.State().Apps) == 0 || len(s.State().Shares) != 0 {
 		t.Fatalf("before listing: %+v", s.State())
 	}
@@ -229,7 +232,7 @@ func TestRunnerShares(t *testing.T) {
 	for _, c := range []struct{ name, out, errOut, exit, says string }{
 		{"newer list", sharesOut(t, newer), "", "0", "same release"},
 		{"garbage", "not json at all", "", "0", "couldn't read"},
-		{"failure", "", "potato: no config folder found\nmore", "1", "couldn't list the saved shares: potato: no config folder found"},
+		{"failure", "", "note: something\n12:00:00 no config folder found [no-config]\n", "1", "couldn't list the saved shares: no config folder found"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("POTATO_UI_SHARES_OUT", c.out)
@@ -241,10 +244,31 @@ func TestRunnerShares(t *testing.T) {
 			}
 		})
 	}
+
+	// A change passes the name, confirmed, and reports potato's code.
+	t.Setenv("POTATO_UI_SHARES_OUT", "")
+	t.Setenv("POTATO_UI_SHARES_ERR", "")
+	t.Setenv("POTATO_UI_SHARES_EXIT", "0")
+	t.Setenv("POTATO_UI_ECHO_ARGS", "1")
+	report, err := r.AdoptShare(context.Background(), "game")
+	if err != nil || !strings.HasSuffix(report, "share adopt game") {
+		t.Fatalf("AdoptShare = %q, %v", report, err)
+	}
+	t.Setenv("POTATO_UI_SHARES_ERR", "12:00:00 share \"tv\" is running; stop its potato host first [share-busy]")
+	t.Setenv("POTATO_UI_SHARES_EXIT", "1")
+	err = r.RemoveShare(context.Background(), "tv")
+	var ce *cliError
+	if !errors.As(err, &ce) || ce.Code != "share-busy" || !strings.Contains(ce.Message, "is running") || strings.Contains(ce.Message, "[") {
+		t.Fatalf("RemoveShare = %v", err)
+	}
 }
 
-// helperShares answers `shares -json` for TestHelperVersion.
+// helperShares answers `shares -json` and `share ...` for
+// TestHelperVersion; with POTATO_UI_ECHO_ARGS, it prints its arguments.
 func helperShares() {
+	if os.Getenv("POTATO_UI_ECHO_ARGS") != "" {
+		fmt.Println(strings.Join(os.Args[slices.Index(os.Args, "--")+1:], " "))
+	}
 	fmt.Print(os.Getenv("POTATO_UI_SHARES_OUT"))
 	fmt.Fprint(os.Stderr, os.Getenv("POTATO_UI_SHARES_ERR"))
 	code := 0
