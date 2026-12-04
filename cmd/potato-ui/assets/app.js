@@ -20,6 +20,8 @@ const api = {
   RetryJoin: (...args) => runtime.Call.ByName('main.PotatoService.RetryJoin', ...args),
   LaunchGame: (...args) => runtime.Call.ByName('main.PotatoService.LaunchGame', ...args),
   ChooseProgram: (...args) => runtime.Call.ByName('main.PotatoService.ChooseProgram', ...args),
+  SaveFieldReport: (...args) => runtime.Call.ByName('main.PotatoService.SaveFieldReport', ...args),
+  RememberLog: (...args) => runtime.Call.ByName('main.PotatoService.RememberLog', ...args),
   DismissJoinRefusal: (...args) => runtime.Call.ByName('main.PotatoService.DismissJoinRefusal', ...args),
   RefreshShares: (...args) => runtime.Call.ByName('main.PotatoService.RefreshShares', ...args),
   CreateCustomShare: (...args) => runtime.Call.ByName('main.PotatoService.CreateCustomShare', ...args),
@@ -119,6 +121,7 @@ const els = {
   registerProtocol: $('registerProtocol'),
   unregisterProtocol: $('unregisterProtocol'),
   logLines: $('logLines'),
+  saveReport: $('saveReport'),
 };
 
 let currentState = null;
@@ -172,7 +175,10 @@ async function runAction(action, failureScope) {
   try {
     await action();
   } catch (err) {
-    appendLog(failureScope, errorText(err));
+    const text = errorText(err);
+    appendLog(failureScope, text);
+    // A field-test report holds the window's own lines too.
+    api.RememberLog(failureScope, text).catch(() => {});
   }
 }
 
@@ -963,6 +969,12 @@ window.addEventListener('resize', () => {
 
 runtime.Events.On('potato:state', (event) => {
   render(event.data);
+});
+
+els.saveReport.addEventListener('click', async () => {
+  els.saveReport.disabled = true;
+  await runAction(() => api.SaveFieldReport(), 'ui');
+  els.saveReport.disabled = false;
 });
 
 runtime.Events.On('potato:log', (event) => {
