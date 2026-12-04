@@ -6,7 +6,7 @@
     {"name": "game", "proto": "udp", "port": 34197}
   ],
   "primary": "game",
-  "action": {"kind": "copy-address"},
+  "action": {"kind": "copy-address", "launch": {"executable": "factorio.exe", "args": ["--mp-connect", "{address}"]}},
   "host": "Host the game (Multiplayer, Host new game or Host saved game, or a dedicated server) on this computer.",
   "friend": "In Factorio, choose Multiplayer, then Connect to address, and enter the address above.",
   "reference": "https://wiki.factorio.com/Multiplayer",

@@ -79,6 +79,8 @@ func main() {
 		err = runVersion(os.Args[2:], os.Stdout)
 	case "launcher":
 		err = runLauncherCmd(os.Args[2:])
+	case "launch":
+		err = runLaunchCmd(os.Args[2:], os.Stdout)
 	case "apps":
 		err = runAppsCmd(os.Args[2:], os.Stdout)
 	case "shares":
@@ -116,7 +118,9 @@ func usage() {
                        move the default identity (plain potato host's) into a
                        saved share, keeping its invite and friends
   potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path]
-            [-spt folder|off] [-udp-stats] [-events json] <invite>
+            [-spt folder|off] [-launch] [-udp-stats] [-events json] <invite>
+  potato launch [list [-json] | set <app> <program> | clear <app>]
+                       which program join -launch starts for an app
   potato link <potato://invite>
                        confirm a clicked invite, then join (used by install)
   potato version [-json]
@@ -521,6 +525,7 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	sptFlag := fs.String("spt", "auto", "SPT folder whose launcher gets this server added; auto looks next to potato.exe; off to skip")
 	udpStats := fs.Bool("udp-stats", false, "log a UDP summary every minute, including healthy and idle ones (for field tests)")
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
+	launchFlag := fs.Bool("launch", false, "start the invite's app once the ports forward (`potato launch` sets which program); closing it ends the join")
 	eventsFlag := fs.String("events", "", "json: write events for programs to stdout, one per line, and everything else to stderr; closing stdin stops")
 	fs.Parse(args)
 	jsonEvents, err := eventsMode(*eventsFlag)
@@ -541,15 +546,29 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 			err = nil
 		}
 	}()
+	// The app join starts, if asked to: its exit or failure ends the
+	// join through ended.
+	ended := make(chan error, 1)
+	game := &gameLaunch{ev: ev, end: func(err error) {
+		select {
+		case ended <- err:
+		default:
+		}
+	}}
+	defer game.close()
 	if jsonEvents {
 		var stop context.CancelFunc
 		ctx, stop = context.WithCancel(ctx)
 		defer stop()
 		// The reader must keep stdin open (a pipe, not the null device)
-		// for as long as the join should run.
+		// for as long as the join should run. Its lines are commands.
 		go func() {
+			sc := bufio.NewScanner(in)
+			for sc.Scan() {
+				runJoinCommand(sc.Text(), game, ev, out)
+			}
 			why := "input closed"
-			if _, err := io.Copy(io.Discard, in); err != nil {
+			if err := sc.Err(); err != nil {
 				why = err.Error()
 			}
 			log.Printf("stdin closed (%s); stopping", why)
@@ -582,6 +601,19 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 		return err // -tcp or -udp: the flags are wrong, not the invite
 	}
 	tcpPorts, udpPorts := plan.TCP, plan.UDP
+	// The app connects to its primary endpoint: without one, it can't.
+	if plan.Primary != 0 {
+		game.setApp(plan.Profile)
+	}
+	if *launchFlag {
+		// Say so now, not after the host's approval.
+		if plan.Profile == nil || plan.Profile.Action.Launch == nil || plan.Primary == 0 {
+			return &codedError{Code: codeLaunchUnavailable, Msg: "-launch: this invite isn't for an app potato can start (`potato launch` lists them)"}
+		}
+		if _, err := executableFor(*plan.Profile); err != nil {
+			return err
+		}
+	}
 	switch {
 	case inv.Warning != "" && !inv.HasPorts && !inv.Tagged:
 		log.Printf("warning: %s; using default ports", inv.Warning)
@@ -688,6 +720,8 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	// and only then close the tunnel, so nothing swaps in a new client
 	// after the close.
 	defer func() {
+		// No launch once the ports start closing.
+		game.close()
 		cancel()
 		wg.Wait()
 		sess.Close()
@@ -737,13 +771,23 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	if show.IsUnspecified() {
 		show = netip.MustParseAddr("127.0.0.1")
 	}
+	// Ready before the forwarding event: a program may ask to launch as
+	// soon as it reads it.
+	game.setReady(netip.AddrPortFrom(show, plan.Primary))
 	ev.emit(newForwarding(show, tcpPorts, udpPorts))
 	offer(ctx, out, ev, plan, show, *sptFlag, set["spt"])
 	fmt.Fprintln(out)
+	if *launchFlag {
+		// A program may have asked first, with the launch command.
+		if a, _ := game.start(); a.err != nil && a.code != codeLaunchRunning {
+			return &codedError{Code: cmp.Or(a.code, codeLaunchFailed), Msg: a.err.Error()}
+		}
+	}
 
 	select {
 	case <-ctx.Done():
 	case err = <-errc:
+	case err = <-ended:
 	}
 	return err
 }

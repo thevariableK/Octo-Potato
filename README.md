@@ -202,7 +202,16 @@ people would see in `message`, the full `friend` ID the command acted on, and a
 running it) or empty (no such friend, a name in use, an approval that couldn't
 be saved). A command potato has read is answered before `stopped`; one
 written once potato is stopping may get no answer, and a JSON line without an
-`id` is ignored. A plain line still runs as typed, answered on stderr. For both commands closing stdin
+`id` is ignored. A plain line still runs as typed, answered on stderr. `potato
+join -events json` takes one command the same way, `launch`, which starts the
+invite's app once the ports forward (see **Starting the game for you**). Its
+`ack` error codes are `launch-unset` (no program set), `launch-unavailable`
+(not an app potato can start), `not-ready` (before `forwarding`),
+`launch-running` (started already), `launch-settings` (`launch.json` can't be
+read; `potato launch list` says why) and `launch-failed`, which also ends the
+join. A `launch` event says what became of the app: `started`, `exited` (with
+its exit `code`; the join then stops cleanly) or `failed` (with a `message`).
+Neither names the program or other files. For both commands closing stdin
 stops potato cleanly, so give it a pipe and keep it open: the null device stops
 potato at once. The invite appears only in the `hosting` event, never on stderr, so
 stderr can be shown in a log window, but stdout holds the invite and file
@@ -262,6 +271,25 @@ potato join "potato://join/tc..."
 
 Then point the game at `127.0.0.1` and the host's port, e.g.
 `127.0.0.1:7777`, exactly as if the server ran on your own PC.
+
+**Starting the game for you.** For an app that can be started connected to
+an address (Factorio today; `potato launch` lists them), potato can start it
+once the ports forward. Tell potato which program to run, once:
+
+```sh
+potato launch set factorio "C:\Games\Factorio\bin\x64\factorio.exe"
+potato join -launch "potato://join/tc..."
+```
+
+potato runs that program with `--mp-connect 127.0.0.1:34197` (the forwarded
+address), never anything from the invite. Closing the game, or the game
+crashing, ends the join; stopping potato leaves the game running, unless
+something ends every process potato started (potato says so when that's the
+case). If the game
+can't be started, the join stops and frees its ports. A launcher that hands
+the game off to another process (Steam's, perhaps) looks to potato like the
+game closing, so it ends the join: join without `-launch` and use the address
+instead. This hasn't been tested with the Steam build yet.
 
 Your ID is printed when you connect. It's kept in `client-key.json` in your
 config folder, so a host's approval sticks across sessions. `potato
@@ -347,6 +375,9 @@ becomes tested once a cross-network field test passes.
   needs `-expose`, since it lets other machines on your network use the tunnel.
 - `-target` (host) is where the game server listens (default `127.0.0.1`).
 - `-udp-stats` (join) logs a UDP summary every minute, including quiet ones.
+- `-launch` (join) starts the invite's app once the ports forward, with the
+  program `potato launch set` gave it. With `-events json`, a program can ask
+  for the same with the `launch` command (see below).
 - `-v` turns on tunnel logging.
 
 Only the shared ports are reachable through the tunnel: tailcat's packet filter

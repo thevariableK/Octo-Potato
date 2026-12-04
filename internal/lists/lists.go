@@ -1,5 +1,6 @@
-// Package lists is the shape of `potato shares -json`, which the CLI
-// writes and the companion reads, so the two can't drift apart.
+// Package lists is the shape of `potato shares -json` and `potato launch
+// list -json`, which the CLI writes and the companion reads, so the two
+// can't drift apart.
 //
 // The share list holds paths into the user's home folder: a reader must
 // keep it out of logs people might share.
@@ -64,4 +65,23 @@ type Adoption struct {
 	Name string `json:"name"`
 	// Error is the refusal code starts get meanwhile.
 	Error string `json:"error"`
+}
+
+// Launches is `potato launch list -json`: the catalog apps potato can
+// start for a friend, and the executable each would run.
+type Launches struct {
+	Schema int      `json:"schema"`
+	Apps   []Launch `json:"apps"`
+}
+
+// Launch is one app potato can start.
+type Launch struct {
+	// App is its catalog ID, and Name its display name.
+	App  string `json:"app"`
+	Name string `json:"name"`
+	// Executable is the program's usual file name, to look for.
+	Executable string `json:"executable"`
+	// Path is the executable the friend picked (`potato launch set`), ""
+	// while none is. It is a path on this machine: keep it out of logs.
+	Path string `json:"path"`
 }

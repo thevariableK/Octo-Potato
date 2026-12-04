@@ -76,6 +76,66 @@ type Action struct {
 	Kind string `json:"kind"`
 	// Path is the URL path for ActionOpenURL.
 	Path string `json:"path,omitempty"`
+	// Launch, for ActionCopyAddress, says how potato can start the
+	// application already connected to the tunnel.
+	Launch *Launch `json:"launch,omitempty"`
+}
+
+// AddressArg is the launch argument potato replaces with the primary
+// endpoint's local address.
+const AddressArg = "{address}"
+
+// Launch is how a friend's potato starts an application connected to the
+// tunnel: the executable the friend picked themselves (never one from an
+// invite or the catalog) with Args, in which AddressArg becomes the
+// primary endpoint's local address. Each argument is passed as it is, not
+// through a shell.
+type Launch struct {
+	// Executable is the program's usual file name, to help the friend
+	// find it. It names nothing to run.
+	Executable string   `json:"executable"`
+	Args       []string `json:"args"`
+}
+
+// Argv is the launch arguments for the local address addr.
+func (l Launch) Argv(addr netip.AddrPort) []string {
+	out := make([]string, len(l.Args))
+	for i, a := range l.Args {
+		if a == AddressArg {
+			a = addr.String()
+		}
+		out[i] = a
+	}
+	return out
+}
+
+var (
+	launchFlagRE = regexp.MustCompile(`^--?[a-z][a-z0-9-]{0,31}$`)
+	executableRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+)
+
+// validate accepts only fixed flags and the address, once: nothing in a
+// launch can come from a host.
+func (l Launch) validate() error {
+	if !executableRE.MatchString(l.Executable) {
+		return fmt.Errorf("launch: executable %q must be a plain file name", l.Executable)
+	}
+	if len(l.Args) == 0 || len(l.Args) > 8 {
+		return errors.New("launch: give 1 to 8 arguments")
+	}
+	addrs := 0
+	for _, a := range l.Args {
+		switch {
+		case a == AddressArg:
+			addrs++
+		case !launchFlagRE.MatchString(a):
+			return fmt.Errorf("launch: argument %q must be a fixed flag or %s", a, AddressArg)
+		}
+	}
+	if addrs != 1 {
+		return fmt.Errorf("launch: the arguments must hold %s exactly once", AddressArg)
+	}
+	return nil
 }
 
 // Profile describes one application. Its JSON tags are the catalog file
@@ -326,6 +386,14 @@ func (p Profile) validate() error {
 		}
 	default:
 		return fmt.Errorf("unknown action %q", p.Action.Kind)
+	}
+	if l := p.Action.Launch; l != nil {
+		if p.Action.Kind != ActionCopyAddress {
+			return errors.New("launch goes with copy-address only")
+		}
+		if err := l.validate(); err != nil {
+			return err
+		}
 	}
 	ref, err := url.Parse(p.Reference)
 	if err != nil || ref.Scheme != "https" || ref.Host == "" {
