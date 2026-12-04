@@ -89,7 +89,7 @@ func TestCompatCheckRefusals(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.says) || !strings.Contains(err.Error(), "doesn't match this window") {
 				t.Fatalf("err = %v", err)
 			}
-			if _, err := r.StartJoin(context.Background(), "tcabc", Output{Line: func(string) {}, Event: func(any) {}}); err == nil {
+			if _, err := r.StartJoin(context.Background(), "tcabc", false, Output{Line: func(string) {}, Event: func(any) {}}); err == nil {
 				t.Fatal("join started with a mismatched CLI")
 			}
 		})

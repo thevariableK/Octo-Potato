@@ -83,6 +83,7 @@ type fakeRunner struct {
 	hostOpts     HostOptions
 	joinOut      Output
 	joinInvite   string
+	joinLaunch   bool
 	hostStarts   int
 	joinStarts   int
 	startHostErr error
@@ -102,11 +103,11 @@ func (r *fakeRunner) StartHost(ctx context.Context, opts HostOptions, out Output
 	return r.hostProc, nil
 }
 
-func (r *fakeRunner) StartJoin(ctx context.Context, inviteText string, out Output) (Process, error) {
+func (r *fakeRunner) StartJoin(ctx context.Context, inviteText string, launch bool, out Output) (Process, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.joinStarts++
-	r.joinInvite = inviteText
+	r.joinInvite, r.joinLaunch = inviteText, launch
 	if r.startJoinErr != nil {
 		return nil, r.startJoinErr
 	}

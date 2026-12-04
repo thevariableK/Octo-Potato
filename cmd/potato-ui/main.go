@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"log"
 	"os"
 	"os/exec"
@@ -53,6 +54,24 @@ func (c wailsClipboard) SetText(text string) bool {
 		return false
 	}
 	return c.app.Clipboard.SetText(text)
+}
+
+// wailsPicker asks for a program with the system's file dialog, offering
+// the usual file name first.
+type wailsPicker struct {
+	app *application.App
+}
+
+func (p wailsPicker) PickProgram(title, name string) (string, error) {
+	if p.app == nil {
+		return "", errors.New("there's no window to ask in")
+	}
+	return p.app.Dialog.OpenFile().
+		SetTitle(title).
+		CanChooseFiles(true).
+		AddFilter(name, name).
+		AddFilter("Programs (*.exe)", "*.exe").
+		PromptForSingleSelection()
 }
 
 func executableExists(path string) bool {
@@ -130,6 +149,8 @@ func main() {
 		Settings:  fileSettingsStore{path: settingsPath},
 		Registrar: protocolRegistrar{exe: exe},
 		Clipboard: wailsClipboard{app: app},
+		Launches:  runner,
+		Picker:    wailsPicker{app: app},
 		EmitState: func(state UIState) {
 			app.Event.Emit("potato:state", state)
 		},
