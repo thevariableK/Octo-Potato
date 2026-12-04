@@ -155,9 +155,9 @@ plain text on stderr with a nonzero exit code, so check the exit code before
 reading the output. The share list includes the paths of each share's files,
 so keep it out of logs people might share.
 
-`potato host -events json` is for programs running the host: stdout carries
-one JSON event per line, and everything meant for people goes to stderr.
-`hello` comes first (the stream's `schema`, the build and the catalog
+`potato host -events json` and `potato join -events json` are for programs
+running potato: stdout carries one JSON event per line, and everything meant
+for people goes to stderr. For both, `hello` comes first (the stream's `schema`, the build and the catalog
 revision). `hosting` follows once the share is up, with the share, its `app`,
 `target`, `ports` and `primary` (shaped as in `shares -json`), the host ID and
 the invite. `guests` is the whole guest list, sent after `hosting` and after
@@ -170,11 +170,20 @@ that later stops isn't reported. `stopped` comes last, with `error` null when
 the host was stopped; otherwise it gives a stable `code` (empty if there is
 none), the `message`, and for some codes `details`, such as an
 `audience-change` refusal's share, key file, recorded and requested service
-and saved decisions. Invalid flags fail before `hello`, with nothing on
-stdout. Console commands still go to stdin, and closing stdin stops the host
-cleanly. The invite appears only in the `hosting` event, never on stderr, so
+and saved decisions. A join sends `joining` (host ID, app, ports, bind address
+and the friend's `id`), `waiting` once if the host doesn't answer at once (it
+hasn't approved them yet, or is offline), `connection` events (`connected`,
+then `relayed` or `direct` with the path, `lost` while it retries, and
+`connecting` once a new connection answers), `forwarding` with the local
+addresses, and `stopped`; its refusal codes include `invite-invalid`,
+`port-busy`, `port-unavailable` and `connect-failed`. Flags potato can't parse,
+and a bad `-events` value, fail before `hello` with nothing on stdout; other
+problems with the command end in `stopped`. The host's console commands still
+go to stdin, and for both commands closing stdin stops potato cleanly, so give
+it a pipe and keep it open: the null device stops potato at once. The invite appears only in the `hosting` event, never on stderr, so
 stderr can be shown in a log window, but stdout holds the invite and file
-paths: never log it. A new event or field can appear without a new `schema`,
+paths: never log it. On a direct connection, `connection`'s `path` (and the
+matching stderr line) is the host's IP address and port. A new event or field can appear without a new `schema`,
 so ignore what you don't know.
 
 **Upgrading from an earlier potato.** Plain `potato host` keeps using

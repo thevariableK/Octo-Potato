@@ -55,9 +55,9 @@ func bindError(proto string, p uint16, bind netip.Addr, err error) error {
 		if proto == "UDP" {
 			who = "a local game or another potato?"
 		}
-		return fmt.Errorf("%s port %d on %s is already in use (%s): %w", proto, p, bind, who, err)
+		return &codedError{Code: "port-busy", Err: err, Msg: fmt.Sprintf("%s port %d on %s is already in use (%s): %v", proto, p, bind, who, err)}
 	}
-	return fmt.Errorf("can't listen on %s port %d on %s: %w", proto, p, bind, err)
+	return &codedError{Code: "port-unavailable", Err: err, Msg: fmt.Sprintf("can't listen on %s port %d on %s: %v", proto, p, bind, err)}
 }
 
 func (r *reservation) noteRefused() {

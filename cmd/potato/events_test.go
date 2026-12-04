@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -164,12 +165,18 @@ type hostRun struct {
 
 func startHost(t *testing.T, args ...string) *hostRun {
 	t.Helper()
+	return startEvents(t, runHost, append([]string{"-copy=false"}, args...)...)
+}
+
+// startEvents runs run (runHost or runJoinIO) with -events json and args.
+func startEvents(t *testing.T, run func(context.Context, []string, io.Reader, io.Writer, io.Writer) error, args ...string) *hostRun {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	r := &hostRun{events: make(chan map[string]any, 100), stdin: inW, stderr: &syncBuffer{}, done: make(chan error, 1), cancel: cancel}
 	go func() {
-		err := runHost(ctx, append([]string{"-events", "json", "-copy=false"}, args...), inR, outW, r.stderr)
+		err := run(ctx, append([]string{"-events", "json"}, args...), inR, outW, r.stderr)
 		outW.Close()
 		r.done <- err
 	}()
@@ -315,7 +322,7 @@ func TestHostEvents(t *testing.T) {
 		t.Fatalf("host: %v", err)
 	}
 	r.rest(t)
-	checkOrder(t, r.seen)
+	checkOrder(t, r.seen, "hosting", "guests", "port")
 	if last := r.seen[len(r.seen)-1]; last["error"] != nil {
 		t.Errorf("the stream didn't end with a clean stop: %v", last)
 	}
@@ -341,7 +348,7 @@ func TestHostEvents(t *testing.T) {
 		t.Fatalf("restart: %v", err)
 	}
 	rest := r.rest(t)
-	checkOrder(t, r.seen)
+	checkOrder(t, r.seen, "hosting", "guests", "port")
 	if len(rest) != 2 || rest[0]["type"] != "hello" || rest[1]["type"] != "stopped" {
 		t.Fatalf("refusal stream: %v", rest)
 	}
@@ -354,19 +361,20 @@ func TestHostEvents(t *testing.T) {
 	}
 }
 
-// checkOrder checks the stream's promises: hello first, hosting before any
-// guests or port event, and exactly one stopped, last.
-func checkOrder(t *testing.T, seen []map[string]any) {
+// checkOrder checks the stream's promises: hello first, first before any
+// of the after events, and exactly one stopped, last.
+func checkOrder(t *testing.T, seen []map[string]any, first string, after ...string) {
 	t.Helper()
-	hosting := false
+	gate := false
 	for i, m := range seen {
-		switch typ := m["type"]; {
+		typ, _ := m["type"].(string)
+		switch {
 		case i == 0 && typ != "hello":
 			t.Errorf("the stream starts with %v", typ)
-		case typ == "hosting":
-			hosting = true
-		case (typ == "guests" || typ == "port") && !hosting:
-			t.Errorf("event %d, %v, came before hosting", i, typ)
+		case typ == first:
+			gate = true
+		case slices.Contains(after, typ) && !gate:
+			t.Errorf("event %d, %v, came before %s", i, typ, first)
 		case typ == "stopped" && i != len(seen)-1:
 			t.Errorf("event %d, stopped, isn't the last of %d", i, len(seen))
 		}

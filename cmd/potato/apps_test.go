@@ -265,14 +265,14 @@ func TestOfferSkipsSPTForOtherApps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := captureStdout(t, func() { offer(ctx, p, lo, "auto", false) })
+		got := captureStdout(t, func() { offer(ctx, os.Stdout, p, lo, "auto", false) })
 		if !strings.Contains(got, want) || strings.Contains(got, "launcher") {
 			t.Errorf("%s: printed\n%s", app, got)
 		}
 	}
 	// An untagged TCP invite still goes to the SPT launcher, as before.
 	p, _ := joinplan.Resolve(appInvite(t, "", []uint16{6969}, nil), defaultTCP, defaultUDP, map[string]bool{})
-	if got := captureStdout(t, func() { offer(ctx, p, lo, "off", true) }); !strings.Contains(got, "launcher") {
+	if got := captureStdout(t, func() { offer(ctx, os.Stdout, p, lo, "off", true) }); !strings.Contains(got, "launcher") {
 		t.Errorf("untagged: printed\n%s", got)
 	}
 }

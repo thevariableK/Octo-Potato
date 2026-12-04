@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/netip"
 	"os"
@@ -66,20 +67,21 @@ var launcherPoll = 2 * time.Second
 // the launcher is open, it waits in the background (until ctx ends) for it
 // to close and then adds the server, so the friend doesn't have to restart
 // anything. It reports whether the entry was added now; wait, if non-nil,
-// is closed when a background wait finishes.
-func setupLauncher(ctx context.Context, spec, hostID string, backend netip.AddrPort) (added bool, wait <-chan struct{}) {
+// is closed when a background wait finishes. What the friend should do is
+// written to out.
+func setupLauncher(ctx context.Context, out io.Writer, spec, hostID string, backend netip.AddrPort) (added bool, wait <-chan struct{}) {
 	manual := fmt.Sprintf("add a server at %s in the launcher and play.", backend)
 	path, err := findLauncher(spec)
 	if err != nil {
 		log.Printf("launcher setup skipped: %v", err)
-		fmt.Println("To play, " + manual)
+		fmt.Fprintln(out, "To play, "+manual)
 		return false, nil
 	}
 	if path == "" {
 		if spec != "off" {
-			fmt.Println("To play, " + manual + " (Put potato.exe in your SPT folder, or pass -spt <folder>, and potato adds it for you.)")
+			fmt.Fprintln(out, "To play, "+manual+" (Put potato.exe in your SPT folder, or pass -spt <folder>, and potato adds it for you.)")
 		} else {
-			fmt.Println("To play, " + manual)
+			fmt.Fprintln(out, "To play, "+manual)
 		}
 		return false, nil
 	}
@@ -88,22 +90,22 @@ func setupLauncher(ctx context.Context, spec, hostID string, backend netip.AddrP
 		// Off Windows the launcher runs under Proton/Wine and can't be seen.
 		// Only edit when explicitly asked, and say what's at stake.
 		if spec == "auto" || spec == "" {
-			fmt.Println("To play, " + manual + " (Pass -spt <folder> to let potato add it; close the launcher first.)")
+			fmt.Fprintln(out, "To play, "+manual+" (Pass -spt <folder> to let potato add it; close the launcher first.)")
 			return false, nil
 		}
-		fmt.Println("potato can't tell whether the SPT launcher is open on this system; it must be closed, or it will undo this change.")
-		return applyLauncher(path, entry, manual), nil
+		fmt.Fprintln(out, "potato can't tell whether the SPT launcher is open on this system; it must be closed, or it will undo this change.")
+		return applyLauncher(out, path, entry, manual), nil
 	}
 	running, err := launcherRunning()
 	if err != nil {
 		log.Printf("couldn't check whether the SPT launcher is running (%v); not touching its settings", err)
-		fmt.Println("To play, " + manual)
+		fmt.Fprintln(out, "To play, "+manual)
 		return false, nil
 	}
 	if !running {
-		return applyLauncher(path, entry, manual), nil
+		return applyLauncher(out, path, entry, manual), nil
 	}
-	fmt.Printf("The SPT launcher is open, so potato can't add the server yet (the launcher would overwrite the change).\n"+
+	fmt.Fprintf(out, "The SPT launcher is open, so potato can't add the server yet (the launcher would overwrite the change).\n"+
 		"Close the launcher and potato adds it automatically, then open the launcher again. Or %s\n", manual)
 	done := make(chan struct{})
 	go func() {
@@ -119,7 +121,7 @@ func setupLauncher(ctx context.Context, spec, hostID string, backend netip.AddrP
 			if running, err := launcherRunning(); err != nil || running {
 				continue
 			}
-			applyLauncher(path, entry, manual)
+			applyLauncher(out, path, entry, manual)
 			return
 		}
 	}()
@@ -127,11 +129,11 @@ func setupLauncher(ctx context.Context, spec, hostID string, backend netip.AddrP
 }
 
 // applyLauncher writes entry and reports the result.
-func applyLauncher(path string, entry launcher.Server, manual string) bool {
+func applyLauncher(out io.Writer, path string, entry launcher.Server, manual string) bool {
 	ch, err := launcher.Add(path, entry, false)
 	if err != nil {
 		log.Printf("launcher setup failed: %v", err)
-		fmt.Println("To play, " + manual)
+		fmt.Fprintln(out, "To play, "+manual)
 		return false
 	}
 	if ch.Backup != "" {
@@ -142,11 +144,11 @@ func applyLauncher(path string, entry launcher.Server, manual string) bool {
 	}
 	switch {
 	case len(ch.Added) > 0:
-		fmt.Printf("Added %q (%s) to the SPT launcher. Open the launcher, pick it, and play.\n", entry.Name, entry.IpAddress)
+		fmt.Fprintf(out, "Added %q (%s) to the SPT launcher. Open the launcher, pick it, and play.\n", entry.Name, entry.IpAddress)
 	case len(ch.Updated) > 0:
-		fmt.Printf("Updated %q in the SPT launcher to %s. Open the launcher, pick it, and play.\n", ch.Updated[0].Name, entry.IpAddress)
+		fmt.Fprintf(out, "Updated %q in the SPT launcher to %s. Open the launcher, pick it, and play.\n", ch.Updated[0].Name, entry.IpAddress)
 	default:
-		fmt.Printf("This host is already in the SPT launcher (%s). Open the launcher, pick it, and play.\n", entry.IpAddress)
+		fmt.Fprintf(out, "This host is already in the SPT launcher (%s). Open the launcher, pick it, and play.\n", entry.IpAddress)
 	}
 	return true
 }

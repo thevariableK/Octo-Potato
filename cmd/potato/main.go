@@ -65,7 +65,7 @@ func main() {
 	case "host":
 		err = runHost(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
 	case "join":
-		err = runJoin(ctx, os.Args[2:])
+		err = runJoinIO(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
 	case "link":
 		err = runLink(ctx, os.Args[2:], os.Stdin, os.Stdout)
 	case "install":
@@ -113,7 +113,7 @@ func usage() {
                        move the default identity (plain potato host's) into a
                        saved share, keeping its invite and friends
   potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path]
-            [-spt folder|off] [-udp-stats] <invite>
+            [-spt folder|off] [-udp-stats] [-events json] <invite>
   potato link <potato://invite>
                        confirm a clicked invite, then join (used by install)
   potato version [-json]
@@ -415,7 +415,15 @@ func logPeers(s *tailcat.Server, store *access.Store) {
 	}
 }
 
+// runJoin is `potato join` on the process's own stdin, stdout and stderr.
 func runJoin(ctx context.Context, args []string) error {
+	return runJoinIO(ctx, args, os.Stdin, os.Stdout, os.Stderr)
+}
+
+// runJoinIO joins until ctx ends. People's output goes to out, or with
+// -events json to errOut while out carries the event stream; then closing
+// in stops the join.
+func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) (err error) {
 	fs := flag.NewFlagSet("join", flag.ExitOnError)
 	tcpFlag := fs.String("tcp", defaultTCP, "comma-separated TCP ports to forward (default: from the invite)")
 	udpFlag := fs.String("udp", defaultUDP, "comma-separated UDP ports to forward (default: from the invite)")
@@ -425,7 +433,41 @@ func runJoin(ctx context.Context, args []string) error {
 	sptFlag := fs.String("spt", "auto", "SPT folder whose launcher gets this server added; auto looks next to potato.exe; off to skip")
 	udpStats := fs.Bool("udp-stats", false, "log a UDP summary every minute, including healthy and idle ones (for field tests)")
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
+	eventsFlag := fs.String("events", "", "json: write events for programs to stdout, one per line, and everything else to stderr; closing stdin stops")
 	fs.Parse(args)
+	jsonEvents, err := eventsMode(*eventsFlag)
+	if err != nil {
+		return err
+	}
+	// ev stays nil without -events, and then emits nothing.
+	var ev *events
+	if jsonEvents {
+		ev, out = newEvents(out), errOut
+		ev.emit(newHello())
+		defer func() { ev.stop(err) }()
+	}
+	// Stopping (Ctrl+C, or stdin closing with -events) isn't a failure.
+	// This runs before the stopped event above.
+	defer func() {
+		if errors.Is(err, context.Canceled) {
+			err = nil
+		}
+	}()
+	if jsonEvents {
+		var stop context.CancelFunc
+		ctx, stop = context.WithCancel(ctx)
+		defer stop()
+		// The reader must keep stdin open (a pipe, not the null device)
+		// for as long as the join should run.
+		go func() {
+			why := "input closed"
+			if _, err := io.Copy(io.Discard, in); err != nil {
+				why = err.Error()
+			}
+			log.Printf("stdin closed (%s); stopping", why)
+			stop()
+		}()
+	}
 	if fs.NArg() == 0 {
 		return errors.New("join: missing invite")
 	}
@@ -438,7 +480,7 @@ func runJoin(ctx context.Context, args []string) error {
 	}
 	inv, err := invite.Parse(strings.Join(fs.Args(), " "))
 	if err != nil {
-		return err
+		return &codedError{Code: "invite-invalid", Msg: err.Error(), Err: err}
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
@@ -446,10 +488,10 @@ func runJoin(ctx context.Context, args []string) error {
 	plan, err := joinplan.Resolve(inv, *tcpFlag, *udpFlag, set)
 	if errors.Is(err, joinplan.ErrDamaged) || errors.Is(err, joinplan.ErrNoPorts) && !set["tcp"] && !set["udp"] {
 		// Unlike a clicked link or the companion, join can take the ports.
-		return fmt.Errorf("%w, or give the ports with -tcp and -udp", err)
+		return &codedError{Code: "invite-invalid", Msg: err.Error() + ", or give the ports with -tcp and -udp", Err: err}
 	}
 	if err != nil {
-		return err
+		return err // -tcp or -udp: the flags are wrong, not the invite
 	}
 	tcpPorts, udpPorts := plan.TCP, plan.UDP
 	switch {
@@ -513,12 +555,18 @@ func runJoin(ctx context.Context, args []string) error {
 	c := newClient()
 
 	id := access.ID(ck.Public())
+	ev.emit(joiningEvent{
+		Type: "joining", HostID: hostID(inv.Addr), App: inv.App, Ports: endpoints(tcpPorts, udpPorts),
+		Bind: bind.String(), ID: id, Lasting: *keyFile != "",
+	})
 	log.Printf("connecting... (your ID is %s)", id)
-	if _, err := waitForHost(ctx, c, id); err != nil {
+	waiting := func() { ev.emit(waitingEvent{Type: "waiting", ID: id}) }
+	if _, err := waitForHost(ctx, c, id, waiting); err != nil {
 		c.Close()
 		return err
 	}
 	log.Printf("connected to the host")
+	ev.emit(connectionEvent{Type: "connection", State: "connected"})
 
 	// UDP forwarders, so a reconnect can clear their dial backoff.
 	var (
@@ -527,6 +575,7 @@ func runJoin(ctx context.Context, args []string) error {
 	)
 	sess := session.New(c, func() session.Client { return newClient() })
 	sess.OnChange = func(st session.Status) {
+		ev.emit(newConnection(st))
 		switch st.State {
 		case session.Connecting:
 			log.Printf("reconnected to the host; your game should recover on its own (reconnect #%d)", st.Reconnects)
@@ -595,13 +644,14 @@ func runJoin(ctx context.Context, args []string) error {
 		}()
 	}
 
-	fmt.Printf("\nForwarding TCP %s and UDP %s on %s.\n", joinPorts(tcpPorts), joinPorts(udpPorts), bind)
+	fmt.Fprintf(out, "\nForwarding TCP %s and UDP %s on %s.\n", joinPorts(tcpPorts), joinPorts(udpPorts), bind)
 	show := bind
 	if show.IsUnspecified() {
 		show = netip.MustParseAddr("127.0.0.1")
 	}
-	offer(ctx, plan, show, *sptFlag, set["spt"])
-	fmt.Println()
+	ev.emit(newForwarding(show, tcpPorts, udpPorts))
+	offer(ctx, out, plan, show, *sptFlag, set["spt"])
+	fmt.Fprintln(out)
 
 	select {
 	case <-ctx.Done():
@@ -622,7 +672,9 @@ type pinger interface {
 // Only a ping timeout means "keep waiting". Any other error (the relay
 // can't be reached, the local tunnel failed to start) is retried a few
 // times in case the network is coming up, then reported.
-func waitForHost(ctx context.Context, c pinger, id string) (tailcat.PingResult, error) {
+//
+// waiting, if set, runs once, when the first ping goes unanswered.
+func waitForHost(ctx context.Context, c pinger, id string, waiting func()) (tailcat.PingResult, error) {
 	hinted := false
 	fails := 0
 	for {
@@ -640,12 +692,15 @@ func waitForHost(ctx context.Context, c pinger, id string) (tailcat.PingResult, 
 				hinted = true
 				log.Printf("waiting for the host. If they haven't let you in yet, tell them your ID: %s", id)
 				log.Printf("(they type `allow %s`). Still waiting means the host is offline or hasn't approved you.", id)
+				if waiting != nil {
+					waiting()
+				}
 			}
 			continue
 		}
 		fails++
 		if fails >= maxSetupFailures {
-			return pr, fmt.Errorf("can't start the connection: %w", err)
+			return pr, &codedError{Code: "connect-failed", Msg: fmt.Sprintf("can't start the connection: %v", err), Err: err}
 		}
 		log.Printf("can't reach the relay (%v); retrying", err)
 		// Don't spin on errors that come back instantly.
