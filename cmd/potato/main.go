@@ -240,6 +240,33 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			close(commands)
 		}()
 	}
+	// The events console (below) runs until quit closes, then closes
+	// consoleDone.
+	quit := make(chan struct{})
+	var consoleDone chan struct{}
+	if jsonEvents {
+		// Every command that came with an ID gets its answer before
+		// stopped: the ones that won't run now are refused.
+		defer func() {
+			close(quit)
+			if consoleDone != nil {
+				<-consoleDone
+			}
+			for {
+				select {
+				case line, ok := <-commands:
+					if !ok {
+						return
+					}
+					if cmd, ok := parseCommand(line); ok && cmd.ID != "" {
+						ev.emit(newAck(cmd.ID, answer{err: errors.New("potato is stopping"), code: codeStopping}))
+					}
+				default:
+					return
+				}
+			}
+		}()
+	}
 	if fs.NArg() > 0 {
 		if validDigest(strings.ToLower(fs.Arg(0))) {
 			return fmt.Errorf("host: unexpected argument %q; to confirm a refusal, join it to the flag: -keep-guests=%s", fs.Arg(0), fs.Arg(0))
@@ -393,11 +420,20 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		// stdin closing stops the host (see commands above): unlike
 		// killing the process, that lets it close the tunnel, release the
 		// share and end the stream with stopped.
+		consoleDone = make(chan struct{})
 		go func() {
-			for line := range commands {
-				if answer := handleCommand(line, store, s); answer != "" {
-					fmt.Fprintln(out, answer)
-					guests()
+			defer close(consoleDone)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-quit:
+					return
+				case line, ok := <-commands:
+					if !ok {
+						return
+					}
+					runEventsCommand(line, store, s, ev, out, guests)
 				}
 			}
 		}()

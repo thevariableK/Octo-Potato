@@ -12,7 +12,8 @@
 //
 // Stdout carries the private invite (and, in refusal details, file paths),
 // so a reader must never log it. Closing stdin stops the CLI cleanly, so a
-// reader must give it a pipe and keep it open.
+// reader must give it a pipe and keep it open. A host also reads commands
+// there, and acknowledges each with an ack event (see Command).
 package stream
 
 import (
@@ -23,8 +24,9 @@ import (
 	"time"
 )
 
-// Schema is the stream's version: 1 had host events only, 2 adds join.
-const Schema = 2
+// Schema is the stream's version: 1 had host events only, 2 adds join, 3
+// adds host commands with acknowledgements.
+const Schema = 3
 
 // Event types.
 const (
@@ -36,6 +38,7 @@ const (
 	TypeWaiting    = "waiting"
 	TypeConnection = "connection"
 	TypeForwarding = "forwarding"
+	TypeAck        = "ack"
 	TypeStopped    = "stopped"
 )
 
@@ -179,6 +182,37 @@ type LocalAddress struct {
 	Address string `json:"address"`
 }
 
+// Command is one line a program writes to `potato host -events json`'s
+// stdin: a console command, as a person types it ("allow 1a2b3c Alice",
+// "kick Alice", "list"), with an ID the program picks. The host runs
+// commands in order, once it is hosting, and answers each with an Ack
+// carrying the same ID, after any guests snapshot the command caused.
+// Lines that aren't JSON objects run as typed, unacknowledged; a JSON line
+// without an ID is ignored. A command still waiting when potato stops is
+// acknowledged with the code "stopping", before stopped; one written after
+// stopping began may get no answer.
+type Command struct {
+	ID   string `json:"id"`
+	Line string `json:"line"`
+}
+
+// Ack answers a Command. Error is nil when the command did what it says,
+// and Message is then the reply people would see in a terminal. Otherwise
+// Error says why not; its codes are "unknown-command" and "stopping", and
+// other failures (no such friend, a name in use, an approval that couldn't
+// be saved) have none.
+type Ack struct {
+	Type    string `json:"type"`
+	ID      string `json:"id"`
+	Message string `json:"message"`
+	// Friend is the full ID of the friend the command acted on, if any.
+	Friend string `json:"friend,omitempty"`
+	// Warning qualifies a command that worked: a block that couldn't be
+	// saved lasts only until potato restarts.
+	Warning string `json:"warning,omitempty"`
+	Error   *Error `json:"error"`
+}
+
 // Stopped ends the stream. Error is nil when potato was stopped, and
 // otherwise why it ended, refusals included. Flags potato can't parse
 // fail before hello: the stream is empty and the exit code nonzero.
@@ -201,7 +235,7 @@ type Error struct {
 var ErrNotEvent = errors.New("not an event")
 
 // Decode reads one line of the stream. It returns a *Hello, *Hosting,
-// *Guests, *Port, *Joining, *Waiting, *Connection, *Forwarding or
+// *Guests, *Port, *Joining, *Waiting, *Connection, *Forwarding, *Ack or
 // *Stopped; nil, with no error, for a type this package doesn't know (a
 // newer CLI's); and an error wrapping ErrNotEvent for anything else.
 func Decode(line []byte) (any, error) {
@@ -229,6 +263,8 @@ func Decode(line []byte) (any, error) {
 		ev = new(Connection)
 	case TypeForwarding:
 		ev = new(Forwarding)
+	case TypeAck:
+		ev = new(Ack)
 	case TypeStopped:
 		ev = new(Stopped)
 	default:

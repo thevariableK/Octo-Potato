@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os/exec"
@@ -18,7 +19,9 @@ import (
 // HostProcess is a running potato host process.
 type HostProcess interface {
 	Wait() error
-	Send(command string) error
+	// Send writes a command to potato's stdin. Its answer is an ack
+	// event with the same ID.
+	Send(cmd stream.Command) error
 }
 
 // Process is a running potato join process.
@@ -142,8 +145,12 @@ func (p *cliProcess) Wait() error {
 	return <-p.waitCh
 }
 
-func (p *cliProcess) Send(command string) error {
-	_, err := fmt.Fprintln(p.stdin, command)
+func (p *cliProcess) Send(cmd stream.Command) error {
+	b, err := json.Marshal(cmd)
+	if err != nil {
+		return err
+	}
+	_, err = p.stdin.Write(append(b, '\n'))
 	return err
 }
 

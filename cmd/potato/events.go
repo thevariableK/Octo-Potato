@@ -165,6 +165,16 @@ func newForwarding(show netip.Addr, tcp, udp []uint16) forwardingEvent {
 	return ev
 }
 
+func newAck(id string, a answer) stream.Ack {
+	ack := stream.Ack{Type: stream.TypeAck, ID: id, Friend: a.friend}
+	if a.err != nil {
+		ack.Error = &stream.Error{Code: a.code, Message: a.err.Error()}
+		return ack
+	}
+	ack.Message, ack.Warning = a.text, a.warning
+	return ack
+}
+
 func newStopped(err error) stoppedEvent {
 	ev := stoppedEvent{Type: stream.TypeStopped}
 	if err == nil {

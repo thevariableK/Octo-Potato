@@ -2,14 +2,17 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"strings"
 
 	"tailscale.com/types/key"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 const consoleHelp = `commands:
@@ -57,18 +60,58 @@ func readConsole(r io.Reader, w io.Writer, store *access.Store, srv disconnecter
 	return "input closed"
 }
 
+// answer is what one console command did.
+type answer struct {
+	// text is the reply for people when the command worked; "" for a
+	// blank line.
+	text string
+	// friend is the full ID of the friend the command acted on, if any.
+	friend string
+	// warning qualifies a command that worked, e.g. a block that wasn't
+	// saved.
+	warning string
+	// err says why the command didn't do what it says, and code is its
+	// stable code, if it has one.
+	err  error
+	code string
+}
+
+// Command error codes, in acknowledgements.
+const (
+	codeUnknownCommand = "unknown-command"
+	// codeStopping: potato was stopping, so the command didn't run.
+	codeStopping = "stopping"
+)
+
+// String is the answer as the console prints it.
+func (a answer) String() string {
+	switch {
+	case a.code == codeUnknownCommand:
+		return a.err.Error()
+	case a.err != nil:
+		return "error: " + a.err.Error()
+	case a.warning != "":
+		return a.text + "\nwarning: " + a.warning
+	}
+	return a.text
+}
+
 func handleCommand(line string, store *access.Store, srv disconnecter) string {
+	return runCommand(line, store, srv).String()
+}
+
+func runCommand(line string, store *access.Store, srv disconnecter) answer {
 	f := strings.Fields(line)
 	if len(f) == 0 {
-		return ""
+		return answer{}
 	}
 	// rest is everything after the command, so names with spaces work.
 	rest := strings.Join(f[1:], " ")
 	switch strings.ToLower(f[0]) {
 	case "help", "?":
-		return consoleHelp
+		return answer{text: consoleHelp}
 	case "list", "ls":
-		return formatList(store.List())
+		return answer{text: formatList(store.List())}
 	case "allow", "approve":
 		var e access.Entry
 		var err error
@@ -80,25 +123,59 @@ func handleCommand(line string, store *access.Store, srv disconnecter) string {
 			e, err = store.Approve(f[1], strings.Join(f[2:], " "))
 		}
 		if err != nil {
-			return "error: " + err.Error()
+			return answer{err: err}
 		}
-		return "allowed " + e.Label() + "; they'll connect within a few seconds"
+		return answer{text: "allowed " + e.Label() + "; they'll connect within a few seconds", friend: access.ID(e.Key)}
 	case "deny", "block", "kick", "revoke":
 		// Block before disconnecting: a disconnected client that is still
 		// allowed would simply reconnect.
 		e, err := store.Block(rest)
-		var warn string
+		a := answer{friend: access.ID(e.Key)}
 		if errors.Is(err, access.ErrNotSaved) {
-			warn = "\nwarning: " + err.Error() + "; the block lasts until potato restarts"
+			a.warning = err.Error() + "; the block lasts until potato restarts"
 		} else if err != nil {
-			return "error: " + err.Error()
+			return answer{err: err}
 		}
+		a.text = "blocked " + e.Label()
 		if srv.DisconnectClient(e.Key) {
-			return "kicked and blocked " + e.Label() + " (`allow` them to undo)" + warn
+			a.text = "kicked and blocked " + e.Label() + " (`allow` them to undo)"
 		}
-		return "blocked " + e.Label() + warn
+		return a
 	}
-	return fmt.Sprintf("unknown command %q; type help", f[0])
+	return answer{err: fmt.Errorf("unknown command %q; type help", f[0]), code: codeUnknownCommand}
+}
+
+// parseCommand reads one stdin line in events mode: a stream.Command, or a
+// line as typed (no ID). ok is false for a JSON line that isn't a command.
+func parseCommand(line string) (cmd stream.Command, ok bool) {
+	if !strings.HasPrefix(strings.TrimSpace(line), "{") {
+		return stream.Command{Line: line}, true
+	}
+	if err := json.Unmarshal([]byte(line), &cmd); err != nil || cmd.ID == "" {
+		return stream.Command{}, false
+	}
+	return cmd, true
+}
+
+// runEventsCommand runs one stdin line in events mode. A command with an
+// ID is answered by an ack event, after the guests snapshot it caused;
+// one without is answered on w, as in a terminal.
+func runEventsCommand(line string, store *access.Store, srv disconnecter, ev *events, w io.Writer, guests func()) {
+	cmd, ok := parseCommand(line)
+	if !ok {
+		log.Printf("ignored a JSON line on stdin that isn't a command with an ID")
+		return
+	}
+	a := runCommand(cmd.Line, store, srv)
+	if cmd.ID == "" {
+		if out := a.String(); out != "" {
+			fmt.Fprintln(w, out)
+			guests()
+		}
+		return
+	}
+	guests()
+	ev.emit(newAck(cmd.ID, a))
 }
 
 func formatList(es []access.Entry) string {

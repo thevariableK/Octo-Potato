@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,8 +24,13 @@ type fakeProcess struct {
 	waitCh   chan error
 	mu       sync.Mutex
 	commands []string
-	// block, when set, holds every Send until it is closed.
-	block chan struct{}
+	// block, when set, holds every Send until it is closed; blocked counts
+	// the Sends it holds.
+	block   chan struct{}
+	blocked atomic.Int32
+	// answer, when set, runs for every command sent, as potato would
+	// answer it.
+	answer func(stream.Command)
 }
 
 func newFakeProcess() *fakeProcess {
@@ -33,14 +39,34 @@ func newFakeProcess() *fakeProcess {
 
 func (p *fakeProcess) Wait() error { return <-p.waitCh }
 
-func (p *fakeProcess) Send(command string) error {
+func (p *fakeProcess) Send(cmd stream.Command) error {
 	if p.block != nil {
+		p.blocked.Add(1)
 		<-p.block
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.commands = append(p.commands, command)
+	p.commands = append(p.commands, cmd.Line)
+	answer := p.answer
+	p.mu.Unlock()
+	if answer != nil {
+		answer(cmd)
+	}
 	return nil
+}
+
+// answerHost has the host process answer each command with the ack reply
+// returns for its line.
+func (r *fakeRunner) answerHost(reply func(line string) *stream.Ack) {
+	r.mu.Lock()
+	p := r.hostProc
+	r.mu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.answer = func(cmd stream.Command) {
+		ack := reply(cmd.Line)
+		ack.Type, ack.ID = stream.TypeAck, cmd.ID
+		r.hostEvent(ack)
+	}
 }
 
 func (p *fakeProcess) sent() []string {
@@ -145,9 +171,39 @@ func testInvite(t *testing.T) string {
 	return invite.Format(ci.Addr(), "", []uint16{6969}, []uint16{25565}, 6969)
 }
 
+// serviceLog records what the service logs.
+type serviceLog struct {
+	mu      sync.Mutex
+	entries []LogEntry
+}
+
+func (l *serviceLog) add(e LogEntry) {
+	l.mu.Lock()
+	l.entries = append(l.entries, e)
+	l.mu.Unlock()
+}
+
+func (l *serviceLog) has(scope, message string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, e := range l.entries {
+		if e.Scope == scope && e.Message == message {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *serviceLog) all() []LogEntry {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]LogEntry(nil), l.entries...)
+}
+
 func TestHostLifecycleFollowsEvents(t *testing.T) {
 	r := &fakeRunner{}
-	s := NewPotatoService(Dependencies{Runner: r})
+	var logs serviceLog
+	s := NewPotatoService(Dependencies{Runner: r, EmitLog: logs.add})
 	link := testInvite(t)
 	if err := s.StartHost(); err != nil {
 		t.Fatalf("StartHost: %v", err)
@@ -167,34 +223,37 @@ func TestHostLifecycleFollowsEvents(t *testing.T) {
 	if got := s.State().PendingFriends; len(got) != 1 || got[0] != "abcdef123456" {
 		t.Fatalf("pending friends = %v", got)
 	}
+	// potato answers a command with the guest list it changed, then its
+	// ack: the rows are current when the button's call returns, and the
+	// reply reaches the log.
+	r.answerHost(func(line string) *stream.Ack {
+		switch line {
+		case "allow abcdef123456":
+			r.hostEvent(pendingGuests())
+			return &stream.Ack{Message: "allowed abcdef123456", Friend: "abcdef123456"}
+		case "kick Alice":
+			return &stream.Ack{Message: "blocked Alice", Warning: "not saved"}
+		}
+		return &stream.Ack{Error: &stream.Error{Message: "no friend \"" + strings.Fields(line)[1] + "\""}}
+	})
 	if err := s.ApproveFriend("abcdef123456"); err != nil {
 		t.Fatalf("ApproveFriend: %v", err)
 	}
-	cmds := r.hostProc.sent()
-	if len(cmds) != 1 || cmds[0] != "allow abcdef123456" {
+	if cmds := r.hostProc.sent(); len(cmds) != 1 || cmds[0] != "allow abcdef123456" {
 		t.Fatalf("commands = %v", cmds)
 	}
 	if got := s.State().PendingFriends; len(got) != 0 {
 		t.Fatalf("pending friends = %v", got)
 	}
-
-	// A typed command answers a request too, but only by full ID: the CLI
-	// may refuse a prefix this window thinks is unique.
-	r.hostEvent(pendingGuests("1111aaaa", "1111bbbb"))
-	if got := s.State().PendingFriends; len(got) != 2 {
-		t.Fatalf("pending friends = %v", got)
+	if !logs.has("host", "allowed abcdef123456") {
+		t.Errorf("the reply didn't reach the log: %v", logs.all())
 	}
-	if err := s.SendHostCommand("deny 1111b"); err != nil {
-		t.Fatalf("SendHostCommand: %v", err)
+	// A command potato refuses fails with its reason; a warning is logged.
+	if err := s.DenyFriend("1111aaaa"); err == nil || err.Error() != `no friend "1111aaaa"` {
+		t.Fatalf("DenyFriend = %v", err)
 	}
-	if got := s.State().PendingFriends; len(got) != 2 {
-		t.Fatalf("a prefix settled a request: %v", got)
-	}
-	if err := s.SendHostCommand("kick 1111bbbb"); err != nil {
-		t.Fatalf("SendHostCommand: %v", err)
-	}
-	if got := s.State().PendingFriends; len(got) != 1 || got[0] != "1111aaaa" {
-		t.Fatalf("pending friends = %v", got)
+	if err := s.SendHostCommand("kick Alice"); err != nil || !logs.has("host", "warning: not saved") {
+		t.Fatalf("SendHostCommand = %v; log %v", err, logs.all())
 	}
 	// Each guest list replaces the rows: a request answered in the
 	// console, or one the CLI never announced, is shown as it stands.
@@ -609,6 +668,7 @@ func TestBlockedCommandDoesNotFreezeTheWindow(t *testing.T) {
 	r.hostProc.block = make(chan struct{})
 	sent := make(chan error, 1)
 	go func() { sent <- s.SendHostCommand("list") }()
+	waitFor(t, "the write to block", func() bool { return r.hostProc.blocked.Load() == 1 })
 
 	// While the CLI isn't reading, state and Stop must still work.
 	done := make(chan struct{})
@@ -622,9 +682,12 @@ func TestBlockedCommandDoesNotFreezeTheWindow(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("a blocked console write froze the service")
 	}
+	// potato ends without reading it: the command fails, rather than
+	// waiting for an answer that won't come.
 	close(r.hostProc.block)
-	if err := <-sent; err != nil {
-		t.Fatalf("SendHostCommand: %v", err)
+	r.hostProc.waitCh <- nil
+	if err := <-sent; err == nil || !strings.Contains(err.Error(), "stopped before running") {
+		t.Fatalf("SendHostCommand = %v", err)
 	}
 	if err := s.SendHostCommand("allow " + strings.Repeat("x", maxHostCommand)); err == nil {
 		t.Fatal("oversized command accepted")

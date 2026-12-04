@@ -21,6 +21,8 @@ func TestDecodeRoundTrip(t *testing.T) {
 		&Waiting{Type: TypeWaiting, ID: "f"},
 		&Connection{Type: TypeConnection, State: StateDirect, Path: "198.51.100.7:1", LatencyMs: 3, Reconnects: 1},
 		&Forwarding{Type: TypeForwarding, Addresses: []LocalAddress{{"tcp", 1, "127.0.0.1:1"}}},
+		&Ack{Type: TypeAck, ID: "7", Message: "blocked aaaa", Friend: "aaaa", Warning: "not saved"},
+		&Ack{Type: TypeAck, ID: "8", Error: &Error{Code: "unknown-command", Message: "unknown command"}},
 		&Stopped{Type: TypeStopped, Error: &Error{Code: "c", Message: "m", Details: json.RawMessage(`{"share":"s"}`)}},
 		&Stopped{Type: TypeStopped},
 	} {

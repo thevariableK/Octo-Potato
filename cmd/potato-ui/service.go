@@ -146,6 +146,10 @@ type PotatoService struct {
 	// joinPath is what the join's latest direct or relayed report says,
 	// for when forwarding starts.
 	joinPath string
+	// hostCommands numbers the host run's commands, and hostAcks holds,
+	// by ID, where each command still waiting wants its ack.
+	hostCommands int64
+	hostAcks     map[string]chan *stream.Ack
 }
 
 // shutdownWait bounds how long closing the window waits for the CLI
@@ -227,25 +231,6 @@ func (s *PotatoService) emitLog(scope, message string) {
 	if s.deps.EmitLog != nil {
 		s.deps.EmitLog(LogEntry{Scope: scope, Message: message})
 	}
-}
-
-func containsString(xs []string, x string) bool {
-	for _, v := range xs {
-		if v == x {
-			return true
-		}
-	}
-	return false
-}
-
-func removeString(xs []string, x string) []string {
-	out := xs[:0]
-	for _, v := range xs {
-		if v != x {
-			out = append(out, v)
-		}
-	}
-	return out
 }
 
 func cleanInviteLink(s string) string {
@@ -398,6 +383,13 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 		if s.state.Host.Phase == PhaseReady {
 			s.state.Host.Message = s.hostMessageLocked()
 		}
+	case *stream.Ack:
+		if ch := s.hostAcks[e.ID]; ch != nil {
+			delete(s.hostAcks, e.ID)
+			ch <- e
+		}
+		s.mu.Unlock()
+		return
 	case *stream.Stopped:
 		s.hostEnded = true
 		if e.Error != nil {
@@ -429,6 +421,7 @@ func (s *PotatoService) StartHost() error {
 	s.hostID = id
 	s.hostDone = make(chan struct{})
 	s.hostLast, s.hostErr, s.hostEnded, s.hostDown = "", "", false, map[string]string{}
+	s.hostCommands, s.hostAcks = 0, map[string]chan *stream.Ack{}
 	s.state.Host = TunnelState{Phase: PhaseStarting, Message: "starting potato host"}
 	s.state.PendingFriends = []string{}
 	state := s.snapshotLocked()
@@ -499,23 +492,72 @@ func (s *PotatoService) StopHost() {
 // reading at a far longer line, which would end approvals for the session.
 const maxHostCommand = 512
 
-// sendHostCommand writes one line to the host CLI's console. The write
-// happens outside the lock: the CLI may not be reading yet, and a blocked
-// write must not freeze Stop or the rest of the window.
+// commandWait bounds how long a host command waits for potato's answer. A
+// variable for tests.
+var commandWait = 30 * time.Second
+
+// sendHostCommand runs one console command in the host CLI and returns
+// what it did: nil if it worked (its reply is in the host log), else why
+// not. The write and the wait happen outside the lock: the CLI may not be
+// reading yet, and that must not freeze Stop or the rest of the window.
+//
+// The CLI answers each command with an ack, after the guest list the
+// command changed, so the approval rows are current when this returns.
+// It answers every command it read before stopping; this run ending
+// first means potato stopped before reading it.
 func (s *PotatoService) sendHostCommand(command string) error {
 	if len(command) > maxHostCommand {
 		return fmt.Errorf("host command is too long (over %d bytes)", maxHostCommand)
 	}
 	s.mu.Lock()
-	proc := s.hostProc
-	s.mu.Unlock()
+	proc, done, acks := s.hostProc, s.hostDone, s.hostAcks
 	if proc == nil {
+		s.mu.Unlock()
 		return errors.New("hosting is not running")
 	}
-	return proc.Send(command)
+	s.hostCommands++
+	id := strconv.FormatInt(s.hostCommands, 10)
+	answer := make(chan *stream.Ack, 1)
+	acks[id] = answer
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(acks, id)
+		s.mu.Unlock()
+	}()
+
+	if err := proc.Send(stream.Command{ID: id, Line: command}); err != nil {
+		return err
+	}
+	var ack *stream.Ack
+	select {
+	case ack = <-answer:
+	case <-done:
+		select {
+		case ack = <-answer:
+		default:
+			return errors.New("potato stopped before running the command")
+		}
+	case <-time.After(commandWait):
+		return fmt.Errorf("potato didn't answer the command within %v; it may still run it", commandWait)
+	}
+	if ack.Error != nil {
+		return errors.New(ack.Error.Message)
+	}
+	for _, line := range strings.Split(ack.Message, "\n") {
+		if strings.TrimSpace(line) != "" {
+			s.emitLog("host", line)
+		}
+	}
+	if ack.Warning != "" {
+		s.emitLog("host", "warning: "+ack.Warning)
+	}
+	return nil
 }
 
-// SendHostCommand sends one command to the host CLI's approval console.
+// SendHostCommand runs one command in the host CLI's approval console. A
+// typed allow, deny or kick answers a pending request like the buttons do:
+// the guest list the CLI sends with its answer replaces the rows.
 func (s *PotatoService) SendHostCommand(command string) error {
 	command = strings.TrimSpace(command)
 	if command == "" {
@@ -524,34 +566,7 @@ func (s *PotatoService) SendHostCommand(command string) error {
 	if strings.ContainsAny(command, "\r\n") {
 		return errors.New("host command must be one line")
 	}
-	if err := s.sendHostCommand(command); err != nil {
-		return err
-	}
-	// A typed allow, deny or kick answers a pending request too. Only a
-	// full ID settles its row: the CLI resolves shorter prefixes against
-	// friends this window doesn't know, and may refuse them as ambiguous.
-	f := strings.Fields(command)
-	if len(f) < 2 {
-		return nil
-	}
-	switch strings.ToLower(f[0]) {
-	case "allow", "approve", "deny", "block", "kick", "revoke":
-		s.settlePending(strings.ToLower(f[1]))
-	}
-	return nil
-}
-
-// settlePending removes id's approval row, if it has one.
-func (s *PotatoService) settlePending(id string) {
-	s.mu.Lock()
-	if !containsString(s.state.PendingFriends, id) {
-		s.mu.Unlock()
-		return
-	}
-	s.state.PendingFriends = removeString(s.state.PendingFriends, id)
-	state := s.snapshotLocked()
-	s.mu.Unlock()
-	s.emit(state)
+	return s.sendHostCommand(command)
 }
 
 func (s *PotatoService) answerFriend(id, verb string) error {
@@ -559,11 +574,7 @@ func (s *PotatoService) answerFriend(id, verb string) error {
 	if id == "" || strings.ContainsAny(id, " \t\r\n") {
 		return fmt.Errorf("invalid friend ID %q", id)
 	}
-	if err := s.sendHostCommand(verb + " " + id); err != nil {
-		return err
-	}
-	s.settlePending(id)
-	return nil
+	return s.sendHostCommand(verb + " " + id)
 }
 
 // ApproveFriend approves a pending friend through the host CLI.
