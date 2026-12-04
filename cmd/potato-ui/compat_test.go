@@ -81,7 +81,7 @@ func TestCompatCheckRefusals(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("POTATO_UI_VERSION_OUT", c.out)
 			r := helperRunner()
-			_, err := r.StartHost(context.Background(), Output{Line: func(string) {}, Event: func(any) {}})
+			_, err := r.StartHost(context.Background(), HostOptions{}, Output{Line: func(string) {}, Event: func(any) {}})
 			if err == nil || !strings.Contains(err.Error(), c.says) || !strings.Contains(err.Error(), "doesn't match this window") {
 				t.Fatalf("err = %v", err)
 			}
@@ -94,7 +94,7 @@ func TestCompatCheckRefusals(t *testing.T) {
 
 func TestCompatCheckMissingCLI(t *testing.T) {
 	r := &CLIProcessRunner{Path: os.Args[0] + "-missing"}
-	_, err := r.StartHost(context.Background(), Output{Line: func(string) {}, Event: func(any) {}})
+	_, err := r.StartHost(context.Background(), HostOptions{}, Output{Line: func(string) {}, Event: func(any) {}})
 	if err == nil || !strings.Contains(err.Error(), "couldn't check") {
 		t.Fatalf("err = %v", err)
 	}
@@ -109,7 +109,7 @@ func TestCompatCheckFailingCLI(t *testing.T) {
 	check := func(t *testing.T) error {
 		t.Helper()
 		r := helperRunner()
-		_, err := r.StartHost(context.Background(), Output{Line: func(string) {}, Event: func(any) {}})
+		_, err := r.StartHost(context.Background(), HostOptions{}, Output{Line: func(string) {}, Event: func(any) {}})
 		if err == nil {
 			t.Fatal("started")
 		}
@@ -149,7 +149,7 @@ func TestCompatCheckStopped(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(200 * time.Millisecond); cancel() }()
 	r := helperRunner()
-	if _, err := r.StartHost(ctx, Output{Line: func(string) {}, Event: func(any) {}}); !errors.Is(err, context.Canceled) {
+	if _, err := r.StartHost(ctx, HostOptions{}, Output{Line: func(string) {}, Event: func(any) {}}); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v", err)
 	}
 }

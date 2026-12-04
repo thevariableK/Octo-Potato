@@ -168,10 +168,11 @@ reports each shared TCP port's check once, then again when a failing port
 starts accepting; `accepting` only means something answers there, and a port
 that later stops isn't reported. `stopped` comes last, with `error` null when
 the host was stopped; otherwise it gives a stable `code` (empty if there is
-none), the `message`, and for some codes `details`, such as an
-`audience-change` refusal's share, key file, recorded and requested service
-and saved decisions. A join sends `joining` (host ID, app, ports, bind address
-and the friend's `id`), `waiting` once if the host doesn't answer at once (it
+none), the `message`, and for some codes `details`: an `audience-change`
+refusal's share, key file, recorded and requested service, saved decisions
+and the `digest` that `-keep-guests=<digest>` confirms; an `identity-adopted`
+refusal's `share`, and `removed`, true when that share is gone. A join sends
+`joining` (host ID, app, ports, bind address and the friend's `id`), `waiting` once if the host doesn't answer at once (it
 hasn't approved them yet, or is offline), `connection` events (`connected`,
 then `relayed` or `direct` with the path, `lost` while it retries, and
 `connecting` once a new connection answers), `forwarding` with the local

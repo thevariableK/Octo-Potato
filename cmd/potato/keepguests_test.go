@@ -13,6 +13,7 @@ import (
 	"tailscale.com/types/key"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 // refusal returns an audience-change refusal's details and digest.
@@ -124,9 +125,28 @@ func TestKeepGuestsDigestCoversTheIdentity(t *testing.T) {
 	refusal(t, err)
 }
 
+// A digest must not drift between releases or refactors: a host may
+// confirm a refusal printed by the potato before an upgrade. The value is
+// what potato computed before the details moved into internal/stream.
+func TestKeepGuestsDigestIsStable(t *testing.T) {
+	d := audienceDetails{
+		AudienceChange: stream.AudienceChange{
+			Share: "game", KeyFile: "k",
+			Requested: shareRecordInfo{App: "fika", Target: "127.0.0.1", Ports: []endpoint{{Proto: "tcp", Port: 6969}}},
+			Open:      true, InviteHolders: true, Approved: []string{"aaaa"}, Blocked: []string{"bbbb"},
+			// The refusal's own digest is left out.
+			Digest: "0000000000000000",
+		},
+		identity: "nodekey:1", approvedKeys: []string{"nodekey:2"}, blockedKeys: []string{"nodekey:3"},
+	}
+	if got := d.digest(); got != "d71e5b1b77d4ad77" {
+		t.Errorf("digest = %s", got)
+	}
+}
+
 // Friend IDs abbreviate keys; the digest covers the full keys.
 func TestKeepGuestsDigestUsesFullKeys(t *testing.T) {
-	a := audienceDetails{Approved: []string{"abcde"}, Blocked: []string{}, approvedKeys: []string{"nodekey:1"}}
+	a := audienceDetails{AudienceChange: stream.AudienceChange{Approved: []string{"abcde"}, Blocked: []string{}}, approvedKeys: []string{"nodekey:1"}}
 	b := a
 	b.approvedKeys = []string{"nodekey:2"}
 	if a.digest() == b.digest() {
@@ -210,7 +230,7 @@ func TestKeepGuestsDigestWithoutABaseline(t *testing.T) {
 // The details are what the event stream will give the companion: pin the
 // keys.
 func TestAudienceDetailsKeys(t *testing.T) {
-	d := audienceDetails{Approved: []string{}, Blocked: []string{}}
+	d := audienceDetails{AudienceChange: stream.AudienceChange{Approved: []string{}, Blocked: []string{}}}
 	var raw map[string]any
 	b, _ := json.Marshal(d)
 	json.Unmarshal(b, &raw)
@@ -219,6 +239,16 @@ func TestAudienceDetailsKeys(t *testing.T) {
 	}
 	if raw["recorded"] != nil || raw["approved"] == nil {
 		t.Errorf("an unknown baseline must be null and empty lists []: %s", b)
+	}
+	// The refusal adds its digest, which the digest itself leaves out.
+	before := d.digest()
+	d.Digest = before
+	if d.digest() != before {
+		t.Error("the digest covers itself")
+	}
+	b, _ = json.Marshal(d)
+	if !strings.Contains(string(b), `"digest":"`+before+`"`) {
+		t.Errorf("the refusal's details lack the digest: %s", b)
 	}
 }
 

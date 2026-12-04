@@ -14,6 +14,7 @@ import (
 	"tailscale.com/types/key"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 // legacySnapshot is the default identity's files before a move.
@@ -118,6 +119,10 @@ func TestAdoptMovesTheDefaultIdentity(t *testing.T) {
 	// than minting a new invite without saying so.
 	_, err := prepareHost(shareOpts("", nil))
 	wantCode(t, err, "identity-adopted")
+	// The refusal names the share for programs, which can offer to start it.
+	if ce := (*codedError)(nil); !errors.As(err, &ce) || ce.Details != (stream.IdentityAdopted{Share: "game"}) {
+		t.Errorf("identity-adopted details: %+v", ce)
+	}
 	_, err = prepareHost(shareOpts("", map[string]string{"key-file": defaultKeyFile()}))
 	wantCode(t, err, "identity-adopted")
 	if _, err := os.Stat(defaultKeyFile()); !errors.Is(err, os.ErrNotExist) {

@@ -167,7 +167,7 @@ type codedError struct {
 	// Err, if set, is the cause, for errors.Is.
 	Err error
 	// Details, if set, describes the refusal for programs (see
-	// audienceDetails).
+	// stream.Error).
 	Details any
 }
 

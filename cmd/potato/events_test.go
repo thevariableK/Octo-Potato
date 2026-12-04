@@ -24,6 +24,7 @@ import (
 	"github.com/thevariableK/Octo-Potato/internal/access"
 	"github.com/thevariableK/Octo-Potato/internal/apps"
 	"github.com/thevariableK/Octo-Potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 func TestEventsMode(t *testing.T) {
@@ -89,7 +90,7 @@ func (w *failingWriter) Write([]byte) (int, error) {
 }
 
 func TestStoppedEvent(t *testing.T) {
-	d := &audienceDetails{Share: "s", Approved: []string{}, Blocked: []string{}}
+	d := &audienceDetails{AudienceChange: stream.AudienceChange{Share: "s", Approved: []string{}, Blocked: []string{}}}
 	coded := &codedError{Code: "audience-change", Msg: "asks first", Details: d}
 	details, err := json.Marshal(d)
 	if err != nil {
@@ -437,6 +438,19 @@ func TestHostEvents(t *testing.T) {
 		d["share"] != "ev" || fmt.Sprint(d["approved"]) != "["+id+"]" {
 		t.Errorf("refusal: %v", e)
 	}
+	// The details carry the digest the message gives, which confirms the
+	// change: what the companion's Keep access and start sends.
+	digest, _ := d["digest"].(string)
+	if !validDigest(digest) || !strings.Contains(msg, "-keep-guests="+digest) {
+		t.Fatalf("refusal digest %q, message %q", digest, msg)
+	}
+	r = startHost(t, "-share", "ev", "-tcp", port+","+strconv.Itoa(other.Addr().(*net.TCPAddr).Port), "-keep-guests="+digest)
+	r.next(t, "hosting", nil)
+	r.stdin.Close()
+	if err := <-r.done; err != nil {
+		t.Fatalf("confirmed restart: %v", err)
+	}
+	r.rest(t)
 }
 
 // checkOrder checks the stream's promises: hello first, first before any

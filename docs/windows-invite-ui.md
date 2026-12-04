@@ -23,7 +23,14 @@ The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each 
 
 1. Open `potato-ui` and select Host.
 2. Press Start Hosting.
-3. The UI starts `potato host -events json -copy=false` and takes the invite from its `hosting` event. That is the default identity; once `potato share adopt` has moved it into a saved share, the CLI refuses this start (code `identity-adopted`) and the UI shows why, until the companion can start saved shares.
+3. The UI starts `potato host -events json -copy=false` and takes the invite from its `hosting` event. That is the default identity, until the window hosts a saved share (below).
+   - When potato refuses to start, the window shows its message and a response for the refusal's code:
+     - **`audience-change`**: starting would let friends who already have access reach a service they couldn't before. The window shows the identity, what it shared before ("unknown" without a record), and what this start would share. It also shows who would reach it: in approval mode, the approved friends who keep access; for an open share, "Anyone with the existing invite can connect to the new destination unless you have blocked them". **Keep access and start** starts again with `-keep-guests=<digest>`, confirming exactly that change. If anything changed meanwhile, potato refuses again and the window shows the new change. **Cancel** changes nothing.
+     - **`identity-adopted`**: `potato share adopt` moved the default identity into a saved share. The window offers to start that share, and from then on Start Hosting starts it for as long as the window is open. If the share has since been removed, the window says to run `potato host -new`.
+     - **`share-busy`**: another potato is hosting this share outside the window.
+     - **`adopt-pending`**: moving the default identity into a share was interrupted; finish or undo it in a terminal first.
+     - **`record-invalid`** and **`record-too-new`**: nothing was changed, and potato's message names the file.
+     - Any other code shows potato's message.
 4. Copy Invite copies the invite only when requested.
 5. Pending friend requests come from the CLI's `guests` events, each a whole guest list, and are shown with Allow and Deny actions. A request answered in the console, or one the CLI didn't announce because of its rate limit, is shown as the latest list has it. While a shared TCP port doesn't accept connections, the status names it and the reason.
 6. The host command box can send console commands such as `list`, `allow <id> [name]`, or `kick <id>`. Its reply, or why it failed, appears in the log; the CLI sends the guest list a command changed before answering it, so the Allow and Deny rows are current by then.

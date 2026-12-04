@@ -714,7 +714,17 @@ body[data-theme="retro95"] .log-panel summary {
 }
 
 .pending-panel,
+.refusal-panel,
 .command-panel { margin-top: 10px; }
+.refusal-panel { border-color: var(--danger); }
+.refusal-change {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 8px 0;
+}
+.refusal-change dt { opacity: 0.7; }
+.refusal-change dd { margin: 0; color: var(--cream); overflow-wrap: anywhere; }
 .friend-list { display: grid; gap: 8px; }
 .friend-row {
   display: flex;

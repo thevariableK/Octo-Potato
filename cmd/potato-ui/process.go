@@ -38,13 +38,22 @@ type Output struct {
 	Event func(any)
 }
 
+// HostOptions says which host to start.
+type HostOptions struct {
+	// Share is a saved share's name; "" starts the default identity.
+	Share string
+	// KeepGuests, if set, is the digest of the audience change this start
+	// confirms (-keep-guests=<digest>).
+	KeepGuests string
+}
+
 // Runner starts the existing potato CLI. The CLI owns approvals, launcher
 // setup, reconnect supervision, key recovery, and tunnel hardening; the UI
 // supervises the process and renders its events. Ending ctx stops the
 // process: its stdin closes, which potato takes as a request to stop, and
 // it is killed if it hasn't ended within stopGrace.
 type Runner interface {
-	StartHost(ctx context.Context, out Output) (HostProcess, error)
+	StartHost(ctx context.Context, opts HostOptions, out Output) (HostProcess, error)
 	StartJoin(ctx context.Context, inviteText string, out Output) (Process, error)
 }
 
@@ -250,8 +259,19 @@ func startCLI(ctx context.Context, path string, args []string, out Output) (*cli
 
 // StartHost starts `potato host -events json`. Clipboard copying is left
 // to the UI so the invite is copied only when the user presses Copy Invite.
-func (r *CLIProcessRunner) StartHost(ctx context.Context, out Output) (HostProcess, error) {
-	return r.start(ctx, []string{"host", "-events", "json", "-copy=false"}, out)
+func (r *CLIProcessRunner) StartHost(ctx context.Context, opts HostOptions, out Output) (HostProcess, error) {
+	return r.start(ctx, hostArgs(opts), out)
+}
+
+func hostArgs(opts HostOptions) []string {
+	args := []string{"host", "-events", "json", "-copy=false"}
+	if opts.Share != "" {
+		args = append(args, "-share", opts.Share)
+	}
+	if opts.KeepGuests != "" {
+		args = append(args, "-keep-guests="+opts.KeepGuests)
+	}
+	return args
 }
 
 // StartJoin starts `potato join -events json` with the already validated

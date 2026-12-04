@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 // audienceDetails is what an audience-change refusal asks the host to
@@ -21,23 +22,9 @@ import (
 // changes the digest too: in open mode that widens who can use the
 // existing invite while the approvals and mode stay the same.
 type audienceDetails struct {
-	// Share is the share's name; "" is the default identity.
-	Share string `json:"share"`
-	// KeyFile is the share's identity.
-	KeyFile string `json:"keyFile"`
-	// Recorded is what the share last shared; null when nothing was
-	// recorded (an unknown baseline).
-	Recorded *shareRecordInfo `json:"recorded"`
-	// Requested is what this start would share.
-	Requested shareRecordInfo `json:"requested"`
-	// Open is the requested access mode (-open). InviteHolders is whether
-	// anyone holding the current invite gets in: open mode on an identity
-	// that already has an invite.
-	Open          bool `json:"open"`
-	InviteHolders bool `json:"inviteHolders"`
-	// Approved and Blocked are the saved decisions, as friend IDs, sorted.
-	Approved []string `json:"approved"`
-	Blocked  []string `json:"blocked"`
+	// The fields programs see, in the stream's shape. Their Digest is
+	// set only on the refusal, and isn't part of the digest.
+	stream.AudienceChange
 
 	// The digest also covers what the fields above only abbreviate: the
 	// identity in KeyFile, and the friends' full keys (an ID is a prefix).
@@ -50,11 +37,11 @@ func recordInfo(r serviceRecord) shareRecordInfo {
 }
 
 func newAudienceDetails(share, keyFile string, prev serviceRecord, havePrev bool, next serviceRecord, open, inviteHolders bool, st *access.Store) audienceDetails {
-	d := audienceDetails{
+	d := audienceDetails{AudienceChange: stream.AudienceChange{
 		Share: share, KeyFile: keyFile, Requested: recordInfo(next),
 		Open: open, InviteHolders: inviteHolders,
 		Approved: []string{}, Blocked: []string{},
-	}
+	}}
 	if havePrev {
 		r := recordInfo(prev)
 		d.Recorded = &r
@@ -98,6 +85,7 @@ const digestLen = 16
 // change by mistake, not against someone forging one: whoever can run
 // potato as the host can pass a bare -keep-guests anyway.
 func (d audienceDetails) digest() string {
+	d.Digest = ""
 	b, err := json.Marshal(struct {
 		Details                   audienceDetails
 		Identity                  string
