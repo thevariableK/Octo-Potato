@@ -28,11 +28,8 @@ func running(phase string) bool {
 	return false
 }
 
-// maxTrayTip is how long a tray tooltip may be; Windows keeps 127
-// characters.
-const maxTrayTip = 127
-
-// trayTooltip says what runs, without invites, names or addresses.
+// trayTooltip says what runs, without invites, names or addresses. It
+// is short; Wails cuts it to what Windows keeps.
 func trayTooltip(st UIState) string {
 	var parts []string
 	switch st.Host.Phase {
@@ -64,11 +61,7 @@ func trayTooltip(st UIState) string {
 	if len(parts) == 0 {
 		return "Potato"
 	}
-	tip := "Potato: " + strings.Join(parts, "; ")
-	if r := []rune(tip); len(r) > maxTrayTip {
-		tip = string(r[:maxTrayTip])
-	}
-	return tip
+	return "Potato: " + strings.Join(parts, "; ")
 }
 
 // trayIcon draws the tray icon: a potato, so no image file ships.

@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
@@ -125,6 +126,8 @@ func (t *toastService) ServiceShutdown() error {
 type toastNotifier struct {
 	svc    *toastService
 	window *application.WebviewWindow
+	// seq numbers toasts; Windows doesn't replace one by its ID.
+	seq atomic.Int64
 }
 
 func (n *toastNotifier) Notify(title, body string) error {
@@ -135,7 +138,7 @@ func (n *toastNotifier) Notify(title, body string) error {
 		return nil
 	}
 	return n.svc.ns.SendNotification(notifications.NotificationOptions{
-		ID:    "potato-friends-waiting",
+		ID:    fmt.Sprintf("potato-%d", n.seq.Add(1)),
 		Title: title,
 		Body:  body,
 	})
@@ -236,21 +239,24 @@ func main() {
 	var window *application.WebviewWindow
 	var service *PotatoService
 	// showWindow brings the window back from the tray, the taskbar or
-	// behind others.
+	// behind others, as it was: maximized stays maximized.
 	showWindow := func() {
 		if window != nil {
 			window.Show()
-			window.Restore()
+			if window.IsMinimised() {
+				window.UnMinimise()
+			}
 			window.Focus()
 		}
 	}
-	presentArgs := func(args []string) {
+	presentArgs := func(args []string) bool {
 		inviteText := protocol.InviteFromArgs(args, invitepkg.Scheme)
 		if inviteText == "" || service == nil {
-			return
+			return false
 		}
 		service.PresentInvite(inviteText)
 		showWindow()
+		return true
 	}
 
 	app := application.New(application.Options{
@@ -263,8 +269,9 @@ func main() {
 			UniqueID: "com.thevariablek.potato",
 			// Starting Potato again opens the window, also from the tray.
 			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
-				presentArgs(data.Args)
-				showWindow()
+				if !presentArgs(data.Args) {
+					showWindow()
+				}
 			},
 		},
 	})
@@ -323,15 +330,17 @@ func main() {
 		}
 	})
 	// Minimized while a share or a join runs, the window leaves the
-	// taskbar for the tray, saying so the first time.
+	// taskbar for the tray, saying so the first time. Without toasts to
+	// say so it stays in the taskbar: Windows may keep new tray icons
+	// out of sight.
 	var toldTray atomic.Bool
 	window.OnWindowEvent(events.Windows.WindowMinimise, func(*application.WindowEvent) {
-		if !view.running() {
+		if !view.running() || !toasts.ready.Load() {
 			return
 		}
 		window.Hide()
 		if !toldTray.Swap(true) {
-			_ = notifier.Notify("Potato is still running", "Your share or join goes on. Click Potato's icon in the notification area to open it.")
+			_ = notifier.Notify("Potato is still running", "Your share or join goes on. Open it from Potato's icon in the notification area, which may be under the ^ arrow, or start Potato again.")
 		}
 	})
 

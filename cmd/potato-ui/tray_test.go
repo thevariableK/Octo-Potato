@@ -5,7 +5,6 @@ import (
 	"image/png"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
 
 func TestTrayStatus(t *testing.T) {
@@ -34,7 +33,7 @@ func TestTrayStatus(t *testing.T) {
 		if tip != c.tip {
 			t.Errorf("trayTooltip(host %s, join %s) = %q, want %q", c.host.Phase, c.join.Phase, tip, c.tip)
 		}
-		if strings.Contains(tip, "potato://") || utf8.RuneCountInString(tip) > maxTrayTip {
+		if strings.Contains(tip, "potato://") || len(tip) > 127 {
 			t.Errorf("tooltip %q", tip)
 		}
 	}

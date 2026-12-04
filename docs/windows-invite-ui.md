@@ -55,7 +55,7 @@ The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each 
 
 ### Tray
 
-The window keeps a potato icon in the notification area while it runs. Its tooltip says what runs (hosting and how many friends wait, joining, or that a run stopped), without invites, names or addresses. Clicking it, its **Open Potato** item, a toast, or starting Potato again brings the window back; **Quit Potato** closes it, which stops shares and joins as closing the window does. While a share or a join runs, minimizing the window hides it in the tray instead of the taskbar, with a toast the first time saying so; when nothing runs, it minimizes as usual. Closing the window still quits.
+The window keeps a potato icon in the notification area while it runs. Its tooltip says what runs (hosting and how many friends wait, joining, or that a run stopped), without invites, names or addresses. Clicking it, its **Open Potato** item, a toast, or starting Potato again brings the window back; **Quit Potato** closes it, which stops shares and joins as closing the window does. While a share or a join runs, minimizing the window hides it in the tray instead of the taskbar, with a toast the first time saying so, since Windows may keep a new tray icon under the ^ arrow; when nothing runs, or toasts aren't available to say so, it minimizes as usual. Bringing the window back leaves it maximized if it was. Closing the window still quits.
 
 ## Themes
 
