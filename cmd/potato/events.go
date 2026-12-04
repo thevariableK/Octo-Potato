@@ -26,7 +26,8 @@ import (
 // invite is private, so only the hosting event carries it: the people's
 // banner on stderr leaves it out, because the companion copies stderr into
 // its visible log. Stdout must therefore never be logged. Closing stdin
-// stops the host or join cleanly in this mode.
+// stops the host or join cleanly in this mode, so a reader must give it a
+// pipe and keep it open: the null device stops it at once.
 //
 // eventSchema (version.go) is the stream's version. It changes when an
 // event or field is removed or redefined; new events and fields can appear

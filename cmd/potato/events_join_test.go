@@ -101,7 +101,7 @@ func TestJoinEvents(t *testing.T) {
 		t.Errorf("the invite reached the log:\n%s", logs.String())
 	}
 
-	// Refusals: each ends the stream with its code.
+	// Refusals: each ends the stream with its code, if it has one.
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +112,8 @@ func TestJoinEvents(t *testing.T) {
 		args       []string
 	}{
 		{"bad invite", "invite-invalid", []string{"-key-file", "", "potato://join/nonsense"}},
+		// A bad flag isn't the invite's fault: no code, just the message.
+		{"bad -tcp", "", []string{"-key-file", "", "-tcp", "abc", link}},
 		{"port in use", "port-busy", []string{"-key-file", "", "-spt", "off", "-tcp", strconv.Itoa(busy.Addr().(*net.TCPAddr).Port), "-udp", "", link}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

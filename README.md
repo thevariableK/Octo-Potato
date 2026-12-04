@@ -173,14 +173,17 @@ none), the `message`, and for some codes `details`, such as an
 and saved decisions. A join sends `joining` (host ID, app, ports, bind address
 and the friend's `id`), `waiting` once if the host doesn't answer at once (it
 hasn't approved them yet, or is offline), `connection` events (`connected`,
-then `relayed` or `direct` with the path, `lost` and `connecting` while it
-retries), `forwarding` with the local addresses, and `stopped`; its refusal
-codes include `invite-invalid`, `port-busy`, `port-unavailable` and
-`relay-unreachable`. Invalid flags fail before `hello`, with nothing on
-stdout. The host's console commands still go to stdin, and for both commands
-closing stdin stops potato cleanly. The invite appears only in the `hosting` event, never on stderr, so
+then `relayed` or `direct` with the path, `lost` while it retries, and
+`connecting` once a new connection answers), `forwarding` with the local
+addresses, and `stopped`; its refusal codes include `invite-invalid`,
+`port-busy`, `port-unavailable` and `connect-failed`. Flags potato can't parse,
+and a bad `-events` value, fail before `hello` with nothing on stdout; other
+problems with the command end in `stopped`. The host's console commands still
+go to stdin, and for both commands closing stdin stops potato cleanly, so give
+it a pipe and keep it open: the null device stops potato at once. The invite appears only in the `hosting` event, never on stderr, so
 stderr can be shown in a log window, but stdout holds the invite and file
-paths: never log it. A new event or field can appear without a new `schema`,
+paths: never log it. On a direct connection, `connection`'s `path` (and the
+matching stderr line) is the host's IP address and port. A new event or field can appear without a new `schema`,
 so ignore what you don't know.
 
 **Upgrading from an earlier potato.** Plain `potato host` keeps using

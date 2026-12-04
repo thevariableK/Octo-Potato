@@ -457,9 +457,14 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 		var stop context.CancelFunc
 		ctx, stop = context.WithCancel(ctx)
 		defer stop()
+		// The reader must keep stdin open (a pipe, not the null device)
+		// for as long as the join should run.
 		go func() {
-			io.Copy(io.Discard, in)
-			log.Printf("stdin closed; stopping")
+			why := "input closed"
+			if _, err := io.Copy(io.Discard, in); err != nil {
+				why = err.Error()
+			}
+			log.Printf("stdin closed (%s); stopping", why)
 			stop()
 		}()
 	}
@@ -486,7 +491,7 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 		return &codedError{Code: "invite-invalid", Msg: err.Error() + ", or give the ports with -tcp and -udp", Err: err}
 	}
 	if err != nil {
-		return &codedError{Code: "invite-invalid", Msg: err.Error(), Err: err}
+		return err // -tcp or -udp: the flags are wrong, not the invite
 	}
 	tcpPorts, udpPorts := plan.TCP, plan.UDP
 	switch {
@@ -695,7 +700,7 @@ func waitForHost(ctx context.Context, c pinger, id string, waiting func()) (tail
 		}
 		fails++
 		if fails >= maxSetupFailures {
-			return pr, &codedError{Code: "relay-unreachable", Msg: fmt.Sprintf("can't start the connection: %v", err), Err: err}
+			return pr, &codedError{Code: "connect-failed", Msg: fmt.Sprintf("can't start the connection: %v", err), Err: err}
 		}
 		log.Printf("can't reach the relay (%v); retrying", err)
 		// Don't spin on errors that come back instantly.
