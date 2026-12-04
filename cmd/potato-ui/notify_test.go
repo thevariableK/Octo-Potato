@@ -14,13 +14,32 @@ type fakeNotifier struct {
 	mu   sync.Mutex
 	sent []string
 	err  error
+	// entered, if set, hears of each call, which then waits for release.
+	entered chan struct{}
+	release chan struct{}
 }
 
 func (n *fakeNotifier) Notify(title, body string) error {
+	if n.entered != nil {
+		n.entered <- struct{}{}
+		<-n.release
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.sent = append(n.sent, title+" / "+body)
 	return n.err
+}
+
+// hostEventSettled delivers a host event and waits for any announcement
+// it queued to be shown.
+func hostEventSettled(t *testing.T, r *fakeRunner, s *PotatoService, ev any) {
+	t.Helper()
+	r.hostEvent(ev)
+	waitFor(t, "notices shown", func() bool {
+		s.noticeMu.Lock()
+		defer s.noticeMu.Unlock()
+		return !s.noticeBusy
+	})
 }
 
 func (n *fakeNotifier) all() []string {
@@ -50,13 +69,13 @@ func TestPendingNotifications(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.hostEvent(hostingEvent(testInvite(t)))
-	r.hostEvent(waitingGuests())
-	r.hostEvent(waitingGuests("aaaa111111"))
-	r.hostEvent(waitingGuests("aaaa111111"))
-	r.hostEvent(waitingGuests("aaaa111111", "bbbb222222"))
+	hostEventSettled(t, r, s, waitingGuests())
+	hostEventSettled(t, r, s, waitingGuests("aaaa111111"))
+	hostEventSettled(t, r, s, waitingGuests("aaaa111111"))
+	hostEventSettled(t, r, s, waitingGuests("aaaa111111", "bbbb222222"))
 	// Answered, then asking again in the same run: already announced.
-	r.hostEvent(waitingGuests())
-	r.hostEvent(waitingGuests("aaaa111111"))
+	hostEventSettled(t, r, s, waitingGuests())
+	hostEventSettled(t, r, s, waitingGuests("aaaa111111"))
 	want := []string{
 		"A friend is waiting to join / Open Potato to allow or deny.",
 		"2 friends are waiting to join / Open Potato to allow or deny.",
@@ -80,9 +99,50 @@ func TestPendingNotifications(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.hostEvent(hostingEvent(testInvite(t)))
-	r.hostEvent(waitingGuests("aaaa111111"))
+	hostEventSettled(t, r, s, waitingGuests("aaaa111111"))
 	if got := n.all(); len(got) != 3 || got[2] != want[0] {
 		t.Fatalf("the next run: %q", got)
+	}
+
+	// Nothing is announced while the window closes.
+	s.closing.Store(true)
+	hostEventSettled(t, r, s, waitingGuests("aaaa111111", "cccc333333"))
+	if got := len(n.all()); got != 3 {
+		t.Fatalf("%d notifications after closing, want 3", got)
+	}
+}
+
+// Showing a notification doesn't hold up the run's events, and those
+// that queue up meanwhile come down to the latest count.
+func TestPendingNotificationWaits(t *testing.T) {
+	r := &fakeRunner{}
+	n := &fakeNotifier{entered: make(chan struct{}), release: make(chan struct{})}
+	s := NewPotatoService(Dependencies{Runner: r, Notifier: n})
+	if err := s.StartHost(); err != nil {
+		t.Fatal(err)
+	}
+	r.hostEvent(hostingEvent(testInvite(t)))
+	r.hostEvent(waitingGuests("aaaa111111"))
+	<-n.entered
+	r.hostEvent(waitingGuests("aaaa111111", "bbbb222222"))
+	r.hostEvent(waitingGuests("aaaa111111", "bbbb222222", "cccc333333"))
+	if got := len(s.State().PendingFriends); got != 3 {
+		t.Fatalf("%d pending while a notification shows, want 3", got)
+	}
+	n.release <- struct{}{}
+	<-n.entered
+	n.release <- struct{}{}
+	waitFor(t, "notices shown", func() bool {
+		s.noticeMu.Lock()
+		defer s.noticeMu.Unlock()
+		return !s.noticeBusy
+	})
+	want := []string{
+		"A friend is waiting to join / Open Potato to allow or deny.",
+		"3 friends are waiting to join / Open Potato to allow or deny.",
+	}
+	if got := n.all(); !slices.Equal(got, want) {
+		t.Fatalf("notifications:\n got %q\nwant %q", got, want)
 	}
 }
 
@@ -97,8 +157,8 @@ func TestPendingNotificationFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.hostEvent(hostingEvent(testInvite(t)))
-	r.hostEvent(waitingGuests("aaaa111111"))
-	r.hostEvent(waitingGuests("aaaa111111", "bbbb222222"))
+	hostEventSettled(t, r, s, waitingGuests("aaaa111111"))
+	hostEventSettled(t, r, s, waitingGuests("aaaa111111", "bbbb222222"))
 	if got := len(n.all()); got != 2 {
 		t.Fatalf("%d notifications tried, want 2", got)
 	}

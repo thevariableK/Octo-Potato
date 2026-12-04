@@ -102,7 +102,9 @@ type toastService struct {
 
 func (t *toastService) ServiceStartup(ctx context.Context, options application.ServiceOptions) error {
 	if err := t.ns.ServiceStartup(ctx, options); err != nil {
-		log.Printf("notifications unavailable: %v", innermost(err))
+		// Its error may name this program's or the temporary folder's
+		// path.
+		log.Print("notifications unavailable")
 		return nil
 	}
 	t.ready.Store(true)
@@ -110,7 +112,7 @@ func (t *toastService) ServiceStartup(ctx context.Context, options application.S
 }
 
 func (t *toastService) ServiceShutdown() error {
-	if !t.ready.Load() {
+	if !t.ready.Swap(false) {
 		return nil
 	}
 	return t.ns.ServiceShutdown()
@@ -244,7 +246,6 @@ func main() {
 	toasts.ns.OnNotificationResponse(func(result notifications.NotificationResult) {
 		if result.Error == nil {
 			window.Restore()
-			window.Show()
 			window.Focus()
 		}
 	})

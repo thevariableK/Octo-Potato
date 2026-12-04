@@ -241,6 +241,11 @@ type PotatoService struct {
 	// and hostNotifyFailed says announcing failed once already.
 	hostAsked        map[string]bool
 	hostNotifyFailed bool
+	// noticeMu guards notice, the latest announcement not yet shown, and
+	// noticeBusy, that a goroutine is showing them.
+	noticeMu   sync.Mutex
+	notice     *waitingNotice
+	noticeBusy bool
 	// joinPath is what the join's latest direct or relayed report says,
 	// for when forwarding starts.
 	joinPath string
@@ -529,7 +534,7 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 			state := s.snapshotLocked()
 			s.mu.Unlock()
 			s.emit(state)
-			s.notifyWaiting(id, waiting)
+			s.queueNotice(id, waiting)
 			return
 		}
 	case *stream.Peers:
