@@ -20,6 +20,7 @@ const consoleHelp = `commands:
   allow <id> [name]     let a friend in (and optionally name them)
   deny <id>             refuse a pending friend; they stay blocked
   kick <id>             disconnect a friend and block them
+  name <id> <name>      rename an allowed friend (by ID only)
   help                  show this
 IDs can be shortened to any unique prefix, or replaced by the friend's name.`
 
@@ -126,6 +127,15 @@ func runCommand(line string, store *access.Store, srv disconnecter) answer {
 			return answer{err: err}
 		}
 		return answer{text: "allowed " + e.Label() + "; they'll connect within a few seconds", friend: access.ID(e.Key)}
+	case "name", "rename":
+		if len(f) < 3 {
+			return answer{err: errors.New("usage: name <id> <new name>")}
+		}
+		e, err := store.Rename(f[1], strings.Join(f[2:], " "))
+		if err != nil {
+			return answer{err: err}
+		}
+		return answer{text: "renamed " + e.Label(), friend: access.ID(e.Key)}
 	case "deny", "block", "kick", "revoke":
 		// Block before disconnecting: a disconnected client that is still
 		// allowed would simply reconnect.

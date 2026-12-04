@@ -261,3 +261,65 @@ func TestDamagedFileHint(t *testing.T) {
 		t.Fatalf("err = %v, want a recovery hint", err)
 	}
 }
+
+// Rename finds friends by ID only and names only allowed ones, so a name
+// can't pick out someone else, and naming lets nobody in.
+func TestRename(t *testing.T) {
+	var fail atomic.Bool
+	path := filepath.Join(t.TempDir(), "friends.json")
+	s, _ := Load(path, false, func(p string, b []byte) error {
+		if fail.Load() {
+			return os.ErrPermission
+		}
+		return save(p, b)
+	})
+	a, b, pending := key.NewNode().Public(), key.NewNode().Public(), key.NewNode().Public()
+	s.Allow(a)
+	s.Allow(b)
+	s.Allow(pending)
+	if _, err := s.Approve(ID(a), "Alice"); err != nil {
+		t.Fatal(err)
+	}
+	// b's name is a's ID and a new name: `allow <a> Bob` would find b.
+	if _, err := s.Approve(ID(b), ID(a)+" Bob"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Block(ID(b)); err != nil {
+		t.Fatal(err)
+	}
+
+	if e, err := s.Rename(strings.ToUpper(ID(a)[:6]), "  Bob  "); err != nil || e.Key != a || e.Name != "Bob" || e.Status != Allowed {
+		t.Fatalf("Rename = %+v, %v", e, err)
+	}
+	if s.Allow(b) {
+		t.Fatal("renaming let a blocked friend in")
+	}
+	for name, c := range map[string]struct{ id, name string }{
+		"blocked":    {ID(b), "Robert"},
+		"pending":    {ID(pending), "Pat"},
+		"by name":    {"bob", "Robert"},
+		"unknown":    {"ffffffffff", "Robert"},
+		"no name":    {ID(a), " "},
+		"hex name":   {ID(a), "ada"},
+		"taken name": {ID(a), ID(a) + " BOB"},
+	} {
+		if _, err := s.Rename(c.id, c.name); err == nil {
+			t.Errorf("%s: renamed", name)
+		}
+	}
+
+	fail.Store(true)
+	if _, err := s.Rename(ID(a), "Robert"); err == nil {
+		t.Fatal("an unsaved name was given")
+	}
+	if e, _ := s.Lookup(ID(a)); e.Name != "Bob" {
+		t.Fatalf("after a failed save the name is %q", e.Name)
+	}
+
+	open, _ := Load("", true, nil)
+	guest := key.NewNode().Public()
+	open.Allow(guest)
+	if _, err := open.Rename(ID(guest), "Guest"); err == nil {
+		t.Fatal("named an -open guest")
+	}
+}

@@ -322,6 +322,50 @@ func (s *Store) Approve(q, name string) (Entry, error) {
 	return *e, nil
 }
 
+// Rename names the allowed friend whose ID starts with id. Unlike
+// Approve, it finds them by ID only and changes nothing but the name: a
+// name can't pick out another friend, and nobody who isn't allowed gets
+// in by being named.
+func (s *Store) Rename(id, name string) (Entry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id = strings.ToLower(strings.TrimSpace(id))
+	if id == "" || !isHex(id) {
+		return Entry{}, fmt.Errorf("%q isn't an ID; type `list` to see them", id)
+	}
+	var match []*Entry
+	for _, e := range s.entries {
+		if strings.HasPrefix(ID(e.Key), id) {
+			match = append(match, e)
+		}
+	}
+	switch len(match) {
+	case 0:
+		return Entry{}, fmt.Errorf("no friend %q; type `list` to see them", id)
+	case 1:
+	default:
+		return Entry{}, fmt.Errorf("%q matches %d friends; type more of the ID", id, len(match))
+	}
+	e := match[0]
+	if e.Status != Allowed || e.Transient {
+		return Entry{}, fmt.Errorf("%s isn't an allowed friend; `allow` them first", ID(e.Key))
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return Entry{}, errors.New("give the new name")
+	}
+	if err := s.checkName(name, e); err != nil {
+		return Entry{}, err
+	}
+	prev := e.Name
+	e.Name = name
+	if err := s.saveLocked(); err != nil {
+		e.Name = prev // a name that can't be saved isn't given
+		return Entry{}, err
+	}
+	return *e, nil
+}
+
 // Block denies the client matching q from now on. If saving fails the
 // block still applies until restart, and the error wraps ErrNotSaved:
 // a kick must never fail open.

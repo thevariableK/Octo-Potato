@@ -796,7 +796,7 @@ func (s *PotatoService) SendHostCommand(run int64, command string) error {
 // words (a new name).
 func (s *PotatoService) answerFriend(run int64, id, verb string, more ...string) error {
 	id = strings.TrimSpace(id)
-	if id == "" || strings.ContainsAny(id, " \t\r\n") {
+	if !friendIDPattern.MatchString(id) || strings.ContainsAny(id, " \t\r\n") {
 		return fmt.Errorf("invalid friend ID %q", id)
 	}
 	return s.sendHostCommand(run, strings.Join(append([]string{verb, id}, more...), " "))
@@ -819,6 +819,10 @@ func (s *PotatoService) KickFriend(run int64, id string) error {
 	return s.answerFriend(run, id, "kick")
 }
 
+// friendIDPattern is a friend ID as potato's guest lists give it, or a
+// prefix of one: hex only, so it can't carry a second word.
+var friendIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{1,64}$`)
+
 // maxFriendName bounds the name a host gives a friend, in characters.
 const maxFriendName = 40
 
@@ -833,6 +837,9 @@ func (s *PotatoService) RenameFriend(run int64, id, name string) error {
 		return fmt.Errorf("a name has at most %d characters", maxFriendName)
 	case strings.IndexFunc(name, unicode.IsControl) >= 0:
 		return errors.New("a name can't hold control characters")
+	case friendIDPattern.MatchString(name):
+		// potato's rule: IDs and names are looked up alike.
+		return fmt.Errorf("%q looks like an ID: pick a name with a letter outside a to f", name)
 	}
 	s.mu.Lock()
 	allowed := slices.ContainsFunc(s.state.Friends, func(f FriendRow) bool {
@@ -840,10 +847,12 @@ func (s *PotatoService) RenameFriend(run int64, id, name string) error {
 	})
 	s.mu.Unlock()
 	if !allowed {
-		// allow would also let in a blocked or -open friend for good.
+		// potato refuses too; this says so before asking.
 		return errors.New("only an allowed friend can be renamed")
 	}
-	return s.answerFriend(run, id, "allow", name)
+	// name finds the friend by ID only and renames only an allowed one,
+	// so a friend kicked meanwhile isn't let back in, unlike with allow.
+	return s.answerFriend(run, id, "name", name)
 }
 
 func (s *PotatoService) handleJoinLine(id int64, line string) {

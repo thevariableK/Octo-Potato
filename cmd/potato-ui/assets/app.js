@@ -366,26 +366,46 @@ const friendStatus = {
   open: 'let in by -open, this run only',
 };
 
-// renaming is the friend whose name is being typed, and the draft, kept
-// across the re-renders each state change causes.
-let renaming = null; // { run, id, draft, focused }
+// renaming is the friend whose name is being typed: the host session and
+// ID, and whether Save is under way. While it lasts the list isn't
+// rebuilt, so the field keeps its caret, selection and any IME input.
+let renaming = null; // { run, id, saving }
+
+function friendRow(id) {
+  for (const row of els.friendsList.children) {
+    if (row.dataset.friend === id) return row;
+  }
+  return null;
+}
+
+// endRename stops renaming, shows the current list, and puts focus back
+// on that friend's Rename button.
+function endRename() {
+  const id = renaming?.id;
+  renaming = null;
+  render(currentState);
+  friendRow(id)?.querySelector('.rename')?.focus();
+}
 
 // renderFriends shows host session run's friends: allowed, blocked, and
 // let in by -open. Like approvals, actions name the session.
 function renderFriends(friends, run) {
-  const input = els.friendsList.querySelector('input');
-  if (renaming && input) {
-    renaming.draft = input.value;
-    renaming.focused = document.activeElement === input;
-  }
-  if (renaming && (renaming.run !== run || !friends.some((f) => f.id === renaming.id && f.status === 'allowed'))) {
+  els.friendsPanel.hidden = !run || friends.length === 0;
+  if (renaming) {
+    const still = friends.some((f) => f.id === renaming.id && f.status === 'allowed');
+    if (renaming.run === run && still && friendRow(renaming.id)?.querySelector('input')) {
+      return;
+    }
+    if (renaming.run === run && !still) {
+      appendLog('host', `stopped renaming ${renaming.id}: they're no longer an allowed friend`);
+    }
     renaming = null;
   }
-  els.friendsPanel.hidden = !run || friends.length === 0;
   els.friendsList.textContent = '';
   for (const friend of friends) {
     const row = document.createElement('div');
     row.className = 'friend-row';
+    row.dataset.friend = friend.id;
     const who = document.createElement('div');
     who.className = 'friend-who';
     const actions = document.createElement('div');
@@ -406,50 +426,6 @@ function renderFriends(friends, run) {
       return b;
     };
 
-    if (renaming && renaming.id === friend.id) {
-      const field = document.createElement('input');
-      field.type = 'text';
-      field.className = 'friend-name-input';
-      field.maxLength = 40;
-      field.spellcheck = false;
-      field.value = renaming.draft;
-      field.setAttribute('aria-label', `Name for ${friend.id}`);
-      const save = async () => {
-        const name = field.value;
-        await runAction(async () => {
-          await api.RenameFriend(run, friend.id, name);
-          renaming = null;
-        }, 'host');
-        render(currentState);
-      };
-      field.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter') save();
-        if (event.key === 'Escape') {
-          renaming = null;
-          render(currentState);
-        }
-      });
-      who.append(field);
-      const saveButton = document.createElement('button');
-      saveButton.type = 'button';
-      saveButton.className = 'primary small';
-      saveButton.textContent = 'Save';
-      saveButton.addEventListener('click', save);
-      const cancel = document.createElement('button');
-      cancel.type = 'button';
-      cancel.className = 'small';
-      cancel.textContent = 'Cancel';
-      cancel.addEventListener('click', () => {
-        renaming = null;
-        render(currentState);
-      });
-      actions.append(saveButton, cancel);
-      row.append(who, actions);
-      els.friendsList.append(row);
-      if (renaming.focused !== false) field.focus();
-      continue;
-    }
-
     const name = document.createElement('strong');
     name.textContent = friend.name || 'no name';
     const id = document.createElement('code');
@@ -464,12 +440,9 @@ function renderFriends(friends, run) {
       if (friend.status === 'allowed') {
         const rename = document.createElement('button');
         rename.type = 'button';
-        rename.className = 'small';
+        rename.className = 'small rename';
         rename.textContent = 'Rename';
-        rename.addEventListener('click', () => {
-          renaming = { run, id: friend.id, draft: friend.name || '', focused: true };
-          render(currentState);
-        });
+        rename.addEventListener('click', () => startRename(row, friend, run));
         actions.append(rename);
       } else {
         // An -open guest stays only for this run unless allowed.
@@ -480,6 +453,63 @@ function renderFriends(friends, run) {
     row.append(who, actions);
     els.friendsList.append(row);
   }
+}
+
+// startRename turns friend's row into a name field with Save and Cancel.
+function startRename(row, friend, run) {
+  if (renaming) endRename();
+  row = friendRow(friend.id) || row;
+  const me = { run, id: friend.id, saving: false };
+  renaming = me;
+  const field = document.createElement('input');
+  field.type = 'text';
+  field.className = 'friend-name-input';
+  field.spellcheck = false;
+  field.value = friend.name || '';
+  field.setAttribute('aria-label', `Name for ${friend.id}`);
+  const save = document.createElement('button');
+  save.type = 'button';
+  save.className = 'primary small';
+  save.textContent = 'Save';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'small';
+  cancel.textContent = 'Cancel';
+  // A Save answers only this rename, not a later one of the same friend.
+  const mine = () => renaming === me;
+  const submit = async () => {
+    if (!mine() || renaming.saving) return;
+    renaming.saving = true;
+    field.disabled = save.disabled = true;
+    let ok = false;
+    await runAction(async () => {
+      await api.RenameFriend(run, friend.id, field.value);
+      ok = true;
+    }, 'host');
+    if (!mine()) return;
+    renaming.saving = false;
+    field.disabled = save.disabled = false;
+    if (ok) {
+      endRename();
+    } else {
+      field.focus();
+    }
+  };
+  field.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'Enter') submit();
+    if (event.key === 'Escape' && mine()) endRename();
+  });
+  save.addEventListener('click', submit);
+  cancel.addEventListener('click', () => {
+    if (mine()) endRename();
+  });
+  const who = row.querySelector('.friend-who');
+  const actions = row.querySelector('.friend-actions');
+  who.replaceChildren(field);
+  actions.replaceChildren(save, cancel);
+  field.focus();
+  field.select();
 }
 
 // renderRefusal shows why potato refused to start hosting, and what this
