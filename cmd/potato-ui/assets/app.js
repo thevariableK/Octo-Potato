@@ -13,6 +13,8 @@ const api = {
   SendHostCommand: (...args) => runtime.Call.ByName('main.PotatoService.SendHostCommand', ...args),
   ApproveFriend: (...args) => runtime.Call.ByName('main.PotatoService.ApproveFriend', ...args),
   DenyFriend: (...args) => runtime.Call.ByName('main.PotatoService.DenyFriend', ...args),
+  KickFriend: (...args) => runtime.Call.ByName('main.PotatoService.KickFriend', ...args),
+  RenameFriend: (...args) => runtime.Call.ByName('main.PotatoService.RenameFriend', ...args),
   PreviewInvite: (...args) => runtime.Call.ByName('main.PotatoService.PreviewInvite', ...args),
   KeepAccessAndStart: (...args) => runtime.Call.ByName('main.PotatoService.KeepAccessAndStart', ...args),
   StartAdoptedShare: (...args) => runtime.Call.ByName('main.PotatoService.StartAdoptedShare', ...args),
@@ -89,6 +91,8 @@ const els = {
   copyInviteStatus: $('copyInviteStatus'),
   pendingPanel: $('pendingPanel'),
   pendingFriends: $('pendingFriends'),
+  friendsPanel: $('friendsPanel'),
+  friendsList: $('friendsList'),
   hostCommand: $('hostCommand'),
   sendHostCommand: $('sendHostCommand'),
   joinDot: $('joinDot'),
@@ -356,6 +360,128 @@ function renderPendingFriends(ids, run) {
   }
 }
 
+const friendStatus = {
+  allowed: 'allowed',
+  blocked: 'blocked',
+  open: 'let in by -open, this run only',
+};
+
+// renaming is the friend whose name is being typed, and the draft, kept
+// across the re-renders each state change causes.
+let renaming = null; // { run, id, draft, focused }
+
+// renderFriends shows host session run's friends: allowed, blocked, and
+// let in by -open. Like approvals, actions name the session.
+function renderFriends(friends, run) {
+  const input = els.friendsList.querySelector('input');
+  if (renaming && input) {
+    renaming.draft = input.value;
+    renaming.focused = document.activeElement === input;
+  }
+  if (renaming && (renaming.run !== run || !friends.some((f) => f.id === renaming.id && f.status === 'allowed'))) {
+    renaming = null;
+  }
+  els.friendsPanel.hidden = !run || friends.length === 0;
+  els.friendsList.textContent = '';
+  for (const friend of friends) {
+    const row = document.createElement('div');
+    row.className = 'friend-row';
+    const who = document.createElement('div');
+    who.className = 'friend-who';
+    const actions = document.createElement('div');
+    actions.className = 'friend-actions';
+    const button = (text, primary, call) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = primary ? 'primary small' : 'small';
+      b.textContent = text;
+      b.addEventListener('click', async () => {
+        for (const other of actions.querySelectorAll('button')) other.disabled = true;
+        try {
+          await runAction(call, 'host');
+        } finally {
+          for (const other of actions.querySelectorAll('button')) other.disabled = false;
+        }
+      });
+      return b;
+    };
+
+    if (renaming && renaming.id === friend.id) {
+      const field = document.createElement('input');
+      field.type = 'text';
+      field.className = 'friend-name-input';
+      field.maxLength = 40;
+      field.spellcheck = false;
+      field.value = renaming.draft;
+      field.setAttribute('aria-label', `Name for ${friend.id}`);
+      const save = async () => {
+        const name = field.value;
+        await runAction(async () => {
+          await api.RenameFriend(run, friend.id, name);
+          renaming = null;
+        }, 'host');
+        render(currentState);
+      };
+      field.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') save();
+        if (event.key === 'Escape') {
+          renaming = null;
+          render(currentState);
+        }
+      });
+      who.append(field);
+      const saveButton = document.createElement('button');
+      saveButton.type = 'button';
+      saveButton.className = 'primary small';
+      saveButton.textContent = 'Save';
+      saveButton.addEventListener('click', save);
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'small';
+      cancel.textContent = 'Cancel';
+      cancel.addEventListener('click', () => {
+        renaming = null;
+        render(currentState);
+      });
+      actions.append(saveButton, cancel);
+      row.append(who, actions);
+      els.friendsList.append(row);
+      if (renaming.focused !== false) field.focus();
+      continue;
+    }
+
+    const name = document.createElement('strong');
+    name.textContent = friend.name || 'no name';
+    const id = document.createElement('code');
+    id.textContent = friend.id;
+    const status = document.createElement('span');
+    status.className = `friend-status ${friend.status}`;
+    status.textContent = friendStatus[friend.status] || friend.status;
+    who.append(name, id, status);
+    if (friend.status === 'blocked') {
+      actions.append(button('Allow', true, () => api.ApproveFriend(run, friend.id)));
+    } else {
+      if (friend.status === 'allowed') {
+        const rename = document.createElement('button');
+        rename.type = 'button';
+        rename.className = 'small';
+        rename.textContent = 'Rename';
+        rename.addEventListener('click', () => {
+          renaming = { run, id: friend.id, draft: friend.name || '', focused: true };
+          render(currentState);
+        });
+        actions.append(rename);
+      } else {
+        // An -open guest stays only for this run unless allowed.
+        actions.append(button('Allow', false, () => api.ApproveFriend(run, friend.id)));
+      }
+      actions.append(button('Kick', false, () => api.KickFriend(run, friend.id)));
+    }
+    row.append(who, actions);
+    els.friendsList.append(row);
+  }
+}
+
 // renderRefusal shows why potato refused to start hosting, and what this
 // window can do about it. An audience change shows exactly which service
 // would become reachable, and by whom, before Keep access and start.
@@ -599,6 +725,7 @@ function render(state) {
   els.copyInvite.disabled = !state.host?.invite;
   els.sendHostCommand.disabled = !hostActive;
   renderPendingFriends(state.pendingFriends || [], state.host?.run || 0);
+  renderFriends(state.friends || [], state.host?.phase === 'ready' ? state.host.run : 0);
   const unset = state.defaultUnset && !state.hostShare;
   els.hostShare.hidden = !state.hostShare && !unset;
   els.hostShare.textContent = state.hostShare

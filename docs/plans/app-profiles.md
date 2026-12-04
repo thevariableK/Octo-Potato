@@ -115,7 +115,7 @@ Record Potato and application builds, client platform, custom settings, network 
 
 - **Notifications for pending friends**, as a Windows toast or tray badge. Requests are visible only inside the window today.
 - **Minimize to tray** while shares keep running.
-- **A friends view per share:** named, allowed and blocked friends with kick, built from the guest snapshots.
+- **A friends view per share:** named, allowed and blocked friends with kick, built from the guest snapshots. *Done for the running share:* **Friends of this share** lists allowed, blocked and `-open` friends from each `guests` snapshot, with Kick, Allow and Rename (allowed friends only) sent as console commands with acks. A share that isn't running shows no list: potato reports guests only while hosting.
 - **Connection quality:** direct or relay path, traffic and UDP drop counters. The CLI already logs these; they would become optional events.
 - **Field-test export:** save a session's log with invites redacted, for the compatibility records. *Done:* **Save field-test report…** under the signal log writes the builds, the Windows version, blanks for what the window can't know, the host and join status and the last 1000 log lines, with invites, tailcat addresses, IDs, home folders' user names, non-loopback IP addresses and the user's and PC's names hidden.
 - **Remove potato's servers from the SPT launcher**, as a button over the existing `potato launcher remove`.

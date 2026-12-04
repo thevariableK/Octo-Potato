@@ -755,6 +755,17 @@ button.danger { border-color: var(--danger); color: var(--danger); }
 }
 .friend-row code { color: var(--text); overflow-wrap: anywhere; }
 .friend-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+.friend-who { display: grid; gap: 2px; min-width: 0; }
+.friend-who strong { color: var(--text); overflow-wrap: anywhere; }
+.friend-status { font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.75; }
+.friend-status.blocked { color: var(--warning); opacity: 1; }
+.friend-name-input {
+  min-width: 0;
+  color: var(--text);
+  background: color-mix(in srgb, var(--panel) 70%, black);
+  border: 1px solid var(--border);
+  padding: 5px 8px;
+}
 button.small { padding: 5px 9px; font-size: 10px; }
 .command-row { display: flex; gap: 8px; }
 .command-row input {
