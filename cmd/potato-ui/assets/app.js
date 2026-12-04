@@ -17,6 +17,8 @@ const api = {
   KeepAccessAndStart: (...args) => runtime.Call.ByName('main.PotatoService.KeepAccessAndStart', ...args),
   StartAdoptedShare: (...args) => runtime.Call.ByName('main.PotatoService.StartAdoptedShare', ...args),
   DismissRefusal: (...args) => runtime.Call.ByName('main.PotatoService.DismissRefusal', ...args),
+  RetryJoin: (...args) => runtime.Call.ByName('main.PotatoService.RetryJoin', ...args),
+  DismissJoinRefusal: (...args) => runtime.Call.ByName('main.PotatoService.DismissJoinRefusal', ...args),
   RefreshShares: (...args) => runtime.Call.ByName('main.PotatoService.RefreshShares', ...args),
   RemoveShare: (...args) => runtime.Call.ByName('main.PotatoService.RemoveShare', ...args),
   AdoptShare: (...args) => runtime.Call.ByName('main.PotatoService.AdoptShare', ...args),
@@ -81,6 +83,12 @@ const els = {
   joinDot: $('joinDot'),
   joinPhase: $('joinPhase'),
   joinMessage: $('joinMessage'),
+  joinRefusalPanel: $('joinRefusalPanel'),
+  joinRefusalTitle: $('joinRefusalTitle'),
+  joinRefusalMessage: $('joinRefusalMessage'),
+  joinRefusalAdvice: $('joinRefusalAdvice'),
+  retryJoin: $('retryJoin'),
+  dismissJoinRefusal: $('dismissJoinRefusal'),
   linkBadge: $('linkBadge'),
   inviteInput: $('inviteInput'),
   startJoin: $('startJoin'),
@@ -181,6 +189,22 @@ let previewSeq = 0;
 
 function currentPreview() {
   return invitePreview && invitePreview.text === els.inviteInput.value ? invitePreview : null;
+}
+
+// renderJoinRefusal shows why potato refused the last join, while the
+// invite box still holds that invite: the panel, and Try again, are
+// about that invite and no other.
+function renderJoinRefusal() {
+  const ref = currentState?.joinRefusal;
+  const shown = Boolean(ref) && els.inviteInput.value === (currentState?.invite || '');
+  els.joinRefusalPanel.hidden = !shown;
+  if (!shown) return;
+  els.joinRefusalTitle.textContent = ref.title;
+  els.joinRefusalMessage.textContent = ref.message;
+  els.joinRefusalAdvice.textContent = ref.advice || '';
+  els.joinRefusalAdvice.hidden = !ref.advice;
+  els.retryJoin.hidden = !ref.retry;
+  els.retryJoin.disabled = activePhase(currentState?.join?.phase);
 }
 
 function updateJoinControls() {
@@ -527,6 +551,7 @@ function render(state) {
   }
   const joinActive = activePhase(state.join?.phase);
   els.stopJoin.disabled = !joinActive;
+  renderJoinRefusal();
   requestPreview();
   els.accessLabel.textContent = state.join?.accessLabel || 'Address';
   setSecret(els.accessAddress, state.join?.access || '', 'Not connected.');
@@ -624,7 +649,21 @@ els.startJoin.addEventListener('click', () => {
 els.stopJoin.addEventListener('click', () => {
   runAction(() => api.StopJoin(), 'join');
 });
-els.inviteInput.addEventListener('input', requestPreview);
+els.inviteInput.addEventListener('input', () => {
+  requestPreview();
+  renderJoinRefusal();
+});
+els.retryJoin.addEventListener('click', async () => {
+  els.retryJoin.disabled = true;
+  try {
+    await runAction(() => api.RetryJoin(), 'join');
+  } finally {
+    els.retryJoin.disabled = activePhase(currentState?.join?.phase);
+  }
+});
+els.dismissJoinRefusal.addEventListener('click', () => {
+  runAction(() => api.DismissJoinRefusal(), 'join');
+});
 
 async function copyWithFeedback(text, method, feedbackEl, label) {
   const ok = await method(text);

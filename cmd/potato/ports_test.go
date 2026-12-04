@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"slices"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 var lo = netip.MustParseAddr("127.0.0.1")
@@ -121,6 +124,11 @@ func TestBindErrorWording(t *testing.T) {
 	_, err := reservePorts(netip.MustParseAddr("203.0.113.7"), []uint16{6969}, nil)
 	if err == nil || strings.Contains(err.Error(), "already in use") || !strings.Contains(err.Error(), "can't listen on TCP port 6969") {
 		t.Fatalf("err = %v", err)
+	}
+	// Either refusal names the port for programs.
+	var ce *codedError
+	if !errors.As(err, &ce) || ce.Code != "port-unavailable" || ce.Details != (stream.LocalPort{Proto: "tcp", Port: 6969, Bind: "203.0.113.7"}) {
+		t.Fatalf("err = %#v", err)
 	}
 }
 
