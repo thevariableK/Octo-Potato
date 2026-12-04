@@ -187,8 +187,9 @@ people would see in `message`, the full `friend` ID the command acted on, and a
 `warning` (a block that couldn't be saved lasts only until restart); or an
 `error` whose `code` is `unknown-command`, `stopping` (potato stopped before
 running it) or empty (no such friend, a name in use, an approval that couldn't
-be saved). Every command potato read is answered before `stopped`. A plain
-line still runs as typed, answered on stderr. For both commands closing stdin
+be saved). A command potato has read is answered before `stopped`; one
+written once potato is stopping may get no answer, and a JSON line without an
+`id` is ignored. A plain line still runs as typed, answered on stderr. For both commands closing stdin
 stops potato cleanly, so give it a pipe and keep it open: the null device stops
 potato at once. The invite appears only in the `hosting` event, never on stderr, so
 stderr can be shown in a log window, but stdout holds the invite and file

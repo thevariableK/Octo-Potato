@@ -164,10 +164,10 @@ func TestStartCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("startCLI: %v", err)
 	}
-	waitFor(t, "ready", func() bool { return log.has("ready") })
-	if !log.hasEvent(stream.TypeHello) || !log.hasEvent(stream.TypeHosting) {
-		t.Fatalf("events = %v", log.events)
-	}
+	// stdout and stderr are separate pipes: neither waits for the other.
+	waitFor(t, "ready and the stream's start", func() bool {
+		return log.has("ready") && log.hasEvent(stream.TypeHello) && log.hasEvent(stream.TypeHosting)
+	})
 	if err := p.Send(stream.Command{ID: "1", Line: "list"}); err != nil {
 		t.Fatalf("Send: %v", err)
 	}

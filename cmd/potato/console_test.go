@@ -14,6 +14,7 @@ import (
 	"tailscale.com/types/key"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 type fakeServer struct {
@@ -100,6 +101,26 @@ func TestKickWhenFriendsFileUnwritable(t *testing.T) {
 	}
 	if len(srv.disconnected) != 1 || store.Allow(k) {
 		t.Fatal("kick didn't take effect when the friends file couldn't be saved")
+	}
+}
+
+func TestParseCommand(t *testing.T) {
+	for line, want := range map[string]struct {
+		cmd stream.Command
+		ok  bool
+	}{
+		"allow abc":                      {stream.Command{Line: "allow abc"}, true},
+		"":                               {stream.Command{}, true},
+		`{"id":"1","line":"list"}`:       {stream.Command{ID: "1", Line: "list"}, true},
+		`  {"id":"2","line":""}`:         {stream.Command{ID: "2"}, true},
+		`{"line":"list"}`:                {stream.Command{}, false},
+		`{"id":7,"line":"list"}`:         {stream.Command{}, false},
+		`{"id":"3","line":"list"`:        {stream.Command{}, false},
+		`{"id":"4","line":"x","more":1}`: {stream.Command{ID: "4", Line: "x"}, true},
+	} {
+		if cmd, ok := parseCommand(line); cmd != want.cmd || ok != want.ok {
+			t.Errorf("parseCommand(%q) = %+v, %v; want %+v, %v", line, cmd, ok, want.cmd, want.ok)
+		}
 	}
 }
 

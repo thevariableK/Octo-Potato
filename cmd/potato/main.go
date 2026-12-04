@@ -240,18 +240,11 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			close(commands)
 		}()
 	}
-	// The events console (below) runs until quit closes, then closes
-	// consoleDone.
-	quit := make(chan struct{})
-	var consoleDone chan struct{}
 	if jsonEvents {
-		// Every command that came with an ID gets its answer before
-		// stopped: the ones that won't run now are refused.
+		// Commands that came with an ID and won't run now are refused
+		// before stopped. The console (below) has ended by then: it is
+		// stopped before the tunnel closes and the share is released.
 		defer func() {
-			close(quit)
-			if consoleDone != nil {
-				<-consoleDone
-			}
 			for {
 				select {
 				case line, ok := <-commands:
@@ -420,10 +413,19 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		// stdin closing stops the host (see commands above): unlike
 		// killing the process, that lets it close the tunnel, release the
 		// share and end the stream with stopped.
-		consoleDone = make(chan struct{})
+		quit, consoleDone := make(chan struct{}), make(chan struct{})
 		go func() {
 			defer close(consoleDone)
 			for {
+				// Stopping wins over queued commands: they are refused
+				// instead (see the defer above).
+				select {
+				case <-ctx.Done():
+					return
+				case <-quit:
+					return
+				default:
+				}
 				select {
 				case <-ctx.Done():
 					return
@@ -436,6 +438,13 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 					runEventsCommand(line, store, s, ev, out, guests)
 				}
 			}
+		}()
+		// Registered after the tunnel's and the share lock's defers, so
+		// it runs before them: no command changes the guest list once
+		// the share is released.
+		defer func() {
+			close(quit)
+			<-consoleDone
 		}()
 	}
 	if len(tcpPorts) > 0 {

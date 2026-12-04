@@ -222,12 +222,22 @@ function renderPendingFriends(ids) {
     allow.type = 'button';
     allow.className = 'primary small';
     allow.textContent = 'Allow';
-    allow.addEventListener('click', () => runAction(() => api.ApproveFriend(id), 'host'));
+    // potato answers within moments, but can take longer: don't send the
+    // same answer twice meanwhile.
+    const answer = (call) => async () => {
+      allow.disabled = deny.disabled = true;
+      try {
+        await runAction(call, 'host');
+      } finally {
+        allow.disabled = deny.disabled = false;
+      }
+    };
+    allow.addEventListener('click', answer(() => api.ApproveFriend(id)));
     const deny = document.createElement('button');
     deny.type = 'button';
     deny.className = 'small';
     deny.textContent = 'Deny';
-    deny.addEventListener('click', () => runAction(() => api.DenyFriend(id), 'host'));
+    deny.addEventListener('click', answer(() => api.DenyFriend(id)));
     actions.append(allow, deny);
     row.append(label, actions);
     els.pendingFriends.append(row);

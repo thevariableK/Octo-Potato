@@ -339,8 +339,14 @@ func TestHostEvents(t *testing.T) {
 	if ack["id"] != "1" || ack["friend"] != id || ack["error"] != nil || !strings.Contains(fmt.Sprint(ack["message"]), "blocked") {
 		t.Errorf("kick's ack: %v", ack)
 	}
-	if prev := r.seen[len(r.seen)-2]; prev["type"] != "guests" || guestStatus(prev, id) != "blocked" {
-		t.Errorf("the ack didn't follow the guest list it changed: %v", prev)
+	var last map[string]any // the latest guest list before the ack
+	for _, m := range r.seen[:len(r.seen)-1] {
+		if m["type"] == "guests" {
+			last = m
+		}
+	}
+	if last == nil || guestStatus(last, id) != "blocked" {
+		t.Errorf("the ack didn't follow the guest list it changed: %v", last)
 	}
 	ack = r.next(t, "ack", nil)
 	if e, _ := ack["error"].(map[string]any); ack["id"] != "2" || e["code"] != "unknown-command" {

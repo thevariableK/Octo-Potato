@@ -694,6 +694,41 @@ func TestBlockedCommandDoesNotFreezeTheWindow(t *testing.T) {
 	}
 }
 
+// A command potato never answers fails after commandWait instead of
+// holding the button forever; a late answer is then ignored.
+func TestCommandWithoutAnswer(t *testing.T) {
+	old := commandWait
+	commandWait = 50 * time.Millisecond
+	t.Cleanup(func() { commandWait = old })
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r})
+	if err := s.StartHost(); err != nil {
+		t.Fatalf("StartHost: %v", err)
+	}
+	if err := s.SendHostCommand("list"); err == nil || !strings.Contains(err.Error(), "didn't answer") {
+		t.Fatalf("SendHostCommand = %v", err)
+	}
+	r.hostEvent(&stream.Ack{Type: stream.TypeAck, ID: "1", Message: "late"})
+
+	// Nor does an answer from an earlier run reach a new run's command,
+	// though IDs start again at 1.
+	r.mu.Lock()
+	earlier := r.hostOut
+	r.mu.Unlock()
+	r.hostProc.waitCh <- nil
+	waitFor(t, "the run to end", func() bool { return s.State().Host.Phase != PhaseStarting })
+	if err := s.StartHost(); err != nil {
+		t.Fatalf("StartHost: %v", err)
+	}
+	r.answerHost(func(string) *stream.Ack {
+		earlier.Event(&stream.Ack{Type: stream.TypeAck, ID: "1", Error: &stream.Error{Message: "stale"}})
+		return &stream.Ack{Message: "fresh"}
+	})
+	if err := s.SendHostCommand("list"); err != nil {
+		t.Fatalf("SendHostCommand: %v", err)
+	}
+}
+
 type stoppingRunner struct {
 	fakeRunner
 	s *PotatoService
