@@ -34,3 +34,29 @@ func TestEmbeddedAssets(t *testing.T) {
 		}
 	}
 }
+
+// The page keeps its guards: a content security policy that runs only the
+// window's own files, and drops refused outside the invite box.
+func TestAssetGuards(t *testing.T) {
+	index, err := fs.ReadFile(uiAssets, "assets/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`http-equiv="Content-Security-Policy"`, "default-src 'self'", "script-src 'self'", "object-src 'none'", "frame-src 'none'"} {
+		if !strings.Contains(string(index), want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+	if strings.Contains(string(index), "<script>") || strings.Contains(string(index), " onclick=") {
+		t.Error("index.html has inline script, which the policy refuses")
+	}
+	app, err := fs.ReadFile(uiAssets, "assets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"['dragover', 'drop']", "event.preventDefault();", "'inviteInput'"} {
+		if !strings.Contains(string(app), want) {
+			t.Errorf("app.js lacks the drop guard (%q)", want)
+		}
+	}
+}

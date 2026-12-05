@@ -37,6 +37,19 @@ const api = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+// Nothing may be dropped on the window but text into the invite box: a
+// link dropped anywhere else would replace this page with the linked one,
+// which would then hear everything the backend sends the page. Capturing
+// both events first, on the window, keeps any element from letting a drop
+// through.
+for (const type of ['dragover', 'drop']) {
+  window.addEventListener(type, (event) => {
+    if (event.target instanceof HTMLTextAreaElement && event.target.id === 'inviteInput') return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+}
 const els = {
   backdrop: $('backdrop'),
   themeSelect: $('themeSelect'),
