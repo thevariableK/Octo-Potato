@@ -67,17 +67,19 @@ func TestLoadCorruptReturnsDefaultAndError(t *testing.T) {
 	}
 }
 
-func TestLoadInvalidThemeReturnsDefaultAndError(t *testing.T) {
+func TestLoadInvalidThemeKeepsShare(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	if err := os.WriteFile(path, []byte(`{"theme":"sunset"}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"theme":"sunset","hostShare":"raid"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, err := Load(path)
 	if err == nil {
 		t.Fatal("Load invalid theme succeeded")
 	}
-	if got != Default() {
-		t.Fatalf("Load invalid theme = %+v, want default %+v", got, Default())
+	want := Default()
+	want.HostShare = "raid"
+	if got != want {
+		t.Fatalf("Load invalid theme = %+v, want %+v (the default theme, the share kept)", got, want)
 	}
 }
 

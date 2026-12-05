@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -18,6 +17,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
+	_ "github.com/thevariableK/Octo-Potato/internal/dllsearch"
 	invitepkg "github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/protocol"
 	"github.com/thevariableK/Octo-Potato/internal/settings"
@@ -153,6 +153,7 @@ type trayView struct {
 	kick chan struct{}
 
 	mu   sync.Mutex
+	seq  int64 // of the newest state seen: an older one is dropped
 	runs bool
 	want string
 }
@@ -167,6 +168,11 @@ func newTrayView(tray *application.SystemTray) *trayView {
 func (t *trayView) update(state UIState) {
 	tip := trayTooltip(state)
 	t.mu.Lock()
+	if state.Seq < t.seq {
+		t.mu.Unlock()
+		return
+	}
+	t.seq = state.Seq
 	t.runs = runsInBackground(state)
 	changed := tip != t.want
 	t.want = tip
@@ -231,24 +237,29 @@ func executableExists(path string) bool {
 	return err == nil && !st.IsDir()
 }
 
-// findPotatoCLI prefers a potato executable beside potato-ui, then PATH. The
-// shipped layout should keep both executables together.
+// findPotatoCLI finds potato.exe beside potato-ui (the shipped layout keeps
+// them together), then on PATH. Only an .exe will do: a potato.cmd or .bat
+// found on PATH would run through cmd.exe, which reads the invite and other
+// arguments as its own commands.
+//
+// PATH is searched here, not by exec.LookPath, which would also take a
+// potato.exe.cmd. Without a potato.exe, the bare name is returned, and
+// cliCommand refuses to run it.
 func findPotatoCLI(uiExe string) string {
+	const name = "potato.exe"
+	dirs := filepath.SplitList(os.Getenv("PATH"))
 	if uiExe != "" {
-		dir := filepath.Dir(uiExe)
-		for _, name := range []string{"potato.exe", "potato"} {
-			candidate := filepath.Join(dir, name)
-			if executableExists(candidate) {
-				return candidate
-			}
+		dirs = append([]string{filepath.Dir(uiExe)}, dirs...)
+	}
+	for _, dir := range dirs {
+		if !filepath.IsAbs(dir) {
+			continue // the current folder, say: not a place to run from
+		}
+		if candidate := filepath.Join(dir, name); executableExists(candidate) {
+			return candidate
 		}
 	}
-	for _, name := range []string{"potato.exe", "potato"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path
-		}
-	}
-	return "potato"
+	return name
 }
 
 func main() {

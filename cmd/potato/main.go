@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/tailscale/tailcat"
@@ -32,6 +33,7 @@ import (
 	"tailscale.com/types/key"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
+	_ "github.com/thevariableK/Octo-Potato/internal/dllsearch"
 	"github.com/thevariableK/Octo-Potato/internal/forward"
 	"github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/joinplan"
@@ -56,7 +58,9 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// SIGTERM too, so a service manager or `kill` stops potato as Ctrl+C
+	// does: closing the tunnel and releasing the share.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	switch os.Args[1] {
@@ -218,8 +222,8 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		ev.emit(newHello())
 		defer func() { ev.stop(err) }()
 	}
-	// Multiple goroutines (join setup, background launcher wait, and
-	// join commands) write human output to out; serialize them.
+	// Console commands and the host's own messages write to out from
+	// different goroutines; serialize them.
 	out = &syncWriter{w: out}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -313,6 +317,8 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	// guests sends the guest list, once the hosting event has gone out:
 	// the reader learns which share the friends belong to first, and the
 	// snapshot right after hosting includes anyone who arrived before.
+	// One at a time: a list taken earlier must not be sent after a newer
+	// one, or the reader would be left with the older.
 	var (
 		hosting  atomic.Bool
 		guestsMu sync.Mutex
@@ -334,9 +340,12 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		guests()
 	}
 
-	h := &forward.HostTarget{Addr: target, TCPPorts: tcpPorts, UDPPorts: udpPorts, Logf: log.Printf}
+	h := &forward.HostTarget{Addr: target, TCPPorts: tcpPorts, UDPPorts: udpPorts, Logf: log.Printf,
+		Admit: func(k key.NodePublic) bool { return !store.Blocked(k) }}
 	s := &tailcat.Server{Logf: tunnelLogf(*verbose), UDPIdleTimeout: udpIdle, AllowClient: store.Allow}
+	h.Peer = s.PeerKey
 	h.Configure(s)
+	kick := kicker{srv: s, host: h}
 
 	keys, keyPath := hs.keys, hs.keyFile
 	if keyPath != "" {
@@ -425,7 +434,7 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	guests()
 
 	if ev == nil {
-		go runConsole(in, out, store, s, *open, guests)
+		go runConsole(in, out, store, kick, *open, guests)
 	} else {
 		// stdin closing stops the host (see commands above): unlike
 		// killing the process, that lets it close the tunnel, release the
@@ -452,7 +461,7 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 					if !ok {
 						return
 					}
-					runEventsCommand(line, store, s, ev, out, guests)
+					runEventsCommand(line, store, kick, ev, out, guests)
 				}
 			}
 		}()
@@ -475,7 +484,7 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		}()
 	}
 
-	var lastOversize uint64
+	var lastOversize, lastTCPRefused, lastUDPRefused uint64
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for {
@@ -484,9 +493,20 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			return nil
 		case <-t.C:
 			logPeers(s, store, ev)
+			// A kick racing a new connection can leave it open: close it.
+			h.CloseUnadmitted()
+			if tcp, udp := h.Refused(); tcp > lastTCPRefused || udp > lastUDPRefused {
+				lim := h.EffectiveLimits()
+				log.Printf("refused %d TCP connections and %d UDP packets in the last 30s: from someone kicked, or past the limits (%d TCP connections and %d UDP flows per friend, %d and %d in all)",
+					tcp-lastTCPRefused, udp-lastUDPRefused, lim.TCPPerPeer, lim.UDPPerPeer, lim.TCP, lim.UDP)
+				lastTCPRefused, lastUDPRefused = tcp, udp
+			}
 			if n := store.Suppressed(); n > 0 {
 				log.Printf("%d more join requests weren't announced (rate limit); type `list` to see them", n)
 				guests()
+			}
+			if n := store.OpenRefused(); n > 0 {
+				log.Printf("-open turned away %d newcomers: it has let in %d guests you haven't approved or kicked; kick some to make room, or restart with -new", n, access.MaxOpen)
 			}
 			if n := h.Oversize(); n > lastOversize {
 				log.Printf("udp: dropped %d packets from the game server in the last 30s: too big for the tunnel (max %d bytes)", n-lastOversize, tailcat.MaxUDPPayload)
@@ -494,6 +514,13 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			}
 		}
 	}
+}
+
+// stoppedOnPurpose reports whether err, a join's, only says it was
+// stopped: by Ctrl+C or a signal (parent ended), or by stdin closing.
+// context.Canceled from anywhere else is a failure.
+func stoppedOnPurpose(err error, parent context.Context, stdinClosed *atomic.Bool) bool {
+	return errors.Is(err, context.Canceled) && (parent.Err() != nil || stdinClosed.Load())
 }
 
 // peerActive is how recent a friend's last WireGuard handshake must be
@@ -566,9 +593,13 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	// join commands) write human output to out; serialize them.
 	out = &syncWriter{w: out}
 	// Stopping (Ctrl+C, or stdin closing with -events) isn't a failure.
-	// This runs before the stopped event above.
+	// This runs before the stopped event above. It asks the context join
+	// was given, and stdin, not ctx: ctx is replaced below by contexts
+	// join cancels itself on the way out.
+	parent := ctx
+	var stdinClosed atomic.Bool
 	defer func() {
-		if errors.Is(err, context.Canceled) {
+		if stoppedOnPurpose(err, parent, &stdinClosed) {
 			err = nil
 		}
 	}()
@@ -588,16 +619,31 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 		defer stop()
 		// The reader must keep stdin open (a pipe, not the null device)
 		// for as long as the join should run. Its lines are commands.
+		// Commands run one at a time, and none once join is ending: an
+		// answer must not follow the stopped event. Join waits here for
+		// a command that is running.
+		var cmdMu sync.Mutex
+		ending := false
+		defer func() {
+			cmdMu.Lock()
+			ending = true
+			cmdMu.Unlock()
+		}()
 		go func() {
 			sc := bufio.NewScanner(in)
 			for sc.Scan() {
-				runJoinCommand(sc.Text(), game, ev, out)
+				cmdMu.Lock()
+				if !ending {
+					runJoinCommand(sc.Text(), game, ev, out)
+				}
+				cmdMu.Unlock()
 			}
 			why := "input closed"
 			if err := sc.Err(); err != nil {
 				why = err.Error()
 			}
 			log.Printf("stdin closed (%s); stopping", why)
+			stdinClosed.Store(true)
 			stop()
 		}()
 	}
@@ -827,13 +873,21 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	// soon as it reads it.
 	game.setReady(netip.AddrPortFrom(show, plan.Primary))
 	ev.emit(newForwarding(show, tcpPorts, udpPorts))
-	if wait := offer(ctx, out, ev, plan, show, *sptFlag, set["spt"]); wait != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-wait
+	// The launcher may be edited in the background, once it closes. That
+	// ends with join, and finishes before join reports stopped: no edit
+	// is cut short and no launcher event comes after stopped.
+	octx, ocancel := context.WithCancel(ctx)
+	if wait := offer(octx, out, ev, plan, show, *sptFlag, set["spt"]); wait != nil {
+		defer func() {
+			game.close() // no launch while the ports are about to close
+			ocancel()
+			select {
+			case <-wait:
+			case <-time.After(5 * time.Second):
+			}
 		}()
 	}
+	defer ocancel()
 	fmt.Fprintln(out)
 	if *launchFlag {
 		// A program may have asked first, with the launch command.

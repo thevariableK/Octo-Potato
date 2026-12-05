@@ -43,6 +43,13 @@ type clientKey struct {
 // missing. Unlike the host key there is no backup: losing it only means
 // asking the host to approve the new ID.
 func loadOrCreateClientKey(path string) (key.NodePrivate, error) {
+	return loadOrCreateClientKeyTry(path, 3)
+}
+
+// loadOrCreateClientKeyTry is loadOrCreateClientKey, reading the key
+// another join wrote first at most tries times: a name that exists but
+// can't be opened (a link to nothing, say) would otherwise loop.
+func loadOrCreateClientKeyTry(path string, tries int) (key.NodePrivate, error) {
 	b, err := os.ReadFile(path)
 	if err == nil {
 		var k clientKey
@@ -59,7 +66,50 @@ func loadOrCreateClientKey(path string) (key.NodePrivate, error) {
 	if err != nil {
 		return key.NodePrivate{}, err
 	}
-	return k.Node, writeFileAtomic(path, b)
+	// Two joins starting together must end up with the same ID: only the
+	// first key written is kept, and the other join reads it.
+	if err := createFileAtomic(path, b); errors.Is(err, os.ErrExist) {
+		if tries <= 1 {
+			return key.NodePrivate{}, fmt.Errorf("%s exists but can't be read; delete it to get a new ID (the host will need to approve it)", path)
+		}
+		return loadOrCreateClientKeyTry(path, tries-1)
+	} else if err != nil {
+		return key.NodePrivate{}, err
+	}
+	return k.Node, nil
+}
+
+// createFileAtomic is writeFileAtomic, except that it fails with an error
+// matching os.ErrExist if path exists, so of two writers only one wins.
+// Where links aren't supported, it falls back to writeFileAtomic.
+func createFileAtomic(path string, b []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".potato-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	err = os.Link(tmp.Name(), path)
+	switch {
+	case err == nil, errors.Is(err, os.ErrExist):
+		return err
+	case fileExists(path):
+		return os.ErrExist
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func backupPath(path string) string { return path + ".bak" }

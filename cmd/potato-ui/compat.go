@@ -34,6 +34,8 @@ const maxCapsOutput = 64 * 1024
 // compatCheck remembers that the CLI at a path passed the check, and what
 // it said, until the file changes.
 type compatCheck struct {
+	// run holds one check at a time; waiting for it gives up with ctx.
+	run  chan struct{}
 	mu   sync.Mutex
 	path string
 	size int64
@@ -52,18 +54,32 @@ func (c *compatCheck) passed() compat.Info {
 // unchanged executable already passed. prefix goes before the arguments
 // (tests run a helper through it).
 func (c *compatCheck) ensure(ctx context.Context, path string, prefix []string) error {
+	c.mu.Lock()
+	if c.run == nil {
+		c.run = make(chan struct{}, 1)
+	}
+	run := c.run
+	c.mu.Unlock()
+	select {
+	case run <- struct{}{}:
+		defer func() { <-run }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	st, statErr := os.Stat(path)
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if statErr == nil && c.path == path && c.size == st.Size() && c.mod.Equal(st.ModTime()) {
+	same := statErr == nil && c.path == path && c.size == st.Size() && c.mod.Equal(st.ModTime())
+	if !same {
+		c.path = ""
+	}
+	c.mu.Unlock()
+	if same {
 		return nil
 	}
-	c.path = ""
 	name := filepath.Base(path)
 	qctx, cancel := context.WithTimeout(ctx, capsTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(qctx, path, append(append([]string(nil), prefix...), "version", "-json")...)
-	hideConsole(cmd)
+	cmd := cliCommand(qctx, path, append(append([]string(nil), prefix...), "version", "-json")...)
 	var out cappedBuffer
 	cmd.Stdout = &out
 	cmd.WaitDelay = time.Second
@@ -91,6 +107,8 @@ func (c *compatCheck) ensure(ctx context.Context, path string, prefix []string) 
 	if err != nil {
 		return describeMismatch(path, info, err)
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if statErr == nil {
 		c.path, c.size, c.mod = path, st.Size(), st.ModTime()
 	}

@@ -90,11 +90,7 @@ type UIState struct {
 	ProtocolSupported  bool          `json:"protocolSupported"`
 	Invite             string        `json:"invite"`
 	InviteFromLink     bool          `json:"inviteFromLink"`
-	// InviteSeq increments each time PresentInvite accepts a clicked link so
-	// clicking the same permanent invite again still refills the Join box and
-	// switches to the Join tab.
-	InviteSeq int64       `json:"inviteSeq"`
-	Host      TunnelState `json:"host"`
+	Host               TunnelState   `json:"host"`
 	// HostShare is the saved share Start Hosting starts; "" is the
 	// default identity.
 	HostShare string `json:"hostShare"`
@@ -144,6 +140,13 @@ type UIState struct {
 	Friends             []FriendRow `json:"friends"`
 	SettingsWarning     string      `json:"settingsWarning,omitempty"`
 	RegistrationWarning string      `json:"registrationWarning,omitempty"`
+	// Seq numbers the states in the order they were taken. They are sent
+	// after the lock is released, so one can overtake another: readers
+	// drop a state older than one they have.
+	Seq int64 `json:"seq"`
+	// InviteSeq counts clicked links, so a link clicked again replaces
+	// the box even when its text is the same.
+	InviteSeq int64 `json:"inviteSeq"`
 }
 
 // FriendRow is a friend in the running host's guest list: their ID, the
@@ -226,8 +229,12 @@ type PotatoService struct {
 	refreshQueued atomic.Bool
 	closing       atomic.Bool
 
-	mu         sync.Mutex
-	state      UIState
+	mu    sync.Mutex
+	state UIState
+	seq   int64 // the last UIState.Seq
+	// shutDown is set, under mu, once the window is closing: nothing new
+	// starts after the running processes were stopped.
+	shutDown   bool
 	nextID     int64
 	hostID     int64
 	joinID     int64
@@ -345,7 +352,7 @@ func NewPotatoService(deps Dependencies) *PotatoService {
 			s.state.HostShare, s.savedShare = loaded.HostShare, loaded.HostShare
 		}
 		if err != nil {
-			s.state.SettingsWarning = err.Error()
+			s.state.SettingsWarning = hideHomes(err.Error())
 		}
 	}
 	if deps.Registrar != nil {
@@ -363,7 +370,14 @@ func NewPotatoService(deps Dependencies) *PotatoService {
 }
 
 func (s *PotatoService) snapshotLocked() UIState {
+	s.seq++
 	out := s.state
+	out.Seq = s.seq
+	// What the window shows can name files: hide whose they are.
+	for _, f := range []*string{&out.ProtocolHolder, &out.SharesError, &out.LaunchError, &out.LauncherError,
+		&out.Host.Message, &out.Join.Message, &out.SettingsWarning, &out.RegistrationWarning} {
+		*f = hideHomes(*f)
+	}
 	out.Themes = append([]ThemeOption(nil), s.state.Themes...)
 	out.PendingFriends = append([]string(nil), s.state.PendingFriends...)
 	out.Friends = append([]FriendRow(nil), s.state.Friends...)
@@ -392,6 +406,7 @@ func (s *PotatoService) State() UIState {
 }
 
 func (s *PotatoService) emitLog(scope string, run int64, message string) {
+	message = hideHomes(message)
 	s.remember(scope, run, message)
 	if s.deps.EmitLog != nil {
 		s.deps.EmitLog(LogEntry{Scope: scope, Run: run, Message: message})
@@ -596,17 +611,11 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 // StartHost starts hosting through the current potato CLI: the share this
 // window hosts, the default identity until one is chosen.
 func (s *PotatoService) StartHost() error {
-	s.mu.Lock()
-	opts := s.hostNew
-	opts.Share = s.state.HostShare
-	unset := opts == (HostOptions{}) && s.state.DefaultUnset
-	s.mu.Unlock()
-	if unset {
-		// potato would refuse: nothing says what to share.
-		return errChooseFirst
-	}
-	return s.startHost(opts)
+	return s.startHost(HostOptions{}, true)
 }
+
+// errClosing refuses to start anything once the window is closing.
+var errClosing = errors.New("the window is closing")
 
 // errChooseFirst is Start hosting with nothing chosen to share.
 var errChooseFirst = errors.New("choose what to share first: create a share for an app or your own ports")
@@ -622,7 +631,7 @@ func (s *PotatoService) KeepAccessAndStart() error {
 	if opts.KeepGuests == "" {
 		return errors.New("there's no audience change to confirm")
 	}
-	return s.startHost(opts)
+	return s.startHost(opts, false)
 }
 
 // StartAdoptedShare starts the saved share the default identity moved to,
@@ -634,7 +643,7 @@ func (s *PotatoService) StartAdoptedShare() error {
 	if r == nil || r.StartShare == "" {
 		return errors.New("there's no saved share to start")
 	}
-	return s.startHost(HostOptions{Share: r.StartShare})
+	return s.startHost(HostOptions{Share: r.StartShare}, false)
 }
 
 // DismissRefusal clears the refusal: Cancel changes nothing else.
@@ -650,11 +659,26 @@ func (s *PotatoService) DismissRefusal() {
 	s.emit(state)
 }
 
-func (s *PotatoService) startHost(opts HostOptions) error {
+// startHost starts hosting with opts or, if selected, with the share
+// selected when it takes the lock: one picked meanwhile is the one started.
+func (s *PotatoService) startHost(opts HostOptions, selected bool) error {
 	if s.deps.Runner == nil {
 		return errors.New("potato CLI runner is unavailable")
 	}
 	s.mu.Lock()
+	if s.shutDown {
+		s.mu.Unlock()
+		return errClosing
+	}
+	if selected {
+		opts = s.hostNew
+		opts.Share = s.state.HostShare
+		if opts == (HostOptions{}) && s.state.DefaultUnset {
+			// potato would refuse: nothing says what to share.
+			s.mu.Unlock()
+			return errChooseFirst
+		}
+	}
 	if s.hostCancel != nil {
 		s.mu.Unlock()
 		return errors.New("hosting is already running")
@@ -1102,6 +1126,10 @@ func (s *PotatoService) startJoin(inviteText string, retry bool) error {
 		return err
 	}
 	s.mu.Lock()
+	if s.shutDown {
+		s.mu.Unlock()
+		return errClosing
+	}
 	if s.joinCancel != nil {
 		s.mu.Unlock()
 		return errors.New("joining is already running")
@@ -1297,7 +1325,7 @@ func (s *PotatoService) saveSettings() {
 	err := s.deps.Settings.Save(settings.Settings{Theme: theme, HostShare: share})
 	s.update(func(state *UIState) {
 		if err != nil {
-			state.SettingsWarning = "couldn't remember the share to host: " + err.Error()
+			state.SettingsWarning = hideHomes("couldn't remember the share to host: " + err.Error())
 			return
 		}
 		s.savedShare = share
@@ -1374,6 +1402,9 @@ func (s *PotatoService) CopyText(text string) bool {
 // sharing or forwarding with no window to stop it.
 func (s *PotatoService) ServiceShutdown() error {
 	s.closing.Store(true)
+	s.mu.Lock()
+	s.shutDown = true
+	s.mu.Unlock()
 	s.stopHost(0, true)
 	s.stopJoin(0, true)
 	s.mu.Lock()

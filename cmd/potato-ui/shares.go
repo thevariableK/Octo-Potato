@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -57,8 +56,7 @@ func (r *CLIProcessRunner) capture(ctx context.Context, what string, timeout tim
 	}
 	qctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(qctx, r.Path, append(append([]string(nil), r.prefix...), args...)...)
-	hideConsole(cmd)
+	cmd := cliCommand(qctx, r.Path, append(append([]string(nil), r.prefix...), args...)...)
 	out, errOut := &cappedBuffer{max: maxListOutput}, &cappedBuffer{}
 	cmd.Stdout, cmd.Stderr = out, errOut
 	cmd.WaitDelay = time.Second
@@ -643,7 +641,7 @@ func (s *PotatoService) createShare(opts HostOptions) error {
 	if listed {
 		return fmt.Errorf("share %q already exists: pick it in the list, or choose another name", opts.Share)
 	}
-	return s.startHost(opts)
+	return s.startHost(opts, false)
 }
 
 // cappedBuffer keeps the first max bytes written to it (maxCapsOutput if

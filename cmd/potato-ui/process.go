@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -163,6 +165,7 @@ func (b *brokenStream) Unwrap() error { return b.err }
 
 type cliProcess struct {
 	stdin  io.WriteCloser
+	sendMu sync.Mutex // one command written at a time
 	waitCh chan error
 
 	// name is the executable's file name, for messages.
@@ -184,9 +187,26 @@ func (p *cliProcess) Send(cmd stream.Command) error {
 	if err != nil {
 		return err
 	}
-	_, err = p.stdin.Write(append(b, '\n'))
-	return err
+	done := make(chan error, 1)
+	go func() {
+		p.sendMu.Lock()
+		defer p.sendMu.Unlock()
+		_, err := p.stdin.Write(append(b, '\n'))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(sendTimeout):
+		// A potato that stops reading would hold the window's call, and
+		// every one after it, for good: stop it instead.
+		p.fail(errors.New("potato stopped reading its commands"))
+		return errors.New("potato didn't take the command, so it was stopped")
+	}
 }
+
+// sendTimeout is how long Send waits for potato to take a command.
+var sendTimeout = 5 * time.Second
 
 // fail records why the run can't go on, once, and stops the process.
 func (p *cliProcess) fail(err error) {
@@ -235,10 +255,29 @@ func (p *cliProcess) event(line string, deliver func(any)) {
 	deliver(ev)
 }
 
-func startCLI(ctx context.Context, path string, args []string, out Output) (*cliProcess, error) {
-	ctx, stop := context.WithCancel(ctx)
+// cliCommand runs potato at path without a console window, in potato's own
+// folder: potato looks for the SPT launcher's settings in its working
+// folder too, and the companion's, wherever a link click started it, is
+// no place to look. It runs only a program found by its full path, and on
+// Windows only an .exe: a .cmd or .bat would run through cmd.exe, which
+// reads the arguments as commands.
+func cliCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, args...)
 	hideConsole(cmd)
+	switch {
+	case !filepath.IsAbs(path):
+		cmd.Err = fmt.Errorf("%s wasn't found beside this window or on PATH", path)
+	case runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(cmd.Path), ".exe"):
+		cmd.Err = fmt.Errorf("%s isn't a program potato runs", filepath.Base(cmd.Path))
+	default:
+		cmd.Dir = filepath.Dir(path)
+	}
+	return cmd
+}
+
+func startCLI(ctx context.Context, path string, args []string, out Output) (*cliProcess, error) {
+	ctx, stop := context.WithCancel(ctx)
+	cmd := cliCommand(ctx, path, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		stop()

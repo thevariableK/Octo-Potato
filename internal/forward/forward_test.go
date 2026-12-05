@@ -2,10 +2,12 @@ package forward
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/tailscale/tailcat"
 	"tailscale.com/tstest/integration"
+	"tailscale.com/types/key"
 )
 
 var loopback = netip.MustParseAddr("127.0.0.1")
@@ -176,8 +179,16 @@ func TestEndToEnd(t *testing.T) {
 	udpPort := uint16(udpTarget.LocalAddr().(*net.UDPAddr).Port)
 	tcpPort := uint16(tcpTarget.Addr().(*net.TCPAddr).Port)
 
-	h := &HostTarget{Addr: loopback, TCPPorts: []uint16{tcpPort}, UDPPorts: []uint16{udpPort}, Logf: t.Logf}
+	// Admit lets the client in until kicked, and records who it is.
+	var kicked atomic.Bool
+	var client atomic.Value
+	h := &HostTarget{Addr: loopback, TCPPorts: []uint16{tcpPort}, UDPPorts: []uint16{udpPort}, Logf: t.Logf,
+		Admit: func(k key.NodePublic) bool {
+			client.Store(k)
+			return !kicked.Load()
+		}}
 	s := &tailcat.Server{Region: reg, Logf: func(string, ...any) {}}
+	h.Peer = s.PeerKey
 	h.Configure(s)
 	// Count hook calls for unshared ports: the packet filter should stop
 	// them before they ever reach a handler.
@@ -281,6 +292,228 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if n := strays.Load(); n != 0 {
 		t.Errorf("%d probes to unshared ports reached the handlers; packet filter not applied", n)
+	}
+
+	// A kick closes what the client has open, and refuses anything new.
+	k, _ := client.Load().(key.NodePublic)
+	if k.IsZero() {
+		t.Fatal("Admit never asked about the client")
+	}
+	kicked.Store(true)
+	if !h.ClosePeer(k) {
+		t.Fatal("ClosePeer found nothing open")
+	}
+	closedSoon := func(c net.Conn, what string) {
+		t.Helper()
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		_, err := c.Read(make([]byte, 1))
+		if err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("%s: read = %v, want it closed", what, err)
+		}
+	}
+	closedSoon(conn, "the kicked client's TCP connection")
+	tcpRefused, udpRefused := h.Refused()
+	again, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	io.WriteString(again, "GET /fika")
+	closedSoon(again, "a new TCP connection from the kicked client")
+	if n, _ := h.Refused(); n <= tcpRefused {
+		t.Fatal("the refused TCP connection wasn't counted")
+	}
+	late := listenUDP(t)
+	late.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for range 5 {
+		late.WriteTo([]byte("late"), local.LocalAddr())
+	}
+	if _, _, err := late.ReadFrom(make([]byte, 64)); err == nil {
+		t.Fatal("a kicked client's UDP reached the game server")
+	}
+	if _, n := h.Refused(); n <= udpRefused {
+		t.Fatal("the refused UDP wasn't counted")
+	}
+}
+
+// fakeConn is an io.Closer that records being closed.
+type fakeConn struct{ closed atomic.Bool }
+
+func (c *fakeConn) Close() error { c.closed.Store(true); return nil }
+
+// The limits cap each client and all of them together, a release makes
+// room, a quiet flow makes room for a new one, and ClosePeer and
+// CloseUnadmitted close what a client has open.
+func TestHostLimits(t *testing.T) {
+	a, b := key.NewNode().Public(), key.NewNode().Public()
+	addrA, addrB := &net.TCPAddr{Port: 1}, &net.TCPAddr{Port: 2}
+	var blocked sync.Map
+	h := &HostTarget{
+		Peer: func(r net.Addr) (key.NodePublic, bool) {
+			switch r {
+			case addrA:
+				return a, true
+			case addrB:
+				return b, true
+			}
+			return key.NodePublic{}, false
+		},
+		Admit:  func(k key.NodePublic) bool { _, no := blocked.Load(k); return !no },
+		Limits: Limits{TCPPerPeer: 2, TCP: 3, UDPPerPeer: 1, UDP: 2},
+	}
+	admit := func(r net.Addr, udp bool) (*fakeConn, *link, func(), bool) {
+		c := &fakeConn{}
+		l := newLink(c)
+		release, ok := h.admit(l, r, udp)
+		return c, l, release, ok
+	}
+
+	if _, _, _, ok := admit(&net.TCPAddr{Port: 3}, false); ok {
+		t.Fatal("a connection from an unknown client was admitted")
+	}
+	a1, _, releaseA1, ok1 := admit(addrA, false)
+	_, _, _, ok2 := admit(addrA, false)
+	if !ok1 || !ok2 {
+		t.Fatal("a client's first connections were refused")
+	}
+	if _, _, _, ok := admit(addrA, false); ok {
+		t.Fatal("a client went past its own limit")
+	}
+	if _, _, _, ok := admit(addrB, false); !ok {
+		t.Fatal("another client was refused below the limits")
+	}
+	if _, _, _, ok := admit(addrB, false); ok {
+		t.Fatal("clients went past the limit for all of them")
+	}
+	releaseA1()
+	if _, _, _, ok := admit(addrB, false); !ok {
+		t.Fatal("a closed connection didn't make room")
+	}
+	if a1.closed.Load() {
+		t.Fatal("a released connection was closed")
+	}
+	if tcp, udp := h.Refused(); tcp != 3 || udp != 0 {
+		t.Fatalf("Refused = %d, %d; want 3, 0", tcp, udp)
+	}
+
+	// A client at its UDP limit: a new flow waits for the old one to go
+	// quiet, then replaces it.
+	defer func(d time.Duration) { flowIdleEvict = d }(flowIdleEvict)
+	flowIdleEvict = time.Hour
+	flow, _, _, ok := admit(addrA, true)
+	if !ok {
+		t.Fatal("a UDP flow was refused below its limit")
+	}
+	if _, _, _, ok := admit(addrA, true); ok {
+		t.Fatal("a busy flow was replaced")
+	}
+	flowIdleEvict = 0
+	flow2, _, _, ok := admit(addrA, true)
+	if !ok {
+		t.Fatal("a quiet flow didn't make room")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !flow.closed.Load() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !flow.closed.Load() {
+		t.Fatal("the replaced flow wasn't closed")
+	}
+	if _, _, _, ok := admit(addrB, true); !ok {
+		t.Fatal("the replaced flow still counted for all clients")
+	}
+	if _, udp := h.Refused(); udp != 1 {
+		t.Fatalf("%d UDP refusals, want 1", udp)
+	}
+
+	if !h.ClosePeer(a) || !flow2.closed.Load() {
+		t.Fatal("ClosePeer didn't close a's flow")
+	}
+	if h.ClosePeer(key.NewNode().Public()) {
+		t.Fatal("ClosePeer closed something for a stranger")
+	}
+
+	blocked.Store(b, true)
+	h.CloseUnadmitted()
+	h.mu.Lock()
+	for l := range h.open[b].tcp {
+		if !l.cs[0].(*fakeConn).closed.Load() {
+			t.Error("CloseUnadmitted left a blocked client's connection open")
+		}
+	}
+	h.mu.Unlock()
+	if _, _, _, ok := admit(addrB, false); ok {
+		t.Fatal("a blocked client opened a connection")
+	}
+
+	// A client refused at the limit for everyone leaves nothing behind.
+	full := &HostTarget{Peer: h.Peer, Limits: Limits{TCP: 1}}
+	if _, ok := full.admit(newLink(&fakeConn{}), addrA, false); !ok {
+		t.Fatal("refused below the limit")
+	}
+	if _, ok := full.admit(newLink(&fakeConn{}), addrB, false); ok {
+		t.Fatal("admitted past the limit")
+	}
+	if _, ok := full.open[b]; ok {
+		t.Fatal("a refused client left an entry")
+	}
+
+	// Without Peer, nothing is checked or counted.
+	free := &HostTarget{Limits: Limits{TCPPerPeer: 1, TCP: 1}}
+	for range 3 {
+		if _, ok := free.admit(newLink(&fakeConn{}), addrA, false); !ok {
+			t.Fatal("a HostTarget without Peer refused a connection")
+		}
+	}
+}
+
+// flakyListener fails Accept with a passing error, then accepts, then is
+// closed.
+type flakyListener struct {
+	net.Listener
+	fails atomic.Int32
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if l.fails.Add(1) <= 2 {
+		return nil, errors.New("too many open files")
+	}
+	return l.Listener.Accept()
+}
+
+// ServeTCP keeps serving after an Accept error that passes.
+func TestServeTCPRetriesAccept(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	echo := tcpEcho(t)
+	served := make(chan error, 1)
+	go func() {
+		served <- ServeTCP(t.Context(), &flakyListener{Listener: ln}, func(ctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", echo.Addr().String())
+		}, t.Logf)
+	}()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	io.WriteString(c, "hi")
+	got := make([]byte, 2)
+	if _, err := io.ReadFull(c, got); err != nil || string(got) != "hi" {
+		t.Fatalf("after Accept errors: %q, %v", got, err)
+	}
+	ln.Close()
+	select {
+	case err := <-served:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("ServeTCP = %v after the listener closed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeTCP didn't return when its listener closed")
 	}
 }
 
