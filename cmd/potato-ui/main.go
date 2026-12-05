@@ -300,6 +300,7 @@ func main() {
 		Launches:  runner,
 		Picker:    dialogs,
 		Reports:   dialogs,
+		Launcher:  runner,
 		Notifier:  notifier,
 		EmitState: func(state UIState) {
 			view.update(state)

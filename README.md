@@ -431,7 +431,10 @@ pointing at your local forwarder, so you just pick it in the launcher.
 - Your other settings and servers are kept. Before its first change, potato
   saves your original file as `LauncherSettings.json.potato-backup`.
 - `potato launcher remove` takes potato's servers back out
-  (`-dry-run` to preview). `-spt off` skips launcher setup.
+  (`-dry-run` to preview; `-json` prints the count without paths, for
+  programs). `-spt off` skips launcher setup. The Windows window offers the
+  same as a button on its Join screen while the launcher beside potato.exe
+  holds any of potato's servers.
 
 **Raid address (host, manual).** Fika's raid host advertises an address that
 friends connect to. Run raids on Fika-Headless on the host machine and set

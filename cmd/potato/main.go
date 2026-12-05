@@ -79,7 +79,7 @@ func main() {
 	case "version", "-version", "--version":
 		err = runVersion(os.Args[2:], os.Stdout)
 	case "launcher":
-		err = runLauncherCmd(os.Args[2:])
+		err = runLauncherCmd(os.Args[2:], os.Stdout)
 	case "launch":
 		err = runLaunchCmd(os.Args[2:], os.Stdout)
 	case "apps":
@@ -128,7 +128,7 @@ func usage() {
                        print which build this is (-json: and what it supports)
   potato install       make potato:// links open potato (Windows, no admin needed)
   potato uninstall     undo install
-  potato launcher remove [-spt folder] [-dry-run]
+  potato launcher remove [-spt folder] [-dry-run] [-json]
                        take potato's servers out of the SPT launcher
 
 examples:

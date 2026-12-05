@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/thevariableK/Octo-Potato/internal/launcher"
+	"github.com/thevariableK/Octo-Potato/internal/lists"
 	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
@@ -179,14 +181,21 @@ func applyLauncher(out io.Writer, ev *events, path string, entry launcher.Server
 	return true
 }
 
+// codeLauncherOpen refuses to edit the SPT launcher's settings while it
+// runs: it would write its own over the change.
+const codeLauncherOpen = "launcher-open"
+
 // runLauncherCmd implements `potato launcher remove`: take potato's
-// entries back out of the SPT launcher.
-func runLauncherCmd(args []string) error {
+// entries back out of the SPT launcher. With -json it prints what it found
+// as a lists.LauncherCleanup, which names no files, and settings that
+// aren't found are a result, not an error.
+func runLauncherCmd(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("launcher", flag.ExitOnError)
 	spec := fs.String("spt", "auto", "SPT folder (or SPT_Runtime, or LauncherSettings.json); auto looks next to potato.exe")
 	dry := fs.Bool("dry-run", false, "show what would change without writing")
+	asJSON := fs.Bool("json", false, "print the result as JSON, without paths")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: potato launcher remove [-spt folder] [-dry-run]")
+		fmt.Fprintln(os.Stderr, "usage: potato launcher remove [-spt folder] [-dry-run] [-json]")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
@@ -201,37 +210,56 @@ func runLauncherCmd(args []string) error {
 		fs.Usage()
 		return errors.New("launcher: expected `remove`")
 	}
+	result := lists.LauncherCleanup{Schema: lists.Schema, DryRun: *dry}
+	printJSON := func() error {
+		b, err := json.Marshal(result)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "%s\n", b)
+		return err
+	}
 	path, err := findLauncher(*spec)
 	if err != nil {
 		return err
 	}
 	if path == "" {
+		if *asJSON {
+			return printJSON()
+		}
 		return errors.New("SPT launcher settings not found; pass -spt <your SPT folder>")
 	}
+	result.Found = true
 	if !*dry {
 		if !launcher.CanDetectRunning {
-			fmt.Println("potato can't tell whether the SPT launcher is open on this system; make sure it's closed.")
+			if !*asJSON {
+				fmt.Fprintln(out, "potato can't tell whether the SPT launcher is open on this system; make sure it's closed.")
+			}
 		} else if running, err := launcherRunning(); err != nil {
 			return fmt.Errorf("couldn't check whether the SPT launcher is running (%v); close it and try again", err)
 		} else if running {
-			return errors.New("close the SPT launcher first; it would overwrite the change")
+			return &codedError{Code: codeLauncherOpen, Msg: "close the SPT launcher first; it would overwrite the change"}
 		}
 	}
 	ch, err := launcher.Remove(path, *dry)
 	if err != nil {
 		return err
 	}
+	result.Servers = len(ch.Removed)
+	if *asJSON {
+		return printJSON()
+	}
 	if !ch.Changed() {
-		fmt.Printf("No potato servers in %s.\n", path)
+		fmt.Fprintf(out, "No potato servers in %s.\n", path)
 		return nil
 	}
 	verb := "Removed"
 	if *dry {
 		verb = "Would remove"
 	}
-	fmt.Printf("%s %d potato server(s) from %s.\n", verb, len(ch.Removed), path)
+	fmt.Fprintf(out, "%s %d potato server(s) from %s.\n", verb, len(ch.Removed), path)
 	if _, err := os.Stat(launcher.BackupPath(path)); err == nil {
-		fmt.Printf("Your settings from before potato's first change are in %s.\n", launcher.BackupPath(path))
+		fmt.Fprintf(out, "Your settings from before potato's first change are in %s.\n", launcher.BackupPath(path))
 	}
 	return nil
 }
