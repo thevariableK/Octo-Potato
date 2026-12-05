@@ -542,6 +542,8 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 	}
 	switch e := ev.(type) {
 	case *stream.Hosting:
+		// Only select a newly requested identity once the CLI actually owns it.
+		s.state.HostShare, s.hostNew = s.hostRunShare, s.hostRunNew
 		if s.state.Host.Phase == PhaseStarting {
 			s.state.Host = TunnelState{Phase: PhaseReady, Run: id, Message: s.hostMessageLocked(), Invite: e.Invite}
 		}
@@ -687,7 +689,9 @@ func (s *PotatoService) startHost(opts HostOptions, selected bool) error {
 		s.mu.Unlock()
 		return errors.New("wait for the share change to finish")
 	}
-	s.state.HostShare, s.hostNew = opts.Share, opts.service()
+	if !opts.CreateOnly {
+		s.state.HostShare, s.hostNew = opts.Share, opts.service()
+	}
 	s.state.HostRefusal = nil
 	s.keepDigest, s.keepShare, s.keepNew = "", "", HostOptions{}
 	s.hostStopErr, s.hostRunShare, s.hostRunNew = nil, opts.Share, opts.service()

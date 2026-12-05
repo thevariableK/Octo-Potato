@@ -198,6 +198,7 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	udpFlag := fs.String("udp", "", "comma-separated UDP ports to share (default: the app's, or what this share shared last)")
 	targetFlag := fs.String("target", "127.0.0.1", "address the game server listens on")
 	shareFlag := fs.String("share", "", "a saved share: its own identity, guest list and settings, reused on the next start")
+	createOnly := fs.Bool("create-only", false, "start only if the named share does not already exist")
 	appFlag := fs.String("app", "", "what you're sharing, from `potato apps`; custom for the ports you give (a named app is its own share)")
 	var keepGuests keepFlag
 	fs.Var(&keepGuests, "keep-guests", "let approved friends (or open mode) reach a changed target or added ports; =<digest> confirms only the change a refusal showed")
@@ -297,7 +298,7 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	}
 	hs, err := prepareHost(hostOpts{
 		tcp: *tcpFlag, udp: *udpFlag, target: *targetFlag, backend: *backendFlag, set: set,
-		keyFile: *keyFile, friends: *friendsFlag, share: *shareFlag, app: *appFlag,
+		keyFile: *keyFile, friends: *friendsFlag, share: *shareFlag, app: *appFlag, createOnly: *createOnly,
 		open: *open, keepGuests: keepGuests.keep && keepGuests.digest == "", keepDigest: keepGuests.digest, mode: mode,
 	})
 	if err != nil {

@@ -105,6 +105,9 @@ func TestSharesInTheService(t *testing.T) {
 	if got := s.State(); got.SharesError == "" || len(got.Shares) != 2 || len(logs.all()) != 0 {
 		t.Fatalf("after a failed listing: %+v, log %v", got, logs.all())
 	}
+	if err := s.CreateShare("unlisted", "jellyfin"); err == nil || r.hostStarts != 0 {
+		t.Fatalf("creation with stale listing: starts=%d, err=%v", r.hostStarts, err)
+	}
 	l.mu.Lock()
 	l.err = nil
 	l.mu.Unlock()
@@ -145,21 +148,16 @@ func TestSharesInTheService(t *testing.T) {
 	if err := s.CreateShare(" tv ", "jellyfin"); err != nil {
 		t.Fatal(err)
 	}
-	if r.hostOpts != (HostOptions{Share: "tv", App: "jellyfin"}) || s.State().HostShare != "tv" {
-		t.Fatalf("new share: %+v, hosting %q", r.hostOpts, s.State().HostShare)
+	if r.hostOpts != (HostOptions{Share: "tv", App: "jellyfin", CreateOnly: true}) || s.State().HostShare != "movies" {
+		t.Fatalf("pending create: %+v, selected %q", r.hostOpts, s.State().HostShare)
 	}
-	// Refused before potato recorded it, the share keeps its app: Start
-	// hosting and Keep access both pass it again.
-	change := stream.AudienceChange{Share: "tv", Approved: []string{}, Blocked: []string{}, Digest: "0123456789abcdef"}
-	r.hostEvent(&stream.Stopped{Type: stream.TypeStopped, Error: &stream.Error{Code: "audience-change", Message: "asks", Details: details(t, change)}})
+	// Another process claimed the name after the listing. Refusal must not
+	// turn the next Start hosting into a restart of that other identity.
+	r.hostEvent(&stream.Stopped{Type: stream.TypeStopped, Error: &stream.Error{Code: "share-exists", Message: "already exists"}})
 	r.hostProc.waitCh <- errors.New("exit status 1")
 	waitFor(t, "the refusal", func() bool { return s.State().HostRefusal != nil })
-	if err := s.KeepAccessAndStart(); err != nil || r.hostOpts != (HostOptions{Share: "tv", App: "jellyfin", KeepGuests: change.Digest}) {
-		t.Fatalf("keep access: %+v, %v", r.hostOpts, err)
-	}
-	stopRun(t, r, s)
-	if err := s.StartHost(); err != nil || r.hostOpts != (HostOptions{Share: "tv", App: "jellyfin"}) {
-		t.Fatalf("restart: %+v, %v", r.hostOpts, err)
+	if err := s.StartHost(); err != nil || r.hostOpts != (HostOptions{Share: "movies"}) {
+		t.Fatalf("restart after collision: %+v, %v", r.hostOpts, err)
 	}
 	stopRun(t, r, s)
 
