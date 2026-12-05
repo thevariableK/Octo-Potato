@@ -113,11 +113,13 @@ func versionInfo(description, file, build string) (version.Info, error) {
 	return vi, nil
 }
 
-var tagPattern = regexp.MustCompile(`^v(\d{1,5})\.(\d{1,5})\.(\d{1,5})$`)
+// tagPattern is a release tag, or a pre-release's (v0.1.0-rc.1).
+var tagPattern = regexp.MustCompile(`^v(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:-[0-9A-Za-z.-]+)?$`)
 
 // numericVersion is a release tag's version as Windows writes it
-// (v1.2.3 is 1.2.3.0); any other build, or a part over the 65535 the
-// field holds, is 0.0.0.0.
+// (v1.2.3 and v1.2.3-rc.1 are 1.2.3.0; the product version's text tells
+// them apart); any other build, or a part over the 65535 the field
+// holds, is 0.0.0.0.
 func numericVersion(build string) string {
 	m := tagPattern.FindStringSubmatch(build)
 	if m == nil {

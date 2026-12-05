@@ -2,6 +2,8 @@ name: Release
 
 # Push a tag like v0.1.0 (after a field-tested build) to publish potato.exe,
 # the potato-ui.exe companion and their SHA-256 sums as a GitHub release.
+# A tag with a hyphen, like v0.1.0-rc.1, publishes a pre-release for
+# testers instead: not field-tested, and never shown as the latest.
 on:
   push:
     tags: ["v*"]
@@ -26,7 +28,7 @@ jobs:
         run: |
           git fetch origin main
           git merge-base --is-ancestor $env:GITHUB_SHA origin/main
-          if ($LASTEXITCODE -ne 0) { throw "$env:GITHUB_REF_NAME is not on main; tag only merged, field-tested commits" }
+          if ($LASTEXITCODE -ne 0) { throw "$env:GITHUB_REF_NAME is not on main; tag only merged commits (field-tested ones, for a release)" }
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
@@ -78,4 +80,12 @@ jobs:
           2. Check each: in PowerShell, ``(Get-FileHash .\potato.exe -Algorithm SHA256).Hash.ToLower()`` must equal the first word of ``potato.exe.sha256`` (likewise for ``potato-ui.exe``).
           3. See the README for hosting and joining, and for app-specific setup (for SPT/Fika, keep both in your SPT folder so potato can add servers to its launcher).
           "@
-          gh release create $env:GITHUB_REF_NAME dist/potato.exe dist/potato.exe.sha256 dist/potato-ui.exe dist/potato-ui.exe.sha256 --title "potato $env:GITHUB_REF_NAME" --notes $notes
+          $pre = @()
+          if ($env:GITHUB_REF_NAME.Contains('-')) {
+            # A pre-release is for testers: say so first, and send them to
+            # their page, at this tag.
+            $testers = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_REF_NAME/docs/testers.md"
+            $notes = "**Pre-release for testers: not field-tested yet.** Testers: start with [the page for testers]($testers), which covers checking the files, what Windows asks, the tests and what to send back.`n`n" + $notes
+            $pre = @('--prerelease')
+          }
+          gh release create $env:GITHUB_REF_NAME dist/potato.exe dist/potato.exe.sha256 dist/potato-ui.exe dist/potato-ui.exe.sha256 --title "potato $env:GITHUB_REF_NAME" --notes $notes @pre

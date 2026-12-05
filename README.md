@@ -24,6 +24,8 @@ companion window (keep both in one folder):
 - **Releases** (recommended, once a field-tested version is tagged): download
   `potato.exe`, `potato-ui.exe` and their `.sha256` files from the
   [Releases page](https://github.com/thevariableK/Octo-Potato/releases).
+  Pre-releases there, such as `v0.1.0-rc.1`, are builds for testers and
+  aren't field-tested yet.
 - **Latest build** (not field-tested yet): on the
   [Actions page](https://github.com/thevariableK/Octo-Potato/actions/workflows/ci.yml),
   open the newest successful run on `main`, download the
@@ -72,8 +74,11 @@ To release, tag a commit that is on `main` and passed the
 [field test](docs/field-test.md), and push only that tag:
 `git tag v0.1.0 && git push origin v0.1.0`. The
 [release workflow](.github/workflows/release.yml) checks the commit is on
-`main`, vets, tests, builds a version-stamped `potato.exe`, and publishes it
-with its checksum.
+`main`, vets, tests, builds version-stamped `potato.exe` and `potato-ui.exe`,
+checks them for private details, and publishes them with their checksums.
+For testers, a tag with a hyphen (`v0.1.0-rc.1`) on any commit on `main`
+publishes the same way as a pre-release, whose notes send testers to
+[docs/testers.md](docs/testers.md).
 
 ## Hosting
 
