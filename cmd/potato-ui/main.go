@@ -153,6 +153,7 @@ type trayView struct {
 	kick chan struct{}
 
 	mu   sync.Mutex
+	seq  int64 // of the newest state seen: an older one is dropped
 	runs bool
 	want string
 }
@@ -167,6 +168,11 @@ func newTrayView(tray *application.SystemTray) *trayView {
 func (t *trayView) update(state UIState) {
 	tip := trayTooltip(state)
 	t.mu.Lock()
+	if state.Seq < t.seq {
+		t.mu.Unlock()
+		return
+	}
+	t.seq = state.Seq
 	t.runs = runsInBackground(state)
 	changed := tip != t.want
 	t.want = tip

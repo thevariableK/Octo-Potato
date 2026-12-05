@@ -628,7 +628,7 @@ func (s *PotatoService) createShare(opts HostOptions) error {
 	if listed {
 		return fmt.Errorf("share %q already exists: pick it in the list, or choose another name", opts.Share)
 	}
-	return s.startHost(opts)
+	return s.startHost(opts, false)
 }
 
 // cappedBuffer keeps the first max bytes written to it (maxCapsOutput if
