@@ -15,8 +15,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/tailscale/tailcat"
 	"tailscale.com/ipn/ipnstate"
@@ -221,10 +223,29 @@ func classify(r *ipnstate.PingResult) (State, string) {
 		return Direct, r.Endpoint
 	case r.PeerRelay != "":
 		return Relayed, "peer relay " + r.PeerRelay
-	case r.DERPRegionCode != "":
-		return Relayed, r.DERPRegionCode
+	case printable(r.DERPRegionCode) != "":
+		return Relayed, printable(r.DERPRegionCode)
 	}
 	return Relayed, "relay"
+}
+
+// printable keeps the first 32 printable characters of s. A relay's region
+// code comes from the relay map, which the invite carries, so whoever made
+// the invite chose it: it is printed to the terminal, where control
+// characters could rewrite what the friend sees.
+func printable(s string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if n == 32 {
+			break
+		}
+		if unicode.IsPrint(r) {
+			b.WriteRune(r)
+			n++
+		}
+	}
+	return b.String()
 }
 
 func durOr(d, def time.Duration) time.Duration {

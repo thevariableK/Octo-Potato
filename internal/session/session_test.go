@@ -407,3 +407,22 @@ func TestStatusString(t *testing.T) {
 		}
 	}
 }
+
+// A relay's region code comes from the invite: it reaches the terminal
+// without control characters, and short.
+func TestClassifyRegionCode(t *testing.T) {
+	esc := string(rune(0x1b))
+	_, where := classify(&ipnstate.PingResult{DERPRegionCode: esc + "[2Jfra" + esc + "]0;owned" + string(rune(7)) + strings.Repeat("x", 64)})
+	if strings.ContainsFunc(where, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		t.Fatalf("control characters passed: %q", where)
+	}
+	if n := len([]rune(where)); n > 32 {
+		t.Fatalf("region code %d characters long", n)
+	}
+	if _, where := classify(&ipnstate.PingResult{DERPRegionCode: "fra"}); where != "fra" {
+		t.Fatalf("plain region code = %q", where)
+	}
+	if _, where := classify(&ipnstate.PingResult{DERPRegionCode: esc}); where != "relay" {
+		t.Fatalf("all-control region code = %q, want relay", where)
+	}
+}

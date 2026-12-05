@@ -66,7 +66,7 @@ func TestAssetGuards(t *testing.T) {
 	if strings.Index(string(app), "['dragover', 'drop']") > strings.Index(string(app), "await import(") {
 		t.Error("app.js loads the runtime before guarding drops")
 	}
-	for _, want := range []string{"['dragover', 'drop']", "event.preventDefault();", "'inviteInput'", "includes('Files')"} {
+	for _, want := range []string{"['dragover', 'drop']", "event.preventDefault();", "'inviteInput'", "includes('Files')", "if (joinSettling()) return;"} {
 		if !strings.Contains(string(app), want) {
 			t.Errorf("app.js lacks the drop guard (%q)", want)
 		}

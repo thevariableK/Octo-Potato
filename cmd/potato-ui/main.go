@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -231,24 +232,21 @@ func executableExists(path string) bool {
 	return err == nil && !st.IsDir()
 }
 
-// findPotatoCLI prefers a potato executable beside potato-ui, then PATH. The
-// shipped layout should keep both executables together.
+// findPotatoCLI finds potato.exe beside potato-ui (the shipped layout keeps
+// them together), then on PATH. Only an .exe will do: a potato.cmd or .bat
+// found on PATH would run through cmd.exe, which reads the invite and other
+// arguments as its own commands.
 func findPotatoCLI(uiExe string) string {
+	const name = "potato.exe"
 	if uiExe != "" {
-		dir := filepath.Dir(uiExe)
-		for _, name := range []string{"potato.exe", "potato"} {
-			candidate := filepath.Join(dir, name)
-			if executableExists(candidate) {
-				return candidate
-			}
+		if candidate := filepath.Join(filepath.Dir(uiExe), name); executableExists(candidate) {
+			return candidate
 		}
 	}
-	for _, name := range []string{"potato.exe", "potato"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path
-		}
+	if path, err := exec.LookPath(name); err == nil && strings.EqualFold(filepath.Ext(path), ".exe") {
+		return path
 	}
-	return "potato"
+	return name
 }
 
 func main() {

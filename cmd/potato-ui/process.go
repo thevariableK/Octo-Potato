@@ -235,10 +235,22 @@ func (p *cliProcess) event(line string, deliver func(any)) {
 	deliver(ev)
 }
 
-func startCLI(ctx context.Context, path string, args []string, out Output) (*cliProcess, error) {
-	ctx, stop := context.WithCancel(ctx)
+// cliCommand runs potato at path without a console window, in potato's own
+// folder: potato looks for the SPT launcher's settings in its working
+// folder too, and the companion's, wherever a link click started it, is
+// no place to look.
+func cliCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, args...)
 	hideConsole(cmd)
+	if filepath.IsAbs(path) {
+		cmd.Dir = filepath.Dir(path)
+	}
+	return cmd
+}
+
+func startCLI(ctx context.Context, path string, args []string, out Output) (*cliProcess, error) {
+	ctx, stop := context.WithCancel(ctx)
+	cmd := cliCommand(ctx, path, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		stop()
