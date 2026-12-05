@@ -22,7 +22,8 @@ const consoleHelp = `commands:
   kick <id>             disconnect a friend and block them
   name <id> <name>      rename an allowed friend (by ID only)
   help                  show this
-IDs can be shortened to any unique prefix, or replaced by the friend's name.`
+IDs can be shortened to any unique prefix, or replaced by the friend's name,
+except to let someone new in: allow them by their whole ID.`
 
 // disconnecter is the part of tailcat.Server the console needs.
 type disconnecter interface {
