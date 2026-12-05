@@ -126,7 +126,11 @@ var reportQuestions = []string{
 // window's own; what came from runs (states, refusals, log text) is
 // redacted.
 func (s *PotatoService) fieldReport(now time.Time) string {
-	cli := "not checked"
+	// The build potato.exe reports is a fact about the program, like the
+	// window's own, and stays as it is: a CI build's commit and the
+	// catalog revision would look like IDs to the redaction. A failed
+	// check's message is redacted.
+	cli, cliChecked := "not checked", false
 	if r, ok := s.deps.Runner.(cliInfo); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), capsTimeout)
 		info, err := r.CLIInfo(ctx)
@@ -135,6 +139,7 @@ func (s *PotatoService) fieldReport(now time.Time) string {
 			cli = "couldn't check: " + err.Error()
 		} else {
 			cli = fmt.Sprintf("build %s, catalog %s, events %d", info.Build, info.Catalog, info.Events)
+			cliChecked = true
 		}
 	}
 
@@ -152,7 +157,10 @@ func (s *PotatoService) fieldReport(now time.Time) string {
 	b.WriteString("Potato field-test report\n")
 	fmt.Fprintf(&b, "Saved: %s UTC\n", now.Format("2006-01-02 15:04"))
 	fmt.Fprintf(&b, "Window: %s\n", compat.BuildVersion(version))
-	fmt.Fprintf(&b, "potato.exe: %s\n", red(cli))
+	if !cliChecked {
+		cli = red(cli)
+	}
+	fmt.Fprintf(&b, "potato.exe: %s\n", cli)
 	fmt.Fprintf(&b, "System: %s (%s)\n\n", systemName(), runtime.GOARCH)
 	b.WriteString("Fill this in, and read the rest before you share it: names you gave friends and shares aren't hidden.\n")
 	for _, q := range reportQuestions {

@@ -54,7 +54,7 @@ Embed reviewed JSON profiles in `internal/apps/catalog/`. Require a stable ID, d
 | --- | --- | --- |
 | Jellyfin | TCP 8096 | Browser playback with a custom port. Verify login with an ordinary test account, library permissions, observed client address, seek and reconnect. |
 | Factorio | UDP 34197 | Copy address and show Multiplayer → Connect to address. Load a large save, play and rejoin; record oversize drops and tunnel path. |
-| Fika | TCP 6969 backend, UDP 25565 raid | Offer SPT launcher setup. Complete the [raid field test](../field-test.md), including the second raid. |
+| Fika | TCP 6969 backend, UDP 25565 raid | Offer SPT launcher setup. Complete the [raid field test](../field-test.md#fika-raid), including the second raid. |
 | Custom | Explicit ports | Display concrete endpoints with protocol labels and a copy action. |
 
 **Resolve once.** On first use of a named profile, omitted flags retain that profile's defaults. On a named share's restart they retain recorded values. In manual mode, an omitted protocol contributes no ports. Today it contributes Fika's default, so `-tcp 6970` alone also shares UDP 25565; log when a start drops a port for that reason, and cover it in the upgrade note. An explicitly empty list clears that protocol; refuse an empty effective share. Map nonempty named overrides positionally within protocol and reject ambiguous counts with directions to custom mode. For an intentionally removed required endpoint, present generic actions. Continue supporting the legacy no-flag Fika defaults with a notice until the CLI and companion app pickers ship. Announce deprecation before removing them.

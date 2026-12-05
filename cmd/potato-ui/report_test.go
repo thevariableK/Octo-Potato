@@ -86,11 +86,14 @@ func useReportNames(t *testing.T, names ...string) {
 
 // A saved report has the builds, the window's state and its log, with what
 // identifies people hidden, but not the window's own labels.
+// ciBuild is how CI stamps a build: its commit's full hash.
+var ciBuild = "ci-" + strings.Repeat("3f9a", 10)
+
 func TestSaveFieldReport(t *testing.T) {
 	useReportNames(t, "kestrel", "host")
 	dir := t.TempDir()
 	saver := &fakeSaver{path: filepath.Join(dir, "report.txt")}
-	r := infoRunner{fakeRunner: &fakeRunner{}, info: compat.Info{Build: "v9.9.9", Catalog: "c0ffee", Events: 3}}
+	r := infoRunner{fakeRunner: &fakeRunner{}, info: compat.Info{Build: ciBuild, Catalog: "a1b2c3d4e5f6", Events: 3}}
 	s := NewPotatoService(Dependencies{Runner: r, Reports: saver})
 	if err := s.StartJoin(appLink(t, "factorio", nil, []uint16{34197})); err != nil {
 		t.Fatal(err)
@@ -113,7 +116,9 @@ func TestSaveFieldReport(t *testing.T) {
 	}
 	report := string(b)
 	for _, want := range []string{
-		"potato.exe: build v9.9.9, catalog c0ffee, events 3",
+		// A CI build's commit and the catalog revision look like IDs, but
+		// they are what the report is for.
+		"potato.exe: build " + ciBuild + ", catalog a1b2c3d4e5f6, events 3",
 		"System: ",
 		reportQuestions[0],
 		"Hosting: idle",

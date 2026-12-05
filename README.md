@@ -45,6 +45,9 @@ prints which build you have (`ci-<commit>` for Actions builds, the tag for
 releases); `potato version -json` adds its app catalog revision and the
 schemas it speaks, which the companion checks before it starts anything.
 
+Testing a build with a friend? [docs/testers.md](docs/testers.md) is the
+page to send them.
+
 Building from source instead: `go build ./cmd/potato` (Go 1.27.4 or newer,
 as `go.mod` requires). It builds on Linux too, but one-click links and
 clipboard copy are Windows-only so far.
@@ -393,8 +396,8 @@ Games that need more than that:
 
 | Game | Status |
 |---|---|
-| SPT/Tushonka + Fika (`fika`) | Candidate: field test pending ([checklist](docs/field-test.md)) |
-| Jellyfin (`jellyfin`) | Candidate: not yet tested across networks |
+| SPT/Tushonka + Fika (`fika`) | Candidate: field test pending ([checklist](docs/field-test.md#fika-raid)) |
+| Jellyfin (`jellyfin`) | Candidate: field test pending ([checklist](docs/field-test.md#jellyfin-through-the-window)) |
 | Factorio (`factorio`) | Candidate: not yet tested across networks |
 
 Each row is an app in `potato apps` (the ID is in brackets). A candidate
@@ -478,9 +481,10 @@ servers.
 
 This is a spike. The forwarding has been tested end to end through a local
 DERP relay and the public tailcat relay. It has **not** yet been tested in a
-real game session. [docs/field-test.md](docs/field-test.md) is the
-checklist for the first one (Fika), and results go in the compatibility
-table above. Open questions are listed in
+real game session. [docs/field-test.md](docs/field-test.md) has the
+checklists for the first ones (Jellyfin through the window, then a Fika
+raid), and results go in the compatibility table above. Testers start with
+[docs/testers.md](docs/testers.md). Open questions are listed in
 [docs/research.md](docs/research.md#5-open-questions--things-to-test-early);
 the latest review is [docs/project-review.md](docs/project-review.md).
 
