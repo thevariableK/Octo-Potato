@@ -145,6 +145,22 @@ examples:
 
 func joinPorts(p []uint16) string { return joinplan.PortList(p) }
 
+// portsPhrase names the shared ports for a sentence, leaving out a
+// protocol without any: "TCP 7777 and UDP 7777", "UDP 34197".
+func portsPhrase(tcp, udp []uint16) string {
+	var parts []string
+	if len(tcp) > 0 {
+		parts = append(parts, "TCP "+joinPorts(tcp))
+	}
+	if len(udp) > 0 {
+		parts = append(parts, "UDP "+joinPorts(udp))
+	}
+	if len(parts) == 0 {
+		return "no ports"
+	}
+	return strings.Join(parts, " and ")
+}
+
 // pickBackend validates host -backend: it must be one of the shared TCP
 // ports. Zero means the first TCP port (or none if no TCP is shared).
 func pickBackend(flagVal uint, tcp []uint16) (uint16, error) {
@@ -386,13 +402,13 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		fmt.Fprintf(out, "\nSharing %s (%s).\nOn this side: %s\n", p.Name, p.Edition, p.Host)
 	}
 	if ev == nil {
-		fmt.Fprintf(out, "\nHosting TCP %s and UDP %s on %s%s.\nSend this to your friends:\n\n  %s\n\n",
-			joinPorts(tcpPorts), joinPorts(udpPorts), target, shareName, link)
+		fmt.Fprintf(out, "\nHosting %s on %s%s.\nSend this to your friends:\n\n  %s\n\n",
+			portsPhrase(tcpPorts, udpPorts), target, shareName, link)
 	} else {
 		// The hosting event carries the invite; out is the companion's
 		// visible log.
-		fmt.Fprintf(out, "\nHosting TCP %s and UDP %s on %s%s. The invite is ready to copy.\n",
-			joinPorts(tcpPorts), joinPorts(udpPorts), target, shareName)
+		fmt.Fprintf(out, "\nHosting %s on %s%s. The invite is ready to copy.\n",
+			portsPhrase(tcpPorts, udpPorts), target, shareName)
 	}
 	if hs.resend() {
 		fmt.Fprintf(out, "The ports changed since your last invite: send friends this new one, since old ones carry the earlier ports.\n")
@@ -865,7 +881,7 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	fmt.Fprintf(out, "\nForwarding TCP %s and UDP %s on %s.\n", joinPorts(tcpPorts), joinPorts(udpPorts), bind)
+	fmt.Fprintf(out, "\nForwarding %s on %s.\n", portsPhrase(tcpPorts, udpPorts), bind)
 	show := bind
 	if show.IsUnspecified() {
 		show = netip.MustParseAddr("127.0.0.1")

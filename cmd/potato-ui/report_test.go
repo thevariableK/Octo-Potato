@@ -129,7 +129,7 @@ func TestSaveFieldReport(t *testing.T) {
 		"Hosting: idle",
 		fmt.Sprintf("Joining: ready #%d", run),
 		"app factorio",
-		"game: Factorio, not started",
+		"game: Factorio, not launched by potato",
 		fmt.Sprintf("join #%d  friend [id] connected via [address]:41641", run),
 		// potato's own local time goes; the report's UTC time stays.
 		fmt.Sprintf("join #%d  potato %s\n", run, ciBuild),

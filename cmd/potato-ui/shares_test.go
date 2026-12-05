@@ -65,13 +65,31 @@ type fakeLister struct {
 	// RemoveShare running until it is closed.
 	changeErr error
 	hold      chan struct{}
+	// entered and pause, when set, hold the next listing (pauseNext).
+	entered, pause chan struct{}
 }
 
 func (l *fakeLister) Shares(context.Context) (lists.Shares, error) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.calls++
-	return l.list, l.err
+	list, err, entered, pause := l.list, l.err, l.entered, l.pause
+	l.entered, l.pause = nil, nil
+	l.mu.Unlock()
+	if pause != nil {
+		// The listing is taken: what changes now isn't in it.
+		close(entered)
+		<-pause
+	}
+	return list, err
+}
+
+// pauseNext makes the next listing wait, once it has read the list, until
+// release is closed; entered is closed when it does.
+func (l *fakeLister) pauseNext() (entered, release chan struct{}) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.entered, l.pause = make(chan struct{}), make(chan struct{})
+	return l.entered, l.pause
 }
 
 func (l *fakeLister) count() int {
@@ -178,6 +196,104 @@ func TestSharesInTheService(t *testing.T) {
 		t.Fatalf("picked share: %+v, %v", r.hostOpts, err)
 	}
 	stopRun(t, r, s)
+}
+
+// A create run shows the share it creates, not the selected one. If it
+// ends before going online, Start hosting starts the new share once a
+// listing shows potato saved it, and the old one if it didn't. A name
+// taken meanwhile offers to pick another.
+func TestCreateRunEndingEarly(t *testing.T) {
+	r := &fakeRunner{}
+	l := &fakeLister{list: lists.Shares{Schema: lists.Schema, Shares: []lists.Share{{Name: "movies", Status: lists.StatusStopped, Friends: friends(0)}}}}
+	s := NewPotatoService(Dependencies{Runner: r, Shares: l})
+	s.RefreshShares()
+	if err := s.SelectShare("movies"); err != nil {
+		t.Fatal(err)
+	}
+	list := func(names ...string) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.list.Shares = nil
+		for _, n := range names {
+			l.list.Shares = append(l.list.Shares, lists.Share{Name: n, Status: lists.StatusStopped, Friends: friends(0)})
+		}
+	}
+	// end fails the create run as potato would, with code (none if ""),
+	// and waits for the listing that follows.
+	end := func(code string) {
+		t.Helper()
+		before := l.count()
+		r.hostEvent(&stream.Stopped{Type: stream.TypeStopped, Error: &stream.Error{Code: code, Message: "failed"}})
+		r.hostProc.waitCh <- errors.New("exit status 1")
+		waitFor(t, "the run to end", func() bool { return s.State().Host.Phase == PhaseError })
+		waitFor(t, "a listing", func() bool { return l.count() > before && !s.refreshQueued.Load() })
+		// And for it to finish.
+		s.refreshMu.Lock()
+		s.refreshMu.Unlock()
+	}
+
+	// Saved, then failed to connect.
+	if err := s.CreateShare("tv", "jellyfin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.State(); got.Creating != "tv" || got.HostShare != "movies" {
+		t.Fatalf("creating: %q, selected %q", got.Creating, got.HostShare)
+	}
+	list("movies", "tv")
+	end("")
+	if got := s.State(); got.Creating != "" || got.HostShare != "tv" || got.HostRefusal != nil {
+		t.Fatalf("after a failed create that saved the share: %+v", got)
+	}
+	if err := s.StartHost(); err != nil || r.hostOpts != (HostOptions{Share: "tv", App: "jellyfin"}) {
+		t.Fatalf("start: %+v, %v", r.hostOpts, err)
+	}
+	stopRun(t, r, s)
+
+	// Failed before saving anything: the selection stays.
+	if err := s.CreateShare("radio", "jellyfin"); err != nil {
+		t.Fatal(err)
+	}
+	end("")
+	if got := s.State(); got.HostShare != "tv" {
+		t.Fatalf("after a failed create that saved nothing: selected %q", got.HostShare)
+	}
+
+	// A listing already under way when the run ends predates the share:
+	// the one after it still selects the share.
+	if err := s.CreateShare("news", "jellyfin"); err != nil {
+		t.Fatal(err)
+	}
+	entered, release := l.pauseNext()
+	go s.RefreshShares()
+	<-entered
+	list("movies", "tv", "news")
+	r.hostEvent(&stream.Stopped{Type: stream.TypeStopped, Error: &stream.Error{Message: "failed"}})
+	r.hostProc.waitCh <- errors.New("exit status 1")
+	waitFor(t, "the run to end", func() bool { return s.State().Host.Phase == PhaseError })
+	close(release)
+	waitFor(t, "the saved share selected", func() bool { return s.State().HostShare == "news" })
+	waitFor(t, "no listing waiting", func() bool { return !s.refreshQueued.Load() })
+	s.refreshMu.Lock()
+	s.refreshMu.Unlock()
+	if err := s.SelectShare("tv"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Made elsewhere after the window listed the shares: the share is
+	// someone else's, so the selection stays, and the form comes back.
+	for _, code := range []string{"share-exists", "share-busy"} {
+		list("movies", "tv")
+		s.RefreshShares()
+		if err := s.CreateShare("music", "jellyfin"); err != nil {
+			t.Fatal(err)
+		}
+		list("movies", "tv", "music")
+		end(code)
+		got := s.State()
+		if got.HostShare != "tv" || got.HostRefusal == nil || !got.HostRefusal.Rename || !strings.Contains(got.HostRefusal.Title, `"music" already exists`) {
+			t.Fatalf("%s: selected %q, refusal %+v", code, got.HostShare, got.HostRefusal)
+		}
+	}
 }
 
 // Without potato to list them, there are no rows, and nothing fails.

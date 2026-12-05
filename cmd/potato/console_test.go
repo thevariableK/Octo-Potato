@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -257,6 +258,84 @@ func TestClientKeyRace(t *testing.T) {
 		if k != saved.Public() {
 			t.Fatal("a join used an ID that wasn't saved")
 		}
+	}
+}
+
+// A first join waits for the key another join is creating, however long
+// that join's write takes, and uses it.
+func TestClientKeyWaitsForCreator(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "client-key.json")
+	lock, err := tryLock(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	type result struct {
+		k   key.NodePrivate
+		err error
+	}
+	got := make(chan result, 1)
+	go func() {
+		k, err := loadOrCreateClientKey(path)
+		got <- result{k, err}
+	}()
+	// Longer than a busy share lock is waited for.
+	time.Sleep(time.Duration(lockRetries+5) * lockRetryWait)
+	want := key.NewNode()
+	b, err := json.Marshal(clientKey{Node: want})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(path, b); err != nil {
+		t.Fatal(err)
+	}
+	r := <-got
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if r.k.Public() != want.Public() {
+		t.Fatal("the waiting join made its own ID instead of using the one saved")
+	}
+}
+
+// A creator that never finishes doesn't hang a join forever.
+func TestClientKeyWaitEnds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "client-key.json")
+	lock, err := tryLock(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	old := clientKeyWait
+	clientKeyWait = 100 * time.Millisecond
+	defer func() { clientKeyWait = old }()
+	if _, err := loadOrCreateClientKey(path); err == nil || !strings.Contains(err.Error(), "try again") {
+		t.Fatalf("got %v, want a try-again error", err)
+	}
+	if fileExists(path) {
+		t.Fatal("a join made a key while another held the lock")
+	}
+}
+
+// Where the lock can't be taken at all, a first join still gets a key,
+// and later joins the same one.
+func TestClientKeyWithoutLocks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "client-key.json")
+	// A folder where the lock file goes: opening it fails, but not as
+	// "locked".
+	if err := os.Mkdir(path+".lock", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	k1, err := loadOrCreateClientKey(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, err := loadOrCreateClientKey(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k1.Public() != k2.Public() {
+		t.Fatal("client ID changed between runs")
 	}
 }
 

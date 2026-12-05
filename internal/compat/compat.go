@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime/debug"
+	"slices"
 
 	"github.com/thevariableK/Octo-Potato/internal/apps"
 )
@@ -29,6 +30,28 @@ type Info struct {
 	// -events json; 0 while it has none. Log lines stay the default, so a
 	// program needs at least the schema it reads, not an exact match.
 	Events int `json:"events"`
+	// Features names abilities added since schema 1 that a program may
+	// need, such as CreateOnly; nil from a CLI with none of them.
+	Features []string `json:"features,omitempty"`
+}
+
+// CreateOnly is `potato host -create-only`: start a share only if it
+// doesn't exist yet, deciding under the share's lock.
+const CreateOnly = "create-only"
+
+// Features is what this build's CLI reports in Info.Features.
+var Features = []string{CreateOnly}
+
+// Has reports whether the CLI described by cli has feature.
+func (cli Info) Has(feature string) bool { return slices.Contains(cli.Features, feature) }
+
+// Require reports a CLI without feature as too old for a program that
+// needs it, saying what it can't do; nil if it has it.
+func Require(cli Info, feature, what string) error {
+	if cli.Has(feature) {
+		return nil
+	}
+	return &Mismatch{Older: true, Reason: "it can't " + what}
 }
 
 // BuildVersion is a program's version: stamped, the one set at build time

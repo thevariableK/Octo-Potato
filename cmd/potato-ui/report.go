@@ -181,7 +181,9 @@ func (s *PotatoService) fieldReport(now time.Time) string {
 	}
 	fmt.Fprintf(&b, "Joining: %s\n", red(join))
 	if st.Join.LaunchApp != "" {
-		fmt.Fprintf(&b, "  game: %s\n", red(st.Join.LaunchApp+", "+cmp.Or(st.Join.Launch, "not started")))
+		// Launch is what potato's own launch did: a game started some
+		// other way still reads as not launched.
+		fmt.Fprintf(&b, "  game: %s\n", red(st.Join.LaunchApp+", "+cmp.Or(st.Join.Launch, "not launched by potato")))
 	}
 	if st.Join.Quality != "" && st.Join.Phase == PhaseReady {
 		fmt.Fprintf(&b, "  connection: %s\n", red(st.Join.Quality))

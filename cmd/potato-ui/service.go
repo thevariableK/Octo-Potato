@@ -94,6 +94,9 @@ type UIState struct {
 	// HostShare is the saved share Start Hosting starts; "" is the
 	// default identity.
 	HostShare string `json:"hostShare"`
+	// Creating is the new share a run is creating, until it goes online
+	// or ends: the selection changes only once it exists.
+	Creating string `json:"creating,omitempty"`
 	// HostRefusal is why potato last refused to start hosting, until the
 	// next start or Dismiss.
 	HostRefusal *HostRefusal `json:"hostRefusal,omitempty"`
@@ -297,14 +300,22 @@ type PotatoService struct {
 	hostCommands int64
 	hostAcks     map[string]chan *stream.Ack
 	// hostStopErr is the host run's stopped error, and hostRunShare and
-	// hostRunNew the share it started and the service it passed.
-	hostStopErr  *stream.Error
-	hostRunShare string
-	hostRunNew   HostOptions
+	// hostRunNew the share it started and the service it passed;
+	// hostRunCreate says it was creating that share.
+	hostStopErr   *stream.Error
+	hostRunShare  string
+	hostRunNew    HostOptions
+	hostRunCreate bool
 	// hostNew is the service (HostOptions.service) Start hosting passes
-	// with HostShare: set for a share this window created, whose record
-	// may not exist yet.
+	// with HostShare: set for a share this window created, until potato
+	// has recorded it (a create run that ended early may have saved only
+	// its identity).
 	hostNew HostOptions
+	// selectCreated is a share a create run made, perhaps, before it
+	// ended without going online: the next listing selects it if it's
+	// there, with selectNew as hostNew.
+	selectCreated string
+	selectNew     HostOptions
 	// savedShare is the host share settings.json holds.
 	savedShare string
 	// pendingAdoption is the share an interrupted adoption moves into.
@@ -544,6 +555,7 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 	case *stream.Hosting:
 		// Only select a newly requested identity once the CLI actually owns it.
 		s.state.HostShare, s.hostNew = s.hostRunShare, s.hostRunNew
+		s.state.Creating = ""
 		if s.state.Host.Phase == PhaseStarting {
 			s.state.Host = TunnelState{Phase: PhaseReady, Run: id, Message: s.hostMessageLocked(), Invite: e.Invite}
 		}
@@ -689,12 +701,16 @@ func (s *PotatoService) startHost(opts HostOptions, selected bool) error {
 		s.mu.Unlock()
 		return errors.New("wait for the share change to finish")
 	}
-	if !opts.CreateOnly {
+	s.state.Creating = ""
+	if opts.CreateOnly {
+		s.state.Creating = opts.Share
+	} else {
 		s.state.HostShare, s.hostNew = opts.Share, opts.service()
 	}
+	s.selectCreated, s.selectNew = "", HostOptions{}
 	s.state.HostRefusal = nil
 	s.keepDigest, s.keepShare, s.keepNew = "", "", HostOptions{}
-	s.hostStopErr, s.hostRunShare, s.hostRunNew = nil, opts.Share, opts.service()
+	s.hostStopErr, s.hostRunShare, s.hostRunNew, s.hostRunCreate = nil, opts.Share, opts.service(), opts.CreateOnly
 	s.nextID++
 	id := s.nextID
 	ctx, cancel := context.WithCancel(context.Background())
@@ -748,6 +764,13 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 	s.hostProc = nil
 	close(s.hostDone)
 	s.state.PendingFriends, s.state.Friends = []string{}, []FriendRow{}
+	// A create run that never went online may still have saved the share
+	// (potato saves it before connecting), unless potato refused because
+	// the name was taken: then the share is someone else's.
+	if s.state.Creating != "" && !nameTaken(s.hostStopErr) {
+		s.selectCreated, s.selectNew = s.hostRunShare, s.hostRunNew
+	}
+	s.state.Creating = ""
 	if failed(stopped, err, s.hostErr, s.hostEnded) {
 		// A coded error before the share went online is a refusal to
 		// start; one after it is just why the run ended.
@@ -755,7 +778,11 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 		s.state.Host = TunnelState{Phase: PhaseError, Run: id, Message: exitMessage(s.hostErr, s.hostLast, err)}
 		if e := s.hostStopErr; refused && e != nil && e.Code != "" {
 			var keep string
-			s.state.HostRefusal, keep = describeRefusal(e)
+			if s.hostRunCreate && nameTaken(e) {
+				s.state.HostRefusal = describeNameTaken(e, s.hostRunShare)
+			} else {
+				s.state.HostRefusal, keep = describeRefusal(e)
+			}
 			if keep != "" {
 				s.keepDigest, s.keepShare, s.keepNew = keep, s.hostRunShare, s.hostRunNew
 			}

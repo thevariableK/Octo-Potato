@@ -44,8 +44,10 @@ The first line must equal the first word of the second; check
 `potato-ui.exe` the same way. Windows may warn that
 the file is unrecognized, because it isn't code-signed. `potato version`
 prints which build you have (`ci-<commit>` for Actions builds, the tag for
-releases); `potato version -json` adds its app catalog revision and the
-schemas it speaks, which the companion checks before it starts anything.
+releases); `potato version -json` adds its app catalog revision, the
+schemas it speaks and newer abilities it has, which the companion checks
+before it starts anything. Use `potato.exe` and `potato-ui.exe` from the
+same release.
 
 Testing a build with a friend? [docs/testers.md](docs/testers.md) is the
 page to send them.
@@ -162,12 +164,16 @@ close a connected friend's connections as `kick` does.
 ports, give the share a name:
 
 ```sh
-potato host -create-only -share mygame -tcp 7777 -udp 7777   # fails if mygame already exists
+potato host -share mygame -tcp 7777 -udp 7777   # first start saves the settings
 potato host -share mygame                       # later starts repeat them
 potato shares                                   # list shares, and which are running
 potato share remove mygame                      # asks you to type the name again
 potato share adopt mygame                       # move plain `potato host`'s identity into a share
 ```
+
+Add `-create-only` to a first start to make sure it makes a new share: if
+`mygame` already exists, potato refuses (`share-exists`) instead of starting
+it. The companion window creates shares this way.
 
 `potato share adopt <name>` moves the default identity (the one plain
 `potato host` uses) into a saved share, with its invite, approved and blocked
