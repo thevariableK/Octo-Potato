@@ -112,6 +112,10 @@ func shareOf(path string) string {
 	if !samePath(filepath.Dir(dir), sharesDir()) {
 		return ""
 	}
+	if runtime.GOOS == "windows" {
+		// Share names are lowercase; Windows finds the folder in any case.
+		return strings.ToLower(filepath.Base(dir))
+	}
 	return filepath.Base(dir)
 }
 
@@ -581,7 +585,10 @@ func checkAudience(prev serviceRecord, havePrev bool, next serviceRecord, a audi
 		change = fmt.Sprintf("there's no record of what this host shared before, and %s would reach %s on %v", a, next.portList(), next.Target)
 	} else {
 		c := compareRecords(prev, next)
-		if p, ok := apps.Lookup(next.App); ok && prev.App == next.App && p.Fits(next.ports("tcp"), next.ports("udp")) {
+		// Not a protocol the share had dropped: friends couldn't reach it.
+		sameProtos := (len(next.ports("tcp")) == 0 || len(prev.ports("tcp")) > 0) &&
+			(len(next.ports("udp")) == 0 || len(prev.ports("udp")) > 0)
+		if p, ok := apps.Lookup(next.App); ok && prev.App == next.App && sameProtos && p.Fits(next.ports("tcp"), next.ports("udp")) {
 			// The same app on new ports is the same service: its friends
 			// keep access (they need the new invite).
 			c.added = nil

@@ -510,6 +510,13 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	}
 }
 
+// stoppedOnPurpose reports whether err, a join's, only says it was
+// stopped: by Ctrl+C or a signal (parent ended), or by stdin closing.
+// context.Canceled from anywhere else is a failure.
+func stoppedOnPurpose(err error, parent context.Context, stdinClosed *atomic.Bool) bool {
+	return errors.Is(err, context.Canceled) && (parent.Err() != nil || stdinClosed.Load())
+}
+
 // peerActive is how recent a friend's last WireGuard handshake must be
 // for logPeers to count them: WireGuard uses no session older than 3
 // minutes, and a friend who left stays in the status until the host
@@ -577,9 +584,13 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 		defer func() { ev.stop(err) }()
 	}
 	// Stopping (Ctrl+C, or stdin closing with -events) isn't a failure.
-	// This runs before the stopped event above.
+	// This runs before the stopped event above. It asks the context join
+	// was given, and stdin, not ctx: ctx is replaced below by contexts
+	// join cancels itself on the way out.
+	parent := ctx
+	var stdinClosed atomic.Bool
 	defer func() {
-		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		if stoppedOnPurpose(err, parent, &stdinClosed) {
 			err = nil
 		}
 	}()
@@ -623,6 +634,7 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 				why = err.Error()
 			}
 			log.Printf("stdin closed (%s); stopping", why)
+			stdinClosed.Store(true)
 			stop()
 		}()
 	}
@@ -844,6 +856,7 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	octx, ocancel := context.WithCancel(ctx)
 	if wait := offer(octx, out, ev, plan, show, *sptFlag, set["spt"]); wait != nil {
 		defer func() {
+			game.close() // no launch while the ports are about to close
 			ocancel()
 			select {
 			case <-wait:

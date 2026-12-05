@@ -206,11 +206,11 @@ func TestLinkRefusesDamagedTaggedInvite(t *testing.T) {
 	}
 	// An Enter typed before the error doesn't close the window at once.
 	pr, pw := io.Pipe()
-	go io.WriteString(pw, "\n") // typed before the error appears
+	stale := io.MultiReader(strings.NewReader("\n"), pr) // typed before the error appears
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runLink(t.Context(), []string{damaged + "&tcp=&udp=99999"}, pr, io.Discard)
+		runLink(t.Context(), []string{damaged + "&tcp=&udp=99999"}, stale, io.Discard)
 	}()
 	select {
 	case <-done:

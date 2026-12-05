@@ -43,6 +43,13 @@ type clientKey struct {
 // missing. Unlike the host key there is no backup: losing it only means
 // asking the host to approve the new ID.
 func loadOrCreateClientKey(path string) (key.NodePrivate, error) {
+	return loadOrCreateClientKeyTry(path, 3)
+}
+
+// loadOrCreateClientKeyTry is loadOrCreateClientKey, reading the key
+// another join wrote first at most tries times: a name that exists but
+// can't be opened (a link to nothing, say) would otherwise loop.
+func loadOrCreateClientKeyTry(path string, tries int) (key.NodePrivate, error) {
 	b, err := os.ReadFile(path)
 	if err == nil {
 		var k clientKey
@@ -62,7 +69,10 @@ func loadOrCreateClientKey(path string) (key.NodePrivate, error) {
 	// Two joins starting together must end up with the same ID: only the
 	// first key written is kept, and the other join reads it.
 	if err := createFileAtomic(path, b); errors.Is(err, os.ErrExist) {
-		return loadOrCreateClientKey(path)
+		if tries <= 1 {
+			return key.NodePrivate{}, fmt.Errorf("%s exists but can't be read; delete it to get a new ID (the host will need to approve it)", path)
+		}
+		return loadOrCreateClientKeyTry(path, tries-1)
 	} else if err != nil {
 		return key.NodePrivate{}, err
 	}
