@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -57,8 +56,7 @@ func (r *CLIProcessRunner) capture(ctx context.Context, what string, timeout tim
 	}
 	qctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(qctx, r.Path, append(append([]string(nil), r.prefix...), args...)...)
-	hideConsole(cmd)
+	cmd := cliCommand(qctx, r.Path, append(append([]string(nil), r.prefix...), args...)...)
 	out, errOut := &cappedBuffer{max: maxListOutput}, &cappedBuffer{}
 	cmd.Stdout, cmd.Stderr = out, errOut
 	cmd.WaitDelay = time.Second

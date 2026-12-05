@@ -96,7 +96,7 @@ func TestLauncherCleanupFails(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "someone") {
 		t.Fatalf("error: %v", err)
 	}
-	if got := s.State(); !strings.Contains(got.LauncherError, home) || got.LauncherBusy || got.LauncherServers != 1 {
+	if got := s.State(); strings.Contains(got.LauncherError, "someone") || !strings.Contains(got.LauncherError, "[user]") || got.LauncherBusy || got.LauncherServers != 1 {
 		t.Fatalf("state: %+v", got)
 	}
 	c.set(1, &cliError{What: "remove", Code: codeLauncherOpen, Message: "close the SPT launcher first"})

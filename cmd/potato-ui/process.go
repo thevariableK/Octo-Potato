@@ -8,6 +8,7 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -235,10 +236,29 @@ func (p *cliProcess) event(line string, deliver func(any)) {
 	deliver(ev)
 }
 
-func startCLI(ctx context.Context, path string, args []string, out Output) (*cliProcess, error) {
-	ctx, stop := context.WithCancel(ctx)
+// cliCommand runs potato at path without a console window, in potato's own
+// folder: potato looks for the SPT launcher's settings in its working
+// folder too, and the companion's, wherever a link click started it, is
+// no place to look. It runs only a program found by its full path, and on
+// Windows only an .exe: a .cmd or .bat would run through cmd.exe, which
+// reads the arguments as commands.
+func cliCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, args...)
 	hideConsole(cmd)
+	switch {
+	case !filepath.IsAbs(path):
+		cmd.Err = fmt.Errorf("%s wasn't found beside this window or on PATH", path)
+	case runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(cmd.Path), ".exe"):
+		cmd.Err = fmt.Errorf("%s isn't a program potato runs", filepath.Base(cmd.Path))
+	default:
+		cmd.Dir = filepath.Dir(path)
+	}
+	return cmd
+}
+
+func startCLI(ctx context.Context, path string, args []string, out Output) (*cliProcess, error) {
+	ctx, stop := context.WithCancel(ctx)
+	cmd := cliCommand(ctx, path, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		stop()

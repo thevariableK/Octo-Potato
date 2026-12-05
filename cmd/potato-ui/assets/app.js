@@ -157,6 +157,12 @@ const els = {
 let currentState = null;
 let lastAutoInvite = '';
 let lastStateInvite = null;
+// A link that arrives replaces the box, and so what Join joins. A click
+// already on its way to Join was meant for the old text: Join waits
+// joinSettleMs after a link before it takes a click.
+const joinSettleMs = 1000;
+let inviteArrivedAt = -Infinity;
+const joinSettling = () => performance.now() - inviteArrivedAt < joinSettleMs;
 let paintedTheme = '';
 let logCount = 0;
 
@@ -205,11 +211,20 @@ async function runAction(action, failureScope) {
   try {
     await action();
   } catch (err) {
-    const text = errorText(err);
-    appendLog(failureScope, text);
-    // A field-test report holds the window's own lines too.
-    api.RememberLog(failureScope, text).catch(() => {});
+    await logError(failureScope, err);
   }
+}
+
+// logError logs why something failed. The backend keeps the line for a
+// field-test report and hides user names in it, as in every log line.
+async function logError(scope, err) {
+  let text = errorText(err);
+  try {
+    text = await api.RememberLog(scope, text);
+  } catch {
+    // The backend is gone; the line can't reach a report either way.
+  }
+  appendLog(scope, text);
 }
 
 function tunnelElements(prefix) {
@@ -331,7 +346,7 @@ function updateJoinControls() {
   const preview = currentPreview();
   const text = els.inviteInput.value;
   els.startJoin.disabled = activePhase(currentState?.join?.phase) || !!currentState?.launcherBusy
-    || !text.trim() || !preview || Boolean(preview.error);
+    || !text.trim() || !preview || Boolean(preview.error) || joinSettling();
   // The badge vouches for the box's text only while it is the clicked link.
   els.linkBadge.hidden = !(currentState?.inviteFromLink && text === (currentState?.invite || ''));
 }
@@ -722,7 +737,7 @@ function shareActionForm(share, hostActive) {
       }
       shareAction = null;
     } catch (err) {
-      appendLog('host', errorText(err));
+      await logError('host', err);
     } finally {
       shareActionBusy = false;
       render(currentState);
@@ -884,6 +899,10 @@ function render(state) {
   if ((state.invite || '') !== lastStateInvite) {
     lastStateInvite = state.invite || '';
     els.inviteInput.value = lastStateInvite;
+    if (lastStateInvite && state.inviteFromLink) {
+      inviteArrivedAt = performance.now();
+      setTimeout(updateJoinControls, joinSettleMs + 50);
+    }
   }
   const joinActive = activePhase(state.join?.phase);
   els.stopJoin.disabled = !joinActive;
@@ -987,7 +1006,7 @@ els.newShareForm.addEventListener('submit', async (event) => {
     els.newShareUDP.value = '';
     els.newShareTarget.value = '';
   } catch (err) {
-    appendLog('host', errorText(err));
+    await logError('host', err);
   } finally {
     creatingShare = false;
     els.createShare.disabled = activePhase(currentState?.host?.phase);
@@ -997,6 +1016,7 @@ els.dismissRefusal.addEventListener('click', () => {
   runAction(() => api.DismissRefusal(), 'host');
 });
 els.startJoin.addEventListener('click', () => {
+  if (joinSettling()) return;
   runAction(() => api.StartJoin(els.inviteInput.value), 'join');
 });
 els.stopJoin.addEventListener('click', () => {
