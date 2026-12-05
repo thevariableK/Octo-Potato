@@ -112,13 +112,15 @@ them off and blocks them; `allow` undoes it), `name <id> <name>` (renames an
 allowed friend, found by ID only, and lets nobody in), `help`. IDs can be
 shortened to any unique prefix, or, except for `name`, replaced by the
 friend's name (names must be unique and can't look like an ID). Letting
-someone new in takes their whole ID: an ID is short, so whoever holds the
-invite can make a key whose ID starts like a friend's. Approvals are kept in `friends.json` next to the host
+someone new or blocked in takes their whole ID (or, for a blocked friend,
+their name): an ID is short, so whoever holds the invite can make a key
+whose ID starts like a friend's. Approvals are kept in `friends.json` next to the host
 key (`<name>.friends.json` for a custom `-key-file`), so friends only need
 approving once. The console reads from the terminal, so run `potato host` in
 one; without it, only `-open` lets new friends in. `potato host -open` skips
-approval and lets in anyone with the invite, at most 256 a run (you can
-still `kick`, but a kick blocks one key: someone holding the invite can come
+approval and lets in anyone with the invite, up to 256 guests you haven't
+approved or kicked; past that, newcomers are turned away until a kick makes
+room (you can still `kick`, but a kick blocks one key: someone holding the invite can come
 back with another, so start a new share or take a new identity with `-new` to
 shut them out).
 

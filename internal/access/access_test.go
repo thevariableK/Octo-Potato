@@ -364,6 +364,21 @@ func TestOpenGuestsNeverForgotten(t *testing.T) {
 	if s.OpenRefused() != 0 {
 		t.Fatal("OpenRefused didn't reset")
 	}
+
+	// A kick made room for one more; past it, a newcomer asking again
+	// and again is counted once.
+	if !s.Allow(key.NewNode().Public()) {
+		t.Fatal("a kick didn't make room")
+	}
+	late := key.NewNode().Public()
+	for range 5 {
+		if s.Allow(late) {
+			t.Fatal("a newcomer got in past the cap")
+		}
+	}
+	if n := s.OpenRefused(); n != 1 {
+		t.Fatalf("one newcomer asking 5 times counted %d times", n)
+	}
 }
 
 // A key whose ID starts like a friend's can't be approved by the
@@ -389,5 +404,43 @@ func TestApproveNeedsWholeID(t *testing.T) {
 	}
 	if s.Allow(twin) {
 		t.Fatal("the twin got in")
+	}
+
+	// Nor once the host has denied the twin.
+	if _, err := s.Block(ID(twin)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Approve(prefix, ""); err == nil {
+		t.Fatal("a shortened ID let the blocked twin in")
+	}
+	if _, err := s.Approve(ID(twin), ""); err != nil {
+		t.Fatalf("the whole ID didn't: %v", err)
+	}
+
+	// A kicked friend comes back by name, but not by a shortened ID.
+	pal := key.NewNode().Public()
+	s.Allow(pal)
+	if _, err := s.Approve(ID(pal), "Pal"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Block("pal"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Approve(ID(pal)[:6], ""); err == nil {
+		t.Fatal("a shortened ID let a blocked friend in")
+	}
+	if _, err := s.Approve("PAL", ""); err != nil {
+		t.Fatalf("a blocked friend can't be let back in by name: %v", err)
+	}
+
+	// An -open guest needs the whole ID too.
+	open, _ := Load("", true, nil)
+	guest := key.NewNode().Public()
+	open.Allow(guest)
+	if _, err := open.Approve(ID(guest)[:6], "Guest"); err == nil {
+		t.Fatal("a shortened ID approved an -open guest")
+	}
+	if _, err := open.Approve(ID(guest), "Guest"); err != nil {
+		t.Fatal(err)
 	}
 }
