@@ -98,6 +98,16 @@ func TestOpenMode(t *testing.T) {
 	if s.Allow(k) {
 		t.Fatal("kicked client readmitted in open mode")
 	}
+	if !s.Blocked(k) {
+		t.Fatal("kicked client isn't blocked")
+	}
+	other := key.NewNode().Public()
+	if s.Allow(other); s.Blocked(other) {
+		t.Fatal("an -open guest is blocked")
+	}
+	if s.Blocked(key.NewNode().Public()) {
+		t.Fatal("someone unlisted is blocked")
+	}
 }
 
 func TestLookupAmbiguous(t *testing.T) {
