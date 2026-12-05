@@ -325,7 +325,8 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		guests()
 	}
 
-	h := &forward.HostTarget{Addr: target, TCPPorts: tcpPorts, UDPPorts: udpPorts, Logf: log.Printf, Admit: store.Admitted}
+	h := &forward.HostTarget{Addr: target, TCPPorts: tcpPorts, UDPPorts: udpPorts, Logf: log.Printf,
+		Admit: func(k key.NodePublic) bool { return !store.Blocked(k) }}
 	s := &tailcat.Server{Logf: tunnelLogf(*verbose), UDPIdleTimeout: udpIdle, AllowClient: store.Allow}
 	h.Peer = s.PeerKey
 	h.Configure(s)
@@ -468,7 +469,7 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		}()
 	}
 
-	var lastOversize, lastRefused uint64
+	var lastOversize, lastTCPRefused, lastUDPRefused uint64
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for {
@@ -479,11 +480,11 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			logPeers(s, store, ev)
 			// A kick racing a new connection can leave it open: close it.
 			h.CloseUnadmitted()
-			if n := h.Refused(); n > lastRefused {
-				lim := forward.DefaultLimits
-				log.Printf("refused %d connections or flows in the last 30s: from someone kicked, or past the limits (%d TCP and %d UDP per friend, %d and %d in all)",
-					n-lastRefused, lim.TCPPerPeer, lim.UDPPerPeer, lim.TCP, lim.UDP)
-				lastRefused = n
+			if tcp, udp := h.Refused(); tcp > lastTCPRefused || udp > lastUDPRefused {
+				lim := h.EffectiveLimits()
+				log.Printf("refused %d TCP connections and %d UDP packets in the last 30s: from someone kicked, or past the limits (%d TCP connections and %d UDP flows per friend, %d and %d in all)",
+					tcp-lastTCPRefused, udp-lastUDPRefused, lim.TCPPerPeer, lim.UDPPerPeer, lim.TCP, lim.UDP)
+				lastTCPRefused, lastUDPRefused = tcp, udp
 			}
 			if n := store.Suppressed(); n > 0 {
 				log.Printf("%d more join requests weren't announced (rate limit); type `list` to see them", n)

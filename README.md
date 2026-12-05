@@ -120,8 +120,10 @@ approval and lets in anyone with the invite (you can still `kick`).
 
 Each friend can hold at most 256 TCP connections and 64 UDP flows open to
 the game server (2048 and 1024 for everyone together), so one friend can't
-use up the host's ports; past that, new ones are refused, and the host logs
-how many every 30 seconds.
+use up the host's ports. A friend at the UDP limit gets a new flow in place
+of one that has been quiet for a minute; anything else past a limit is
+refused, and the host logs how much every 30 seconds. `deny` and `block`
+close a connected friend's connections as `kick` does.
 
 **Saved shares.** To host more than one thing, or to restart without retyping
 ports, give the share a name:

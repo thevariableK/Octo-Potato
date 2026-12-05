@@ -157,8 +157,8 @@ func TestKickClosesConnections(t *testing.T) {
 	if host[k] || len(srv.disconnected) != 1 {
 		t.Fatal("kick didn't disconnect the friend and close their connections")
 	}
-	if store.Admitted(k) {
-		t.Fatal("a kicked friend is still admitted")
+	if !store.Blocked(k) {
+		t.Fatal("a kicked friend isn't blocked")
 	}
 }
 

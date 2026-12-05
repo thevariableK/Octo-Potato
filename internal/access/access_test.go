@@ -87,20 +87,15 @@ func TestOpenMode(t *testing.T) {
 	if s.Allow(k) {
 		t.Fatal("kicked client readmitted in open mode")
 	}
-	if s.Admitted(k) {
-		t.Fatal("kicked client still admitted")
-	}
-	if s.Admitted(key.NewNode().Public()) {
-		t.Fatal("a stranger is admitted")
+	if !s.Blocked(k) {
+		t.Fatal("kicked client isn't blocked")
 	}
 	other := key.NewNode().Public()
-	if s.Allow(other); !s.Admitted(other) {
-		t.Fatal("an -open guest isn't admitted")
+	if s.Allow(other); s.Blocked(other) {
+		t.Fatal("an -open guest is blocked")
 	}
-	closed, _ := Load("", false, nil)
-	closed.Allow(other)
-	if closed.Admitted(other) {
-		t.Fatal("a pending client is admitted")
+	if s.Blocked(key.NewNode().Public()) {
+		t.Fatal("someone unlisted is blocked")
 	}
 }
 

@@ -35,12 +35,12 @@ type HostTarget struct {
 	Logf     Logf
 
 	// Peer, if set, says which client a tunnel connection comes from
-	// (tailcat.Server.PeerKey), and Admit whether that client may use
-	// the service now. Each connection and flow is then checked when it
+	// (tailcat.Server.PeerKey), and Admit whether that client may still
+	// use the service. Each connection and flow is then checked when it
 	// opens, counted against the limits below, and closed by ClosePeer
 	// when the host kicks its client. tailcat asks about a client only
-	// when it first connects, so this is what keeps a kicked or blocked
-	// client's open connections from carrying on.
+	// when it first connects, so this is what keeps a kicked client's
+	// open connections from carrying on.
 	Peer  func(net.Addr) (key.NodePublic, bool)
 	Admit func(key.NodePublic) bool
 	// Limits bounds what clients hold open; zero fields take the
@@ -49,7 +49,8 @@ type HostTarget struct {
 
 	oversize       atomic.Uint64
 	oversizeWarned atomic.Bool
-	refused        atomic.Uint64
+	refusedTCP     atomic.Uint64
+	refusedUDP     atomic.Uint64
 	dialFailed     atomic.Int64 // unix seconds of the last dial failure logged
 
 	mu    sync.Mutex
@@ -70,8 +71,10 @@ type Limits struct {
 // flow or two per player, and a browser a few dozen connections.
 var DefaultLimits = Limits{TCPPerPeer: 256, TCP: 2048, UDPPerPeer: 64, UDP: 1024}
 
-func (l Limits) orDefault() Limits {
-	d := DefaultLimits
+// EffectiveLimits are the limits in force: Limits, with defaults for
+// zero fields.
+func (h *HostTarget) EffectiveLimits() Limits {
+	l, d := h.Limits, DefaultLimits
 	if l.TCPPerPeer > 0 {
 		d.TCPPerPeer = l.TCPPerPeer
 	}
@@ -87,43 +90,67 @@ func (l Limits) orDefault() Limits {
 	return d
 }
 
+// flowIdleEvict is how long a client's least recently used UDP flow must
+// have been quiet for a new flow to replace it at the client's limit.
+// Flows otherwise last until the tunnel's idle timeout, which is long, so
+// an app that opens a new socket now and then would reach the limit.
+var flowIdleEvict = time.Minute
+
 // peerConns are the connections and flows a client has open.
 type peerConns struct {
-	tcp, udp map[io.Closer]struct{}
+	tcp, udp map[*link]struct{}
 }
 
-func (p *peerConns) set(udp bool) map[io.Closer]struct{} {
+func (p *peerConns) set(udp bool) map[*link]struct{} {
 	if udp {
 		if p.udp == nil {
-			p.udp = map[io.Closer]struct{}{}
+			p.udp = map[*link]struct{}{}
 		}
 		return p.udp
 	}
 	if p.tcp == nil {
-		p.tcp = map[io.Closer]struct{}{}
+		p.tcp = map[*link]struct{}{}
 	}
 	return p.tcp
 }
 
-// admit checks a new connection or flow c from remote, and records it
+// admit checks a new connection or flow l from remote, and records it
 // until release. ok is false if it may not be served: its client is
-// unknown or not admitted, or it is past a limit.
-func (h *HostTarget) admit(c io.Closer, remote net.Addr, udp bool) (release func(), ok bool) {
+// unknown or no longer admitted, or it is past a limit. At a client's own
+// UDP limit, the client's least recently used flow is closed to make room
+// if it has been quiet for flowIdleEvict.
+func (h *HostTarget) admit(l *link, remote net.Addr, udp bool) (release func(), ok bool) {
 	if h.Peer == nil {
 		return func() {}, true
 	}
-	k, known := h.Peer(remote)
-	if !known || (h.Admit != nil && !h.Admit(k)) {
-		h.refused.Add(1)
+	refuse := func() (func(), bool) {
+		if udp {
+			h.refusedUDP.Add(1)
+		} else {
+			h.refusedTCP.Add(1)
+		}
 		return nil, false
 	}
-	lim := h.Limits.orDefault()
+	k, known := h.Peer(remote)
+	if !known {
+		return refuse()
+	}
+	lim := h.EffectiveLimits()
 	perPeer, all := lim.TCPPerPeer, lim.TCP
 	if udp {
 		perPeer, all = lim.UDPPerPeer, lim.UDP
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// Asked under h.mu: a kick blocks the client before ClosePeer takes
+	// h.mu, so either this sees the block or ClosePeer sees l.
+	if h.Admit != nil && !h.Admit(k) {
+		return refuse()
+	}
+	every := h.total.set(udp)
+	if len(every) >= all {
+		return refuse()
+	}
 	if h.open == nil {
 		h.open = map[key.NodePublic]*peerConns{}
 	}
@@ -132,21 +159,38 @@ func (h *HostTarget) admit(c io.Closer, remote net.Addr, udp bool) (release func
 		p = &peerConns{}
 		h.open[k] = p
 	}
-	mine, every := p.set(udp), h.total.set(udp)
-	if len(mine) >= perPeer || len(every) >= all {
-		h.refused.Add(1)
-		return nil, false
+	mine := p.set(udp)
+	if len(mine) >= perPeer {
+		old := leastRecent(mine)
+		if !udp || old == nil || time.Since(old.lastUsed()) < flowIdleEvict {
+			return refuse()
+		}
+		delete(mine, old)
+		delete(every, old)
+		go old.Close() // not under h.mu
 	}
-	mine[c], every[c] = struct{}{}, struct{}{}
+	l.touch()
+	mine[l], every[l] = struct{}{}, struct{}{}
 	return func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		delete(mine, c)
-		delete(every, c)
+		delete(mine, l)
+		delete(every, l)
 		if p := h.open[k]; p != nil && len(p.tcp) == 0 && len(p.udp) == 0 {
 			delete(h.open, k)
 		}
 	}, true
+}
+
+// leastRecent is the link in links used longest ago.
+func leastRecent(links map[*link]struct{}) *link {
+	var old *link
+	for l := range links {
+		if old == nil || l.last.Load() < old.last.Load() {
+			old = l
+		}
+	}
+	return old
 }
 
 // link is one proxied connection or flow: the tunnel side, then the game
@@ -156,7 +200,13 @@ type link struct {
 	mu     sync.Mutex
 	cs     []io.Closer
 	closed bool
+	last   atomic.Int64 // unix nanoseconds of the last packet, for flows
 }
+
+func newLink(c io.Closer) *link { return &link{cs: []io.Closer{c}} }
+
+func (l *link) touch()              { l.last.Store(time.Now().UnixNano()) }
+func (l *link) lastUsed() time.Time { return time.Unix(0, l.last.Load()) }
 
 func (l *link) Close() error {
 	l.mu.Lock()
@@ -187,45 +237,48 @@ func (l *link) add(c io.Closer) bool {
 func (h *HostTarget) ClosePeer(k key.NodePublic) bool {
 	h.mu.Lock()
 	p := h.open[k]
-	var cs []io.Closer
+	var ls []*link
 	if p != nil {
-		for c := range p.tcp {
-			cs = append(cs, c)
+		for l := range p.tcp {
+			ls = append(ls, l)
 		}
-		for c := range p.udp {
-			cs = append(cs, c)
+		for l := range p.udp {
+			ls = append(ls, l)
 		}
 	}
 	h.mu.Unlock()
-	for _, c := range cs {
-		c.Close()
+	for _, l := range ls {
+		l.Close()
 	}
-	return len(cs) > 0
+	return len(ls) > 0
 }
 
 // CloseUnadmitted closes the connections of every client Admit now
-// refuses, for a periodic sweep: a kick racing a client's connection can
-// otherwise leave it served.
+// refuses, as a periodic backstop for ClosePeer.
 func (h *HostTarget) CloseUnadmitted() {
 	if h.Admit == nil {
 		return
 	}
 	h.mu.Lock()
-	var gone []key.NodePublic
+	var ks []key.NodePublic
 	for k := range h.open {
-		gone = append(gone, k)
+		ks = append(ks, k)
 	}
 	h.mu.Unlock()
-	for _, k := range gone {
+	for _, k := range ks {
 		if !h.Admit(k) {
 			h.ClosePeer(k)
 		}
 	}
 }
 
-// Refused reports how many connections and flows were refused: from a
-// client not admitted, or past a limit.
-func (h *HostTarget) Refused() uint64 { return h.refused.Load() }
+// Refused reports how many TCP connections, and UDP datagrams opening a
+// flow, were refused: from a client not admitted, or past a limit. A
+// client whose flow is refused tries again with its next datagram, so
+// udp counts datagrams, not flows.
+func (h *HostTarget) Refused() (tcp, udp uint64) {
+	return h.refusedTCP.Load(), h.refusedUDP.Load()
+}
 
 // logDialFailure logs a failure to reach the game server, at most once a
 // second: a burst of new flows to a stopped server would flood the log.
@@ -264,7 +317,7 @@ func (h *HostTarget) OnTCP(port uint16) func(net.Conn) {
 	}
 	target := netip.AddrPortFrom(h.Addr, port).String()
 	return func(c net.Conn) {
-		l := &link{cs: []io.Closer{c}}
+		l := newLink(c)
 		release, ok := h.admit(l, c.RemoteAddr(), false)
 		if !ok {
 			c.Close()
@@ -291,7 +344,7 @@ func (h *HostTarget) OnUDP(port uint16) func(tailcat.ConnPacketConn) {
 	}
 	target := net.UDPAddrFromAddrPort(netip.AddrPortFrom(h.Addr, port))
 	return func(c tailcat.ConnPacketConn) {
-		l := &link{cs: []io.Closer{c}}
+		l := newLink(c)
 		release, ok := h.admit(l, c.RemoteAddr(), true)
 		if !ok {
 			c.Close()
@@ -307,7 +360,7 @@ func (h *HostTarget) OnUDP(port uint16) func(tailcat.ConnPacketConn) {
 		if !l.add(up) {
 			return // closed meanwhile
 		}
-		proxyPackets(c, up, func(n int) {
+		proxyPackets(c, up, l.touch, func(n int) {
 			if h.oversizeWarned.CompareAndSwap(false, true) {
 				h.Logf("udp %d: game server %s", port, OversizeHint(n))
 			}
@@ -327,8 +380,8 @@ const maxPayload = tailcat.MaxUDPPayload
 
 // proxyPackets is tailcat.ProxyPacketConns, except datagrams from game too
 // big for the tunnel are dropped and reported via oversize instead of
-// vanishing inside it.
-func proxyPackets(tunnel, game tailcat.ConnPacketConn, oversize func(n int)) {
+// vanishing inside it. used, if set, is called for each datagram.
+func proxyPackets(tunnel, game tailcat.ConnPacketConn, used func(), oversize func(n int)) {
 	done := make(chan struct{}, 2)
 	pump := func(dst, src tailcat.ConnPacketConn, check bool) {
 		defer func() { done <- struct{}{} }()
@@ -337,6 +390,9 @@ func proxyPackets(tunnel, game tailcat.ConnPacketConn, oversize func(n int)) {
 			n, err := src.Read(buf)
 			if err != nil {
 				return
+			}
+			if used != nil {
+				used()
 			}
 			if check && n > maxPayload {
 				oversize(n)

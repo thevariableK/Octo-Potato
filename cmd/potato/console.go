@@ -38,8 +38,10 @@ type kicker struct {
 }
 
 func (k kicker) DisconnectClient(c key.NodePublic) bool {
-	cut := k.srv.DisconnectClient(c)
+	// Connections first, while the tunnel can still carry their close to
+	// the friend's side.
 	closed := k.host.ClosePeer(c)
+	cut := k.srv.DisconnectClient(c)
 	return cut || closed
 }
 
