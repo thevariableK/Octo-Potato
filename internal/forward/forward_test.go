@@ -14,6 +14,7 @@ import (
 
 	"github.com/tailscale/tailcat"
 	"tailscale.com/tstest/integration"
+	"tailscale.com/types/key"
 )
 
 var loopback = netip.MustParseAddr("127.0.0.1")
@@ -176,8 +177,16 @@ func TestEndToEnd(t *testing.T) {
 	udpPort := uint16(udpTarget.LocalAddr().(*net.UDPAddr).Port)
 	tcpPort := uint16(tcpTarget.Addr().(*net.TCPAddr).Port)
 
-	h := &HostTarget{Addr: loopback, TCPPorts: []uint16{tcpPort}, UDPPorts: []uint16{udpPort}, Logf: t.Logf}
+	// Admit lets the client in until kicked, and records who it is.
+	var kicked atomic.Bool
+	var client atomic.Value
+	h := &HostTarget{Addr: loopback, TCPPorts: []uint16{tcpPort}, UDPPorts: []uint16{udpPort}, Logf: t.Logf,
+		Admit: func(k key.NodePublic) bool {
+			client.Store(k)
+			return !kicked.Load()
+		}}
 	s := &tailcat.Server{Region: reg, Logf: func(string, ...any) {}}
+	h.Peer = s.PeerKey
 	h.Configure(s)
 	// Count hook calls for unshared ports: the packet filter should stop
 	// them before they ever reach a handler.
@@ -281,5 +290,136 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if n := strays.Load(); n != 0 {
 		t.Errorf("%d probes to unshared ports reached the handlers; packet filter not applied", n)
+	}
+
+	// A kick closes what the client has open, and refuses anything new.
+	k, _ := client.Load().(key.NodePublic)
+	if k.IsZero() {
+		t.Fatal("Admit never asked about the client")
+	}
+	kicked.Store(true)
+	if !h.ClosePeer(k) {
+		t.Fatal("ClosePeer found nothing open")
+	}
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Fatal("the kicked client's TCP connection stayed open")
+	}
+	refused := h.Refused()
+	again, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	again.SetDeadline(time.Now().Add(10 * time.Second))
+	io.WriteString(again, "GET /fika")
+	if _, err := again.Read(make([]byte, 1)); err == nil {
+		t.Fatal("a kicked client opened a new TCP connection")
+	}
+	late := listenUDP(t)
+	late.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for range 5 {
+		late.WriteTo([]byte("late"), local.LocalAddr())
+	}
+	if _, _, err := late.ReadFrom(make([]byte, 64)); err == nil {
+		t.Fatal("a kicked client's UDP reached the game server")
+	}
+	if h.Refused() <= refused {
+		t.Fatal("refusals weren't counted")
+	}
+}
+
+// fakeConn is an io.Closer that records being closed.
+type fakeConn struct{ closed atomic.Bool }
+
+func (c *fakeConn) Close() error { c.closed.Store(true); return nil }
+
+// The limits cap each client and all of them together, a release makes
+// room, and ClosePeer and CloseUnadmitted close what a client has open.
+func TestHostLimits(t *testing.T) {
+	a, b := key.NewNode().Public(), key.NewNode().Public()
+	addrA, addrB := &net.TCPAddr{Port: 1}, &net.TCPAddr{Port: 2}
+	var blocked sync.Map
+	h := &HostTarget{
+		Peer: func(r net.Addr) (key.NodePublic, bool) {
+			switch r {
+			case addrA:
+				return a, true
+			case addrB:
+				return b, true
+			}
+			return key.NodePublic{}, false
+		},
+		Admit:  func(k key.NodePublic) bool { _, no := blocked.Load(k); return !no },
+		Limits: Limits{TCPPerPeer: 2, TCP: 3, UDPPerPeer: 1, UDP: 1},
+	}
+	admit := func(r net.Addr, udp bool) (*fakeConn, func(), bool) {
+		c := &fakeConn{}
+		release, ok := h.admit(c, r, udp)
+		return c, release, ok
+	}
+
+	if _, _, ok := admit(&net.TCPAddr{Port: 3}, false); ok {
+		t.Fatal("a connection from an unknown client was admitted")
+	}
+	a1, releaseA1, ok1 := admit(addrA, false)
+	_, _, ok2 := admit(addrA, false)
+	if !ok1 || !ok2 {
+		t.Fatal("a client's first connections were refused")
+	}
+	if _, _, ok := admit(addrA, false); ok {
+		t.Fatal("a client went past its own limit")
+	}
+	if _, _, ok := admit(addrB, false); !ok {
+		t.Fatal("another client was refused below the limits")
+	}
+	if _, _, ok := admit(addrB, false); ok {
+		t.Fatal("clients went past the limit for all of them")
+	}
+	releaseA1()
+	if _, _, ok := admit(addrB, false); !ok {
+		t.Fatal("a closed connection didn't make room")
+	}
+	if a1.closed.Load() {
+		t.Fatal("a released connection was closed")
+	}
+	// UDP flows are counted apart from TCP.
+	flow, _, ok := admit(addrA, true)
+	if !ok {
+		t.Fatal("a UDP flow was refused below its limit")
+	}
+	if _, _, ok := admit(addrB, true); ok {
+		t.Fatal("flows went past the limit for all of them")
+	}
+	if h.Refused() != 4 {
+		t.Fatalf("Refused = %d, want 4", h.Refused())
+	}
+
+	if !h.ClosePeer(a) || !flow.closed.Load() {
+		t.Fatal("ClosePeer didn't close a's flow")
+	}
+	if h.ClosePeer(key.NewNode().Public()) {
+		t.Fatal("ClosePeer closed something for a stranger")
+	}
+
+	blocked.Store(b, true)
+	h.CloseUnadmitted()
+	h.mu.Lock()
+	for c := range h.open[b].tcp {
+		if !c.(*fakeConn).closed.Load() {
+			t.Error("CloseUnadmitted left a blocked client's connection open")
+		}
+	}
+	h.mu.Unlock()
+	if _, _, ok := admit(addrB, false); ok {
+		t.Fatal("a blocked client opened a connection")
+	}
+
+	// Without Peer, nothing is checked or counted.
+	free := &HostTarget{Limits: Limits{TCPPerPeer: 1, TCP: 1}}
+	for range 3 {
+		if _, ok := free.admit(&fakeConn{}, addrA, false); !ok {
+			t.Fatal("a HostTarget without Peer refused a connection")
+		}
 	}
 }

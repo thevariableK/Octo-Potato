@@ -325,9 +325,11 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		guests()
 	}
 
-	h := &forward.HostTarget{Addr: target, TCPPorts: tcpPorts, UDPPorts: udpPorts, Logf: log.Printf}
+	h := &forward.HostTarget{Addr: target, TCPPorts: tcpPorts, UDPPorts: udpPorts, Logf: log.Printf, Admit: store.Admitted}
 	s := &tailcat.Server{Logf: tunnelLogf(*verbose), UDPIdleTimeout: udpIdle, AllowClient: store.Allow}
+	h.Peer = s.PeerKey
 	h.Configure(s)
+	kick := kicker{srv: s, host: h}
 
 	keys, keyPath := hs.keys, hs.keyFile
 	if keyPath != "" {
@@ -416,7 +418,7 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	ev.emit(newGuests(store))
 
 	if ev == nil {
-		go runConsole(in, out, store, s, *open, guests)
+		go runConsole(in, out, store, kick, *open, guests)
 	} else {
 		// stdin closing stops the host (see commands above): unlike
 		// killing the process, that lets it close the tunnel, release the
@@ -443,7 +445,7 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 					if !ok {
 						return
 					}
-					runEventsCommand(line, store, s, ev, out, guests)
+					runEventsCommand(line, store, kick, ev, out, guests)
 				}
 			}
 		}()
@@ -466,7 +468,7 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		}()
 	}
 
-	var lastOversize uint64
+	var lastOversize, lastRefused uint64
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for {
@@ -475,6 +477,14 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			return nil
 		case <-t.C:
 			logPeers(s, store, ev)
+			// A kick racing a new connection can leave it open: close it.
+			h.CloseUnadmitted()
+			if n := h.Refused(); n > lastRefused {
+				lim := forward.DefaultLimits
+				log.Printf("refused %d connections or flows in the last 30s: from someone kicked, or past the limits (%d TCP and %d UDP per friend, %d and %d in all)",
+					n-lastRefused, lim.TCPPerPeer, lim.UDPPerPeer, lim.TCP, lim.UDP)
+				lastRefused = n
+			}
 			if n := store.Suppressed(); n > 0 {
 				log.Printf("%d more join requests weren't announced (rate limit); type `list` to see them", n)
 				guests()
