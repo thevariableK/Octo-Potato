@@ -52,6 +52,13 @@ Building from source instead: `go build ./cmd/potato` (Go 1.27.4 or newer,
 as `go.mod` requires). It builds on Linux too, but one-click links and
 clipboard copy are Windows-only so far.
 
+Release and CI builds first build in each program's icon and version
+details, which Explorer, the taskbar, the window and notifications show:
+`go run ./scripts/winres -o cmd/potato-ui/rsrc_windows_amd64.syso
+-description Potato -file potato-ui.exe` writes the companion's (and
+likewise for `cmd/potato`). A build without them works, with Windows'
+generic icon.
+
 To release, tag a commit that is on `main` and passed the
 [field test](docs/field-test.md), and push only that tag:
 `git tag v0.1.0 && git push origin v0.1.0`. The

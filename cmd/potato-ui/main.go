@@ -19,6 +19,7 @@ import (
 
 	_ "github.com/thevariableK/Octo-Potato/internal/dllsearch"
 	invitepkg "github.com/thevariableK/Octo-Potato/internal/invite"
+	"github.com/thevariableK/Octo-Potato/internal/potatoicon"
 	"github.com/thevariableK/Octo-Potato/internal/protocol"
 	"github.com/thevariableK/Octo-Potato/internal/settings"
 )
@@ -298,9 +299,14 @@ func main() {
 		return true
 	}
 
+	// The window's icon comes from the icon built into the executable
+	// (scripts/winres, run by release and CI builds). A build without one
+	// still gets this.
+	windowIcon, _ := potatoicon.PNG(256)
 	app := application.New(application.Options{
 		Name:        "Potato",
 		Description: "Friend-hosted game tunnel companion",
+		Icon:        windowIcon,
 		Assets: application.AssetOptions{
 			Handler: application.BundledAssetFileServer(uiAssets),
 		},

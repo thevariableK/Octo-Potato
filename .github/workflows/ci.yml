@@ -82,6 +82,14 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+      - name: icon and version details
+        # scripts/winres writes each program's Windows resources, which go
+        # build links in: the icon Explorer, the taskbar, the window and
+        # notifications show, and the details Task Manager shows.
+        run: |
+          go run ./scripts/winres -o cmd/potato/rsrc_windows_amd64.syso -description "Potato command line" -file potato.exe -version "ci-${{ github.sha }}"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go run ./scripts/winres -o cmd/potato-ui/rsrc_windows_amd64.syso -description "Potato" -file potato-ui.exe -version "ci-${{ github.sha }}"
       - name: build potato.exe and potato-ui.exe
         env:
           CGO_ENABLED: "0"
