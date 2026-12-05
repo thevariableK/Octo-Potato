@@ -206,13 +206,23 @@ var (
 		application.PermissionNotifications: application.PermissionDeny,
 		application.PermissionClipboardRead: application.PermissionDeny,
 	}
+	// Every kind WebView2 knows of, so none is granted or asks: past
+	// ClipboardRead they are multiple downloads, file access, autoplay,
+	// local fonts, MIDI system-exclusive messages and window management.
 	denyAllWebView2 = map[application.CoreWebView2PermissionKind]application.CoreWebView2PermissionState{
-		application.CoreWebView2PermissionKindMicrophone:    application.CoreWebView2PermissionStateDeny,
-		application.CoreWebView2PermissionKindCamera:        application.CoreWebView2PermissionStateDeny,
-		application.CoreWebView2PermissionKindGeolocation:   application.CoreWebView2PermissionStateDeny,
-		application.CoreWebView2PermissionKindNotifications: application.CoreWebView2PermissionStateDeny,
-		application.CoreWebView2PermissionKindOtherSensors:  application.CoreWebView2PermissionStateDeny,
-		application.CoreWebView2PermissionKindClipboardRead: application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKindUnknownPermission: application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKindMicrophone:        application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKindCamera:            application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKindGeolocation:       application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKindNotifications:     application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKindOtherSensors:      application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKindClipboardRead:     application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKind(7):               application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKind(8):               application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKind(9):               application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKind(10):              application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKind(11):              application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKind(12):              application.CoreWebView2PermissionStateDeny,
 	}
 )
 

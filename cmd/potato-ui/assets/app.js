@@ -1,3 +1,19 @@
+// Nothing may be dropped on the window but text into the invite box: a
+// link dropped anywhere else would replace this page with the linked one,
+// which would then hear everything the backend sends the page, and a file
+// dropped even on the box would open in its place. Capturing both events
+// first, on the window, keeps any element from letting a drop through.
+// This runs before anything else, so nothing loads unguarded.
+for (const type of ['dragover', 'drop']) {
+  window.addEventListener(type, (event) => {
+    const files = Array.from(event.dataTransfer?.types ?? []).includes('Files');
+    if (!files && event.target instanceof HTMLTextAreaElement && event.target.id === 'inviteInput') return;
+    if (event.type === 'dragover' && event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+}
+
 const runtime = await import('/wails/runtime.js');
 
 const api = {
@@ -38,18 +54,6 @@ const api = {
 
 const $ = (id) => document.getElementById(id);
 
-// Nothing may be dropped on the window but text into the invite box: a
-// link dropped anywhere else would replace this page with the linked one,
-// which would then hear everything the backend sends the page. Capturing
-// both events first, on the window, keeps any element from letting a drop
-// through.
-for (const type of ['dragover', 'drop']) {
-  window.addEventListener(type, (event) => {
-    if (event.target instanceof HTMLTextAreaElement && event.target.id === 'inviteInput') return;
-    event.preventDefault();
-    event.stopPropagation();
-  }, true);
-}
 const els = {
   backdrop: $('backdrop'),
   themeSelect: $('themeSelect'),

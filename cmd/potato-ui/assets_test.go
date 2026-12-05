@@ -2,6 +2,7 @@ package main
 
 import (
 	"io/fs"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -35,6 +36,11 @@ func TestEmbeddedAssets(t *testing.T) {
 	}
 }
 
+var (
+	inlineScript  = regexp.MustCompile(`<script\b[^>]*>\s*[^<\s]`)
+	inlineHandler = regexp.MustCompile(`\son[a-z]+\s*=`)
+)
+
 // The page keeps its guards: a content security policy that runs only the
 // window's own files, and drops refused outside the invite box.
 func TestAssetGuards(t *testing.T) {
@@ -47,14 +53,20 @@ func TestAssetGuards(t *testing.T) {
 			t.Errorf("index.html lacks %q", want)
 		}
 	}
-	if strings.Contains(string(index), "<script>") || strings.Contains(string(index), " onclick=") {
+	if inlineScript.MatchString(string(index)) || inlineHandler.MatchString(string(index)) {
 		t.Error("index.html has inline script, which the policy refuses")
+	}
+	if strings.Contains(string(index), "style=") {
+		t.Error("index.html has an inline style, which the policy refuses")
 	}
 	app, err := fs.ReadFile(uiAssets, "assets/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"['dragover', 'drop']", "event.preventDefault();", "'inviteInput'"} {
+	if strings.Index(string(app), "['dragover', 'drop']") > strings.Index(string(app), "await import(") {
+		t.Error("app.js loads the runtime before guarding drops")
+	}
+	for _, want := range []string{"['dragover', 'drop']", "event.preventDefault();", "'inviteInput'", "includes('Files')"} {
 		if !strings.Contains(string(app), want) {
 			t.Errorf("app.js lacks the drop guard (%q)", want)
 		}
