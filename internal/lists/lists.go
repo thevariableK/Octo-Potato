@@ -85,3 +85,16 @@ type Launch struct {
 	// while none is. It is a path on this machine: keep it out of logs.
 	Path string `json:"path"`
 }
+
+// LauncherCleanup is `potato launcher remove -json`: what it found of
+// potato's servers in the SPT launcher's settings. It names no files.
+type LauncherCleanup struct {
+	Schema int `json:"schema"`
+	// Found says the settings were found; when false, nothing else is
+	// set.
+	Found bool `json:"found"`
+	// Servers counts potato's servers there: removed, or with DryRun,
+	// the ones that would be.
+	Servers int  `json:"servers"`
+	DryRun  bool `json:"dryRun"`
+}

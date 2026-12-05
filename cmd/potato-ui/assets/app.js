@@ -23,6 +23,8 @@ const api = {
   LaunchGame: (...args) => runtime.Call.ByName('main.PotatoService.LaunchGame', ...args),
   ChooseProgram: (...args) => runtime.Call.ByName('main.PotatoService.ChooseProgram', ...args),
   SaveFieldReport: (...args) => runtime.Call.ByName('main.PotatoService.SaveFieldReport', ...args),
+  CheckLauncher: (...args) => runtime.Call.ByName('main.PotatoService.CheckLauncher', ...args),
+  RemoveLauncherServers: (...args) => runtime.Call.ByName('main.PotatoService.RemoveLauncherServers', ...args),
   RememberLog: (...args) => runtime.Call.ByName('main.PotatoService.RememberLog', ...args),
   DismissJoinRefusal: (...args) => runtime.Call.ByName('main.PotatoService.DismissJoinRefusal', ...args),
   RefreshShares: (...args) => runtime.Call.ByName('main.PotatoService.RefreshShares', ...args),
@@ -121,6 +123,11 @@ const els = {
   chooseProgram: $('chooseProgram'),
   launchNote: $('launchNote'),
   launchError: $('launchError'),
+  launcherPanel: $('launcherPanel'),
+  launcherNote: $('launcherNote'),
+  removeLauncherServers: $('removeLauncherServers'),
+  launcherMessage: $('launcherMessage'),
+  launcherError: $('launcherError'),
   copyAccess: $('copyAccess'),
   copyAccessStatus: $('copyAccessStatus'),
   protocolStatus: $('protocolStatus'),
@@ -269,6 +276,27 @@ function renderLaunch(state) {
   els.launchError.hidden = !state.launchError;
 }
 
+// renderLauncherCleanup offers to take potato's servers out of the SPT
+// launcher, only while it holds some or a removal just reported. Errors
+// may name files: they show here, not in the log.
+function renderLauncherCleanup(state) {
+  const count = state.launcherServers || 0;
+  els.launcherPanel.hidden = !count && !state.launcherMessage && !state.launcherError;
+  if (els.launcherPanel.hidden) return;
+  const joining = activePhase(state.join?.phase);
+  els.launcherNote.hidden = !count;
+  els.launcherNote.textContent = (count === 1
+    ? `Your SPT launcher lists a server potato added for a join. Remove it once you're done with that host; joining it adds the server again.`
+    : `Your SPT launcher lists ${count} servers potato added for joins. Remove them once you're done with those hosts; joining one adds its server again.`)
+    + (joining ? ' Stop joining first.' : '');
+  els.removeLauncherServers.hidden = !count;
+  els.removeLauncherServers.disabled = !!state.launcherBusy || joining;
+  els.launcherMessage.textContent = state.launcherMessage || '';
+  els.launcherMessage.hidden = !state.launcherMessage;
+  els.launcherError.textContent = state.launcherError || '';
+  els.launcherError.hidden = !state.launcherError;
+}
+
 function renderJoinRefusal() {
   const ref = currentState?.joinRefusal;
   const shown = Boolean(ref) && els.inviteInput.value === (currentState?.invite || '');
@@ -285,7 +313,8 @@ function renderJoinRefusal() {
 function updateJoinControls() {
   const preview = currentPreview();
   const text = els.inviteInput.value;
-  els.startJoin.disabled = activePhase(currentState?.join?.phase) || !text.trim() || !preview || Boolean(preview.error);
+  els.startJoin.disabled = activePhase(currentState?.join?.phase) || !!currentState?.launcherBusy
+    || !text.trim() || !preview || Boolean(preview.error);
   // The badge vouches for the box's text only while it is the clicked link.
   els.linkBadge.hidden = !(currentState?.inviteFromLink && text === (currentState?.invite || ''));
 }
@@ -849,6 +878,7 @@ function render(state) {
   els.accessHelp.hidden = !state.join?.accessHelp;
   els.copyAccess.disabled = !state.join?.access;
   renderLaunch(state);
+  renderLauncherCleanup(state);
 
   const warnings = [state.settingsWarning, state.registrationWarning].filter(Boolean);
   els.warningBar.hidden = warnings.length === 0;
@@ -970,6 +1000,10 @@ els.retryJoin.addEventListener('click', async () => {
 // Both name the join session they were shown for.
 els.launchGame.addEventListener('click', () => {
   runAction(() => api.LaunchGame(currentState?.join?.run || 0), 'join');
+});
+els.removeLauncherServers.addEventListener('click', () => {
+  els.removeLauncherServers.disabled = true;
+  runAction(() => api.RemoveLauncherServers(), 'join');
 });
 els.chooseProgram.addEventListener('click', () => {
   runAction(() => api.ChooseProgram(currentState?.join?.run || 0), 'join');
@@ -1218,3 +1252,5 @@ try {
 }
 // The share list comes from potato itself; it arrives as a state update.
 runAction(() => api.RefreshShares(), 'host');
+// So does whether the SPT launcher holds potato's servers.
+runAction(() => api.CheckLauncher(), 'join');

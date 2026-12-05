@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	"github.com/thevariableK/Octo-Potato/internal/launcher"
+	"github.com/thevariableK/Octo-Potato/internal/lists"
 )
 
 func sptFolder(t *testing.T) (dir, settings string) {
@@ -70,7 +74,7 @@ func TestSetupLauncher(t *testing.T) {
 		t.Error("second setup rewrote the settings")
 	}
 	// remove (with flags after the subcommand) takes it back out.
-	if err := runLauncherCmd([]string{"remove", "-spt", dir}); err != nil {
+	if err := runLauncherCmd([]string{"remove", "-spt", dir}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if got := readServers(t, settings); len(got) != 0 {
@@ -151,17 +155,76 @@ func TestLauncherCmdArgs(t *testing.T) {
 		{"-spt", dir, "add"},
 		{"remove", "extra", "-spt", dir},
 	} {
-		if err := runLauncherCmd(args); err == nil {
+		if err := runLauncherCmd(args, io.Discard); err == nil {
 			t.Errorf("%q accepted", args)
 		}
 	}
-	if err := runLauncherCmd([]string{"remove", "-dry-run", "-spt", dir}); err != nil {
+	if err := runLauncherCmd([]string{"remove", "-dry-run", "-spt", dir}, io.Discard); err != nil {
 		t.Errorf("remove -dry-run: %v", err)
 	}
 	if launcher.CanDetectRunning {
 		open.Store(true)
-		if err := runLauncherCmd([]string{"remove", "-spt", dir}); err == nil {
+		if err := runLauncherCmd([]string{"remove", "-spt", dir}, io.Discard); err == nil {
 			t.Error("remove edited while the launcher was open")
 		}
+	}
+}
+
+// With -json, remove reports what it found without naming files, settings
+// that aren't found are a result, and an open launcher has its own code.
+func TestLauncherCmdJSON(t *testing.T) {
+	var open atomic.Bool
+	fakeLauncher(t, &open)
+	dir, settings := sptFolder(t)
+	for i, id := range []string{"abc1234567", "def1234567"} {
+		srv := launcherEntry(id, netip.AddrPortFrom(backend.Addr(), backend.Port()+uint16(i)))
+		if _, err := launcher.Add(settings, srv, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args ...string) (lists.LauncherCleanup, string, error) {
+		t.Helper()
+		var out bytes.Buffer
+		err := runLauncherCmd(append([]string{"remove", "-json"}, args...), &out)
+		var got lists.LauncherCleanup
+		if err == nil {
+			if jerr := json.Unmarshal(out.Bytes(), &got); jerr != nil {
+				t.Fatalf("output %q: %v", out.String(), jerr)
+			}
+		}
+		return got, out.String(), err
+	}
+	got, text, err := run("-dry-run", "-spt", dir)
+	if err != nil || got != (lists.LauncherCleanup{Schema: lists.Schema, Found: true, Servers: 2, DryRun: true}) {
+		t.Fatalf("dry run: %+v, %v", got, err)
+	}
+	if bytes.Contains([]byte(text), []byte(filepath.Base(dir))) {
+		t.Fatalf("the result names the folder: %s", text)
+	}
+	if n := len(readServers(t, settings)); n != 2 {
+		t.Fatalf("a dry run left %d servers", n)
+	}
+	if launcher.CanDetectRunning {
+		open.Store(true)
+		_, _, err := run("-spt", dir)
+		var ce *codedError
+		if !errors.As(err, &ce) || ce.Code != codeLauncherOpen {
+			t.Fatalf("with the launcher open: %v", err)
+		}
+		open.Store(false)
+	}
+	if got, _, err := run("-spt", dir); err != nil || !got.Found || got.Servers != 2 || got.DryRun {
+		t.Fatalf("remove: %+v, %v", got, err)
+	}
+	if n := len(readServers(t, settings)); n != 0 {
+		t.Fatalf("remove left %d servers", n)
+	}
+	if got, _, err := run("-dry-run", "-spt", dir); err != nil || !got.Found || got.Servers != 0 {
+		t.Fatalf("after removing: %+v, %v", got, err)
+	}
+	// Elsewhere there's nothing to find: potato.exe isn't in an SPT folder.
+	t.Chdir(t.TempDir())
+	if got, _, err := run("-dry-run"); err != nil || got.Found {
+		t.Fatalf("no SPT: %+v, %v", got, err)
 	}
 }

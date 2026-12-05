@@ -114,12 +114,21 @@ type UIState struct {
 	// LaunchBusy says a game launch or program choice is under way, and
 	// LaunchError why the last one failed. It may name files: the Join
 	// screen shows it, the log doesn't.
-	LaunchBusy  bool        `json:"launchBusy"`
-	LaunchError string      `json:"launchError,omitempty"`
-	SharesBusy  bool        `json:"sharesBusy"`
-	SharesNote  string      `json:"sharesNote,omitempty"`
-	Apps        []AppOption `json:"apps"`
-	Join        TunnelState `json:"join"`
+	LaunchBusy  bool   `json:"launchBusy"`
+	LaunchError string `json:"launchError,omitempty"`
+	// LauncherServers counts potato's servers in the SPT launcher beside
+	// potato.exe, which the Join screen offers to remove; 0 hides the
+	// offer. LauncherBusy says they are being removed, LauncherMessage
+	// how that went, and LauncherError why it failed, which may name
+	// files: the Join screen shows it, the log doesn't.
+	LauncherServers int         `json:"launcherServers"`
+	LauncherBusy    bool        `json:"launcherBusy"`
+	LauncherMessage string      `json:"launcherMessage,omitempty"`
+	LauncherError   string      `json:"launcherError,omitempty"`
+	SharesBusy      bool        `json:"sharesBusy"`
+	SharesNote      string      `json:"sharesNote,omitempty"`
+	Apps            []AppOption `json:"apps"`
+	Join            TunnelState `json:"join"`
 	// JoinRefusal, when set, is why potato refused the last join, until
 	// the next join, a clicked link, an invite that can't be joined, or
 	// Dismiss.
@@ -190,6 +199,9 @@ type Dependencies struct {
 	Picker   ProgramPicker
 	// Reports asks where to save a field-test report.
 	Reports ReportSaver
+	// Launcher finds and removes potato's servers in the SPT launcher;
+	// without it the Join screen doesn't offer to.
+	Launcher LauncherCleaner
 	// Notifier tells the user, outside the window, that friends ask to
 	// join; without it they see so only in the window.
 	Notifier  Notifier
@@ -246,6 +258,8 @@ type PotatoService struct {
 	noticeMu   sync.Mutex
 	notice     *waitingNotice
 	noticeBusy bool
+	// launcherMu runs one look at the SPT launcher at a time.
+	launcherMu sync.Mutex
 	// joinPath is what the join's latest direct or relayed report says,
 	// for when forwarding starts.
 	joinPath string
@@ -1086,6 +1100,11 @@ func (s *PotatoService) startJoin(inviteText string, retry bool) error {
 		s.mu.Unlock()
 		return errors.New("joining is already running")
 	}
+	if s.state.LauncherBusy {
+		// The join may add its server as the removal takes it out.
+		s.mu.Unlock()
+		return errors.New("wait until potato's servers are out of the SPT launcher")
+	}
 	if retry && (s.state.JoinRefusal == nil || !s.state.JoinRefusal.Retry || s.state.Invite != inviteText) {
 		s.mu.Unlock()
 		return errors.New("the invite changed; press Join server to join the one shown")
@@ -1101,6 +1120,7 @@ func (s *PotatoService) startJoin(inviteText string, retry bool) error {
 	s.joinCommands, s.joinAcks, s.joinGame = 0, map[string]chan *stream.Ack{}, ""
 	// A launch for an earlier join no longer marks this one.
 	s.launchRun, s.state.LaunchBusy, s.state.LaunchError = 0, false, ""
+	s.state.LauncherMessage, s.state.LauncherError = "", ""
 	s.state.JoinRefusal = nil
 	// Still "from a link" only if it is the clicked link's text.
 	s.state.InviteFromLink = s.state.InviteFromLink && s.state.Invite == inviteText
@@ -1160,6 +1180,7 @@ func (s *PotatoService) finishJoin(id int64, stopped bool, err error) {
 	state := s.snapshotLocked()
 	s.mu.Unlock()
 	s.emit(state)
+	s.checkLauncherLater()
 }
 
 // RetryJoin joins the refused invite again, as the refusal offered.
