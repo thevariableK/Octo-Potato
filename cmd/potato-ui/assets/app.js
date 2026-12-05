@@ -771,7 +771,7 @@ function shareActionForm(share, hostActive) {
       if (action.kind === 'remove') {
         await api.RemoveShare(action.name, action.text);
       } else {
-        await api.AdoptShare(action.text);
+        await api.AdoptShare(shareName(action.text));
       }
       shareAction = null;
     } catch (err) {
@@ -789,6 +789,16 @@ function shareActionForm(share, hostActive) {
     if (document.activeElement === document.body) input.focus();
   });
   return form;
+}
+
+// shareName is a typed share name as potato wants it: lowercase, with -
+// for the spaces between words. "Hand Test" becomes "hand-test" rather
+// than a refusal; spaces at either end go, and the rest of potato's rule
+// (letters, digits, - or _, starting with a letter or digit) is left for
+// it to explain. It is applied on submit, so the field keeps what was
+// typed, an IME's text and undo included.
+function shareName(text) {
+  return text.trim().toLowerCase().replace(/\s+/g, '-');
 }
 
 function shareActionButton(text, action, hostActive) {
@@ -1046,18 +1056,6 @@ els.refreshShares.addEventListener('click', () => {
 });
 els.newShareToggle.addEventListener('click', () => showNewShare());
 els.newShareApp.addEventListener('change', showCustomPorts);
-// Share names are lowercase, with - or _ between words: type "Hand Test"
-// and get "hand-test" rather than a refusal at Create. An IME's text is
-// left alone until it is committed.
-els.newShareName.addEventListener('input', (event) => {
-  if (event.isComposing) return;
-  const input = els.newShareName;
-  const fixed = input.value.toLowerCase().replace(/ /g, '-');
-  if (fixed === input.value) return;
-  const start = input.selectionStart, end = input.selectionEnd;
-  input.value = fixed;
-  input.setSelectionRange(start, end);
-});
 els.resumeAdoption.addEventListener('click', async () => {
   els.resumeAdoption.disabled = true;
   try {
@@ -1076,9 +1074,9 @@ els.newShareForm.addEventListener('submit', async (event) => {
   els.createShare.disabled = true;
   try {
     if (els.newShareApp.value === 'custom') {
-      await api.CreateCustomShare(els.newShareName.value, els.newShareTCP.value, els.newShareUDP.value, els.newShareTarget.value);
+      await api.CreateCustomShare(shareName(els.newShareName.value), els.newShareTCP.value, els.newShareUDP.value, els.newShareTarget.value);
     } else {
-      await api.CreateShare(els.newShareName.value, els.newShareApp.value);
+      await api.CreateShare(shareName(els.newShareName.value), els.newShareApp.value);
     }
     els.newShareForm.hidden = true;
     els.newShareName.value = '';

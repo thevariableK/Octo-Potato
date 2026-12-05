@@ -263,15 +263,16 @@ func redactReport(text string, names []string) string {
 	}
 	text = hexIDPattern.ReplaceAllStringFunc(text, func(m string) string {
 		// A CI build names its commit, which is what the report is for.
-		if hex, ok := strings.CutPrefix(m, "ci-"); ok {
-			if len(hex) == 40 {
-				return m
-			}
-			return "ci-[id]"
+		hex, ci := strings.CutPrefix(m, "ci-")
+		if ci && len(hex) == 40 {
+			return m
 		}
 		// A long run of decimal digits is a count, not a digest.
-		if len(m) > 10 && strings.Trim(m, "0123456789") == "" {
+		if len(hex) > 10 && strings.Trim(hex, "0123456789") == "" {
 			return m
+		}
+		if ci {
+			return "ci-[id]"
 		}
 		return "[id]"
 	})

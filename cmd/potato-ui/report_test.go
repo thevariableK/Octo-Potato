@@ -53,6 +53,7 @@ func TestRedactReport(t *testing.T) {
 		// A CI build names its commit; anything else after "ci-" may be an ID.
 		{"potato " + ciBuild, "potato " + ciBuild},
 		{"ci-0a1b2c3d4e and xci-0a1b2c3d4e", "ci-[id] and xci-[id]"},
+		{"ci-" + strings.Repeat("ab", 32) + " and ci-12345678901", "ci-[id] and ci-12345678901"},
 	} {
 		if got := redactReport(c.in, names); got != c.want {
 			t.Errorf("redactReport(%q)\n got %q\nwant %q", c.in, got, c.want)
