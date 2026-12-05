@@ -718,3 +718,23 @@ func TestShareOfRelativeAndCase(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateOnlyShare(t *testing.T) {
+	useConfigDir(t)
+	o := shareOpts("movies", map[string]string{"app": "jellyfin"})
+	o.createOnly = true
+	h := start(t, o)
+	addGuest(t, h)
+	id := h.keys.Node.Public()
+	h.Release()
+
+	// Check the public flag and a second creation with identical settings.
+	err := runHost(t.Context(), []string{"-create-only", "-share", "movies", "-app", "jellyfin"}, strings.NewReader(""), io.Discard, io.Discard)
+	wantCode(t, err, "share-exists")
+	o.createOnly = false
+	h = start(t, o)
+	defer h.Release()
+	if h.keys.Node.Public() != id || approvedCount(h.store) != 1 {
+		t.Fatal("creation attempt changed the existing identity or guests")
+	}
+}

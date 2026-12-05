@@ -68,13 +68,13 @@ func (r *CLIProcessRunner) capture(ctx context.Context, what string, timeout tim
 	case qctx.Err() != nil:
 		return nil, &cliError{What: what, Message: fmt.Sprintf("%s didn't answer within %v", name, timeout)}
 	case runErr != nil:
-		code, msg := potatoError(errOut.Bytes())
+		code, msg := potatoError(errOut.buf.Bytes())
 		if msg == "" {
 			msg = fmt.Sprintf("%s failed (%v)", name, runErr)
 		}
 		return nil, &cliError{What: what, Code: code, Message: msg}
 	}
-	return out.Bytes(), nil
+	return out.buf.Bytes(), nil
 }
 
 // logTime and errorCode match potato's last stderr line: its log time,
@@ -563,9 +563,7 @@ func (s *PotatoService) listedLocked(name string) bool {
 // CreateShare starts hosting appID as a new saved share: its own identity,
 // invite and guest list, which Start hosting then starts.
 //
-// Until potato records the share, which it does once the start gets far
-// enough, Start hosting passes the app again: otherwise a share whose
-// first start was refused would start as plain potato's Fika ports.
+// The current selection changes only after the CLI confirms the new share is hosting.
 func (s *PotatoService) CreateShare(name, appID string) error {
 	name = strings.TrimSpace(name)
 	if !shareNamePattern.MatchString(name) {
@@ -637,17 +635,22 @@ func (s *PotatoService) createShare(opts HostOptions) error {
 	s.RefreshShares()
 	s.mu.Lock()
 	listed := s.listedLocked(opts.Share)
+	listFailed := s.state.SharesError != ""
 	s.mu.Unlock()
+	if listFailed {
+		return errors.New("couldn't check the share name; the Shares panel says why")
+	}
 	if listed {
 		return fmt.Errorf("share %q already exists: pick it in the list, or choose another name", opts.Share)
 	}
+	opts.CreateOnly = true
 	return s.startHost(opts, false)
 }
 
 // cappedBuffer keeps the first max bytes written to it (maxCapsOutput if
 // max is 0).
 type cappedBuffer struct {
-	bytes.Buffer
+	buf bytes.Buffer
 	max int
 }
 
@@ -656,8 +659,8 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	if limit == 0 {
 		limit = maxCapsOutput
 	}
-	if room := limit - b.Len(); room > 0 {
-		b.Buffer.Write(p[:min(len(p), room)])
+	if room := limit - b.buf.Len(); room > 0 {
+		b.buf.Write(p[:min(len(p), room)])
 	}
 	return len(p), nil
 }

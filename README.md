@@ -162,7 +162,7 @@ close a connected friend's connections as `kick` does.
 ports, give the share a name:
 
 ```sh
-potato host -share mygame -tcp 7777 -udp 7777   # first start saves the settings
+potato host -create-only -share mygame -tcp 7777 -udp 7777   # fails if mygame already exists
 potato host -share mygame                       # later starts repeat them
 potato shares                                   # list shares, and which are running
 potato share remove mygame                      # asks you to type the name again

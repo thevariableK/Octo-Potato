@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
@@ -16,6 +15,7 @@ func TestCustomHostArgs(t *testing.T) {
 	}{
 		{HostOptions{Share: "srv", App: "custom", TCP: "7777,7778"}, "host -events json -copy=false -share srv -app custom -tcp=7777,7778 -udp="},
 		{HostOptions{Share: "srv", App: "custom", UDP: "9000", Target: "192.168.1.20"}, "host -events json -copy=false -share srv -app custom -tcp= -udp=9000 -target=192.168.1.20"},
+		{HostOptions{Share: "tv", CreateOnly: true, App: "jellyfin"}, "host -events json -copy=false -share tv -create-only -app jellyfin"},
 		// A catalog app's ports come from its profile.
 		{HostOptions{Share: "tv", App: "jellyfin"}, "host -events json -copy=false -share tv -app jellyfin"},
 		{HostOptions{Share: "srv", App: "custom", TCP: "7777", Target: "::1", KeepGuests: "0123456789abcdef"},
@@ -62,26 +62,16 @@ func TestCreateCustomShare(t *testing.T) {
 	if err := s.CreateCustomShare(" srv ", " 7777 , 7778,7777", "", " 192.168.1.20 "); err != nil {
 		t.Fatal(err)
 	}
-	want := HostOptions{Share: "srv", App: "custom", TCP: "7777,7778", Target: "192.168.1.20"}
-	if r.hostOpts != want || s.State().HostShare != "srv" {
-		t.Fatalf("new share: %+v, hosting %q", r.hostOpts, s.State().HostShare)
+	want := HostOptions{Share: "srv", CreateOnly: true, App: "custom", TCP: "7777,7778", Target: "192.168.1.20"}
+	if r.hostOpts != want || s.State().HostShare != "" {
+		t.Fatalf("pending create: %+v, selected %q", r.hostOpts, s.State().HostShare)
 	}
-	// Refused before potato recorded it: Keep access and Start hosting
-	// pass the same ports again.
-	change := stream.AudienceChange{Share: "srv", Approved: []string{}, Blocked: []string{}, Digest: "0123456789abcdef"}
-	r.hostEvent(&stream.Stopped{Type: stream.TypeStopped, Error: &stream.Error{Code: "audience-change", Message: "asks", Details: details(t, change)}})
-	r.hostProc.waitCh <- errors.New("exit status 1")
-	waitFor(t, "the refusal", func() bool { return s.State().HostRefusal != nil })
-	keep := want
-	keep.KeepGuests = change.Digest
-	if err := s.KeepAccessAndStart(); err != nil || r.hostOpts != keep {
-		t.Fatalf("keep access: %+v, %v", r.hostOpts, err)
+	r.hostEvent(hostingEvent(testInvite(t)))
+	if s.State().HostShare != "srv" {
+		t.Fatal("created share was not selected after hosting")
 	}
 	stopRun(t, r, s)
-	if err := s.StartHost(); err != nil || r.hostOpts != want {
-		t.Fatalf("restart: %+v, %v", r.hostOpts, err)
-	}
-	stopRun(t, r, s)
+	want.CreateOnly = false
 
 	// Listed from its key alone, before its record is written, it still
 	// gets its ports.

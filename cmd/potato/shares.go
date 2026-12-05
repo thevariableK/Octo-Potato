@@ -134,6 +134,7 @@ type hostOpts struct {
 	set              map[string]bool // flags given on the command line
 	keyFile, friends string
 	share            string
+	createOnly       bool
 	// app is -app: an ID from the catalog, or "custom". Empty when not
 	// given: a saved share keeps its app, anything else is custom.
 	app  string
@@ -261,6 +262,9 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 		}
 	}
 	hs := &hostSetup{share: o.share}
+	if o.createOnly && o.share == "" {
+		return nil, errors.New("host: -create-only needs a named share")
+	}
 	legacy := false
 	switch {
 	case o.share != "":
@@ -310,6 +314,15 @@ func prepareHost(o hostOpts) (_ *hostSetup, err error) {
 	}
 
 	// Under the lock, so an adoption can't move the identity meanwhile.
+	if o.createOnly {
+		_, err := os.Lstat(shareDir(o.share))
+		switch {
+		case err == nil:
+			return nil, &codedError{Code: "share-exists", Msg: fmt.Sprintf("share %q already exists: select it or choose a new name", o.share)}
+		case !errors.Is(err, os.ErrNotExist):
+			return nil, err
+		}
+	}
 	defaultIdentity := isDefaultKeyFile(hs.keyFile)
 	// -key-file into a share's folder is that share, for an adoption too.
 	clearMarker, err := checkAdoption(defaultIdentity, cmp.Or(o.share, shareOf(hs.keyFile)), o.mode == keysNew)

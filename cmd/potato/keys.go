@@ -43,73 +43,49 @@ type clientKey struct {
 // missing. Unlike the host key there is no backup: losing it only means
 // asking the host to approve the new ID.
 func loadOrCreateClientKey(path string) (key.NodePrivate, error) {
-	return loadOrCreateClientKeyTry(path, 3)
-}
-
-// loadOrCreateClientKeyTry is loadOrCreateClientKey, reading the key
-// another join wrote first at most tries times: a name that exists but
-// can't be opened (a link to nothing, say) would otherwise loop.
-func loadOrCreateClientKeyTry(path string, tries int) (key.NodePrivate, error) {
-	b, err := os.ReadFile(path)
-	if err == nil {
-		var k clientKey
-		if err := json.Unmarshal(b, &k); err != nil || k.Node.IsZero() {
-			return key.NodePrivate{}, fmt.Errorf("%s is damaged; delete it to get a new ID (the host will need to approve it)", path)
-		}
-		return k.Node, nil
-	}
+	stored, err := readClientKey(path)
 	if !errors.Is(err, os.ErrNotExist) {
-		return key.NodePrivate{}, fmt.Errorf("reading %s: %w", path, err)
+		return stored, err
+	}
+	// Only first-time callers need the lock. Once held, check again for
+	// the complete key a concurrent join may just have published.
+	lock, err := takeLock(path+".lock", "the client identity")
+	if err != nil {
+		return stored, err
+	}
+	defer lock.Release()
+	stored, err = readClientKey(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		return stored, err
+	}
+	// ReadFile also reports not-exist for a dangling symlink. Preserve it.
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		if err == nil {
+			err = fmt.Errorf("%s exists but can't be read; check the client key file", path)
+		}
+		return stored, err
 	}
 	k := clientKey{Node: key.NewNode()}
-	b, err = json.MarshalIndent(k, "", "  ")
+	b, err := json.MarshalIndent(k, "", "  ")
 	if err != nil {
-		return key.NodePrivate{}, err
+		return stored, err
 	}
-	// Two joins starting together must end up with the same ID: only the
-	// first key written is kept, and the other join reads it.
-	if err := createFileAtomic(path, b); errors.Is(err, os.ErrExist) {
-		if tries <= 1 {
-			return key.NodePrivate{}, fmt.Errorf("%s exists but can't be read; delete it to get a new ID (the host will need to approve it)", path)
-		}
-		return loadOrCreateClientKeyTry(path, tries-1)
-	} else if err != nil {
-		return key.NodePrivate{}, err
+	if err := writeFileAtomic(path, b); err != nil {
+		return stored, err
 	}
 	return k.Node, nil
 }
 
-// createFileAtomic is writeFileAtomic, except that it fails with an error
-// matching os.ErrExist if path exists, so of two writers only one wins.
-// Where links aren't supported, it falls back to writeFileAtomic.
-func createFileAtomic(path string, b []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".potato-*.tmp")
+func readClientKey(path string) (key.NodePrivate, error) {
+	var k clientKey
+	b, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return k.Node, fmt.Errorf("reading %s: %w", path, err)
 	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return err
+	if err := json.Unmarshal(b, &k); err != nil || k.Node.IsZero() {
+		return key.NodePrivate{}, fmt.Errorf("%s is damaged; delete it to get a new ID (the host will need to approve it)", path)
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	err = os.Link(tmp.Name(), path)
-	switch {
-	case err == nil, errors.Is(err, os.ErrExist):
-		return err
-	case fileExists(path):
-		return os.ErrExist
-	}
-	return os.Rename(tmp.Name(), path)
+	return k.Node, nil
 }
 
 func backupPath(path string) string { return path + ".bak" }

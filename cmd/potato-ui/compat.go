@@ -93,14 +93,14 @@ func (c *compatCheck) ensure(ctx context.Context, path string, prefix []string) 
 	case runErr == nil:
 		// A CLI from before the query prints its version as text, which
 		// Parse reports as too old.
-	case errors.As(runErr, &exitErr) && exitErr.ExitCode() == 2 && out.Len() == 0:
+	case errors.As(runErr, &exitErr) && exitErr.ExitCode() == 2 && out.buf.Len() == 0:
 		// One from before `potato version` prints usage and exits 2.
 	case errors.As(runErr, &exitErr):
 		return fmt.Errorf("couldn't check %s: it failed (%v)", name, runErr)
 	default:
 		return fmt.Errorf("couldn't check %s: %v", name, innermost(runErr))
 	}
-	info, err := compat.Parse(out.Bytes())
+	info, err := compat.Parse(out.buf.Bytes())
 	if err == nil {
 		err = compat.Check(info, eventsWanted)
 	}

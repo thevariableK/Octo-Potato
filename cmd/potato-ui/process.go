@@ -47,6 +47,8 @@ type Output struct {
 type HostOptions struct {
 	// Share is a saved share's name; "" starts the default identity.
 	Share string
+	// CreateOnly asks the CLI to refuse an existing share under its lock.
+	CreateOnly bool
 	// App, if set, is what a new share serves (-app): a catalog app, or
 	// apps.Custom for the ports in TCP and UDP.
 	App string
@@ -331,6 +333,9 @@ func hostArgs(opts HostOptions) []string {
 	args := []string{"host", "-events", "json", "-copy=false"}
 	if opts.Share != "" {
 		args = append(args, "-share", opts.Share)
+	}
+	if opts.CreateOnly {
+		args = append(args, "-create-only")
 	}
 	if opts.App != "" {
 		args = append(args, "-app", opts.App)
