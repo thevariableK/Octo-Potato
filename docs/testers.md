@@ -5,13 +5,14 @@ Thanks for helping test potato. potato lets a friend reach a server on someone's
 - the **host** runs the server;
 - the **friend** connects to it.
 
-Whoever runs the test tells you three things: which build to use (a commit, such as `f1b285b`), which test you're doing, and where to send the results. The tests themselves are in [field-test.md](field-test.md).
+Whoever runs the test tells you three things: which build to use (a pre-release, such as `v0.1.0-rc.1`, or a commit, such as `f1b285b`), which test you're doing, and where to send the results. The tests themselves are in [field-test.md](field-test.md).
 
 ## 1. Get the build
 
 You need `potato.exe` and `potato-ui.exe` in one folder, with their `.sha256` files.
 
-- **From GitHub:**
+- **A pre-release:** on the [Releases page](https://github.com/thevariableK/Octo-Potato/releases), open the one you were given (it's marked **Pre-release**). Under **Assets**, download the four files into a new, empty folder. You don't need a GitHub account.
+- **A commit:**
   1. Open the [list of builds](https://github.com/thevariableK/Octo-Potato/actions/workflows/ci.yml?query=branch%3Amain) and open the run whose commit you were given.
   2. Under **Artifacts**, download `potato-windows-amd64`. You must be signed in to GitHub.
   3. Extract the zip into a new, empty folder.
@@ -44,7 +45,7 @@ Then check that you have the right build:
 .\potato.exe version
 ```
 
-It prints `potato ci-` followed by the commit, which must start with the one you were given.
+It prints the build you were given: the pre-release's name (`potato v0.1.0-rc.1`), or `potato ci-` followed by a commit that starts with the one you were given.
 
 ## 4. Keep the invite private
 
