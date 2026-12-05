@@ -230,6 +230,11 @@ func classify(r *ipnstate.PingResult) (State, string) {
 		return Relayed, "peer relay " + r.PeerRelay
 	}
 	if code := printable(r.DERPRegionCode); code != "" {
+		if strings.Trim(code, "0123456789") == "" {
+			// A relay known only by number: "relayed via 1" reads as
+			// nothing.
+			return Relayed, "relay " + code
+		}
 		return Relayed, code
 	}
 	return Relayed, "relay"

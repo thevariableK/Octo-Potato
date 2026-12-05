@@ -1046,6 +1046,18 @@ els.refreshShares.addEventListener('click', () => {
 });
 els.newShareToggle.addEventListener('click', () => showNewShare());
 els.newShareApp.addEventListener('change', showCustomPorts);
+// Share names are lowercase, with - or _ between words: type "Hand Test"
+// and get "hand-test" rather than a refusal at Create. An IME's text is
+// left alone until it is committed.
+els.newShareName.addEventListener('input', (event) => {
+  if (event.isComposing) return;
+  const input = els.newShareName;
+  const fixed = input.value.toLowerCase().replace(/ /g, '-');
+  if (fixed === input.value) return;
+  const start = input.selectionStart, end = input.selectionEnd;
+  input.value = fixed;
+  input.setSelectionRange(start, end);
+});
 els.resumeAdoption.addEventListener('click', async () => {
   els.resumeAdoption.disabled = true;
   try {
