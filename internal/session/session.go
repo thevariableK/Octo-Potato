@@ -108,11 +108,12 @@ type Session struct {
 	// OnChange, if set, is called when the State or path changes.
 	OnChange func(Status)
 
-	mu     sync.Mutex
-	client Client        // nil while reconnecting
-	ready  chan struct{} // closed while client != nil
-	closed bool
-	status Status
+	mu       sync.Mutex
+	client   Client        // nil while reconnecting
+	ready    chan struct{} // closed while client != nil
+	closedCh chan struct{} // closed once on Close to wake Run/reconnect
+	closed   bool
+	status   Status
 }
 
 // New returns a session using an already-connected client c.
@@ -123,6 +124,7 @@ func New(c Client, newClient func() Client) *Session {
 		NewClient: newClient,
 		client:    c,
 		ready:     ready,
+		closedCh:  make(chan struct{}),
 		status:    Status{State: Connecting, Since: time.Now()},
 	}
 }
@@ -184,6 +186,9 @@ func (s *Session) Close() error {
 	s.closed = true
 	c := s.client
 	s.client = nil
+	if s.closedCh != nil {
+		close(s.closedCh)
+	}
 	select {
 	case <-s.ready:
 	default:
@@ -236,6 +241,17 @@ func durOr(d, def time.Duration) time.Duration {
 
 // Run supervises the link until ctx is done or the session is closed.
 func (s *Session) Run(ctx context.Context) {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if s.closedCh != nil {
+		go func() {
+			select {
+			case <-s.closedCh:
+				cancel()
+			case <-runCtx.Done():
+			}
+		}()
+	}
 	interval := durOr(s.Interval, DefaultInterval)
 	timeout := durOr(s.PingTimeout, DefaultPingTimeout)
 	lostAfter := s.LostAfter
@@ -246,7 +262,7 @@ func (s *Session) Run(ctx context.Context) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		c, err := s.current(ctx)
+		c, err := s.current(runCtx)
 		if err != nil {
 			return
 		}
@@ -254,10 +270,10 @@ func (s *Session) Run(ctx context.Context) {
 		if fails == lostAfter-1 {
 			pt = 2 * timeout // last chance before tearing the link down
 		}
-		pctx, cancel := context.WithTimeout(ctx, pt)
+		pctx, pcancel := context.WithTimeout(runCtx, pt)
 		r, err := c.DiscoPing(pctx)
-		cancel()
-		if ctx.Err() != nil {
+		pcancel()
+		if runCtx.Err() != nil {
 			return
 		}
 		if err == nil {
@@ -265,14 +281,14 @@ func (s *Session) Run(ctx context.Context) {
 			st, path := classify(r)
 			s.setStatus(st, time.Duration(r.LatencySeconds*float64(time.Second)), path)
 		} else if fails++; fails >= lostAfter {
-			if !s.reconnect(ctx, c) {
+			if !s.reconnect(runCtx, c) {
 				return
 			}
 			fails = 0
 			continue // check the new link right away
 		}
 		select {
-		case <-ctx.Done():
+		case <-runCtx.Done():
 			return
 		case <-t.C:
 		}
@@ -300,6 +316,9 @@ func (s *Session) reconnect(ctx context.Context, old Client) bool {
 	delay := durOr(s.RetryDelay, 2*time.Second)
 	backoff := delay
 	for {
+		if ctx.Err() != nil || s.isClosed() {
+			return false
+		}
 		nc := s.NewClient()
 		// Ping (the meow handshake) registers us with a host that
 		// restarted; it is what the host's AllowClient sees.

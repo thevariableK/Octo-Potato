@@ -262,10 +262,41 @@ func TestQueryAfterBareAddress(t *testing.T) {
 
 func TestCutShortInviteWarns(t *testing.T) {
 	addr := testAddr(t)
-	for _, tail := range []string{"?v=1", "?v=1&", "?v=1&ap"} {
+	for _, tail := range []string{"?v=1", "?v=1&", "?v=1&ap", "?v=1&app=fika&tcp=6969", "?v=1&app=fika&tcp=6969&ud", "?v=1&app=factorio&tcp="} {
 		inv, err := Parse(prefix + string(addr) + tail)
 		if err != nil || inv.HasPorts || !strings.Contains(inv.Warning, "missing") {
 			t.Errorf("%q: %+v, %v", tail, inv, err)
 		}
+	}
+}
+
+func TestBrokenLinkBeforeValidLink(t *testing.T) {
+	addr := testAddr(t)
+	link := Format(addr, "jellyfin", []uint16{8096}, nil, 0)
+
+	// A placeholder/broken link before a valid link must not strip the
+	// later link's app tag and ports.
+	inv, err := Parse("use potato://join/tc... -> " + link)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if inv.Addr != addr || inv.App != "jellyfin" || !inv.Tagged || !inv.HasPorts || !slices.Equal(inv.TCP, []uint16{8096}) || inv.Warning == "" {
+		t.Fatalf("got %+v, want jellyfin invite with warning", inv)
+	}
+
+	// A broken link before a newer-version link must still fail ErrTooNew.
+	if _, err := Parse("oops potato://join/tcBAD use " + prefix + string(addr) + "?v=2&app=newapp&tcp=9999&udp="); !errors.Is(err, ErrTooNew) {
+		t.Fatalf("v2 after broken link: got %v, want ErrTooNew", err)
+	}
+
+	// A broken link before a capitalised/prefix-stripped link keeps its
+	// query options too.
+	capLink := "Potato://join/" + strings.TrimPrefix(link, prefix)
+	inv, err = Parse("potato://join/ (oops) use " + capLink)
+	if err != nil {
+		t.Fatalf("capitalised after broken link: %v", err)
+	}
+	if inv.Addr != addr || inv.App != "jellyfin" || !inv.Tagged || !inv.HasPorts || !slices.Equal(inv.TCP, []uint16{8096}) || inv.Warning == "" {
+		t.Fatalf("capitalised after broken link: got %+v", inv)
 	}
 }

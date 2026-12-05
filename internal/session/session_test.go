@@ -407,3 +407,76 @@ func TestStatusString(t *testing.T) {
 		}
 	}
 }
+
+type blockingPingClient struct {
+	fakeClient
+	pingStarted chan struct{}
+}
+
+func (c *blockingPingClient) Ping(ctx context.Context) (tailcat.PingResult, error) {
+	select {
+	case c.pingStarted <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return tailcat.PingResult{}, ctx.Err()
+}
+
+// Close must interrupt an in-flight reconnect Ping and a long retry backoff
+// without waiting for their timeouts or creating a new client afterward.
+func TestCloseInterruptsReconnectAndBackoff(t *testing.T) {
+	// 1. Close while Ping is blocked against an offline host.
+	h := &fakeHost{}
+	started := make(chan struct{}, 1)
+	var count atomic.Int32
+	s := New(&fakeClient{h: h}, func() Client {
+		count.Add(1)
+		return &blockingPingClient{fakeClient: fakeClient{h: h}, pingStarted: started}
+	})
+	s.Interval, s.PingTimeout, s.LostAfter, s.RetryDelay = time.Millisecond, 5*time.Millisecond, 1, 10*time.Second
+	done := make(chan struct{})
+	go func() { s.Run(t.Context()); close(done) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reconnect Ping never started")
+	}
+	s.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not interrupt blocked reconnect Ping")
+	}
+
+	// 2. Close during a long retry backoff sleep: Run exits promptly and
+	// never constructs another client.
+	h2 := &fakeHost{}
+	var tries atomic.Int32
+	tried := make(chan struct{}, 1)
+	s2 := New(&fakeClient{h: h2}, func() Client {
+		tries.Add(1)
+		select {
+		case tried <- struct{}{}:
+		default:
+		}
+		return &fakeClient{h: h2}
+	})
+	s2.Interval, s2.PingTimeout, s2.LostAfter, s2.RetryDelay = time.Millisecond, 5*time.Millisecond, 1, 10*time.Second
+	done2 := make(chan struct{})
+	go func() { s2.Run(t.Context()); close(done2) }()
+	select {
+	case <-tried:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first reconnect attempt never happened")
+	}
+	time.Sleep(20 * time.Millisecond) // now sleeping in the 10s backoff
+	s2.Close()
+	select {
+	case <-done2:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not interrupt reconnect backoff sleep")
+	}
+	if n := tries.Load(); n != 1 {
+		t.Fatalf("NewClient called %d times, want 1 (should not create a client after Close)", n)
+	}
+}
