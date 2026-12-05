@@ -27,7 +27,8 @@ const IDLen = 10
 
 // ID returns the short, human-friendly identifier for a client key: the
 // first 5 bytes of the key in hex. It is what hosts and friends read to
-// each other, so it is short; lookups accept any unambiguous prefix of it.
+// each other, so it is short; lookups accept any unambiguous prefix of it,
+// except to let someone new in (see Approve).
 func ID(k key.NodePublic) string {
 	raw := k.Raw32()
 	return hex.EncodeToString(raw[:IDLen/2])
@@ -75,6 +76,14 @@ type fileFormat struct {
 const (
 	// MaxPending caps remembered pending clients; the oldest is forgotten.
 	MaxPending = 64
+	// MaxOpen caps the guests -open has let in and the host hasn't
+	// approved or kicked. They stay connected, so none is forgotten to
+	// make room, which would leave a connected guest the host can no
+	// longer see or kick: newcomers past the cap are refused instead,
+	// until a kick or an approval makes room.
+	MaxOpen = 256
+	// maxRefusedSeen caps the refused newcomers remembered for counting.
+	maxRefusedSeen = 1024
 	// notifyBurst pending announcements are allowed per notifyWindow.
 	notifyBurst  = 5
 	notifyWindow = time.Minute
@@ -105,6 +114,8 @@ type Store struct {
 	entries    map[key.NodePublic]*Entry
 	notified   []time.Time // recent OnPending calls
 	suppressed int         // announcements skipped since last Suppressed call
+	// openRefused holds newcomers refused for MaxOpen; see OpenRefused.
+	openRefused map[key.NodePublic]struct{}
 }
 
 // Load reads the list from path. A missing file is an empty list. If path
@@ -163,6 +174,17 @@ func (s *Store) Allow(k key.NodePublic) bool {
 	e, ok := s.entries[k]
 	notify := false
 	if !ok {
+		if s.Open && s.openCountLocked() >= MaxOpen {
+			// Refused clients ask again about once a second: count each once.
+			if s.openRefused == nil {
+				s.openRefused = map[key.NodePublic]struct{}{}
+			}
+			if len(s.openRefused) < maxRefusedSeen {
+				s.openRefused[k] = struct{}{}
+			}
+			s.mu.Unlock()
+			return false
+		}
 		// Record newcomers even in open mode, so the host can see who
 		// came in and kick them.
 		e = &Entry{Key: k, Status: Pending, Since: s.now()}
@@ -182,11 +204,12 @@ func (s *Store) Allow(k key.NodePublic) bool {
 }
 
 // prunePendingLocked forgets the oldest pending entries beyond MaxPending,
-// so strangers generating keys can't grow the list without bound.
+// so strangers generating keys can't grow the list without bound. Guests
+// -open let in are never forgotten: they are connected (see MaxOpen).
 func (s *Store) prunePendingLocked() {
 	var pending []*Entry
 	for _, e := range s.entries {
-		if e.Status == Pending || e.Transient {
+		if e.Status == Pending {
 			pending = append(pending, e)
 		}
 	}
@@ -197,6 +220,27 @@ func (s *Store) prunePendingLocked() {
 	for _, e := range pending[:len(pending)-MaxPending] {
 		delete(s.entries, e.Key)
 	}
+}
+
+func (s *Store) openCountLocked() int {
+	n := 0
+	for _, e := range s.entries {
+		if e.Transient {
+			n++
+		}
+	}
+	return n
+}
+
+// OpenRefused returns how many newcomers (each counted once, however
+// often they asked) -open refused for MaxOpen since the last call, and
+// resets the count.
+func (s *Store) OpenRefused() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.openRefused)
+	s.openRefused = nil
+	return n
 }
 
 func (s *Store) takeNotifyLocked() bool {
@@ -306,13 +350,22 @@ func (s *Store) checkName(name string, self *Entry) error {
 	return nil
 }
 
-// Approve allows the client matching q, optionally naming it.
+// Approve allows the client matching q, optionally naming it. Anyone not
+// already a friend (pending, let in by -open for this run, or blocked)
+// must be named by their whole ID, or a blocked friend by their name: an
+// ID is short, so whoever holds the invite can make a key whose ID starts
+// like a friend's, and a shortened one could approve them. That holds for
+// a key the host denied, too, once the friend's own request is gone.
 func (s *Store) Approve(q, name string) (Entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e, err := s.lookupLocked(q)
 	if err != nil {
 		return Entry{}, err
+	}
+	if q := strings.TrimSpace(q); (e.Status != Allowed || e.Transient) &&
+		!strings.EqualFold(q, ID(e.Key)) && (e.Name == "" || !strings.EqualFold(q, e.Name)) {
+		return Entry{}, fmt.Errorf("to let someone new or blocked in, type their whole ID (%d characters), as `list` shows it", IDLen)
 	}
 	name = strings.TrimSpace(name)
 	if name != "" {

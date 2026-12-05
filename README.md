@@ -18,16 +18,17 @@ See [docs/research.md](docs/research.md) for the background and the design.
 
 ## Get potato (Windows)
 
-You don't need Go. You need `potato.exe`:
+You don't need Go. You need `potato.exe`, and optionally `potato-ui.exe`, the
+companion window (keep both in one folder):
 
 - **Releases** (recommended, once a field-tested version is tagged): download
-  `potato.exe` and `potato.exe.sha256` from the
+  `potato.exe`, `potato-ui.exe` and their `.sha256` files from the
   [Releases page](https://github.com/thevariableK/Octo-Potato/releases).
 - **Latest build** (not field-tested yet): on the
   [Actions page](https://github.com/thevariableK/Octo-Potato/actions/workflows/ci.yml),
   open the newest successful run on `main`, download the
   `potato-windows-amd64` artifact (you must be signed in to GitHub), and
-  extract `potato.exe` and `potato.exe.sha256` from the zip.
+  extract the executables and their `.sha256` files from the zip.
 
 Check the download before running it. In PowerShell, in the folder with both
 files:
@@ -37,7 +38,8 @@ files:
 Get-Content .\potato.exe.sha256
 ```
 
-The first line must equal the first word of the second. Windows may warn that
+The first line must equal the first word of the second; check
+`potato-ui.exe` the same way. Windows may warn that
 the file is unrecognized, because it isn't code-signed. `potato version`
 prints which build you have (`ci-<commit>` for Actions builds, the tag for
 releases); `potato version -json` adds its app catalog revision and the
@@ -112,11 +114,18 @@ them off, closes their connections to the game server, and blocks them;
 `allow` undoes it), `name <id> <name>` (renames an
 allowed friend, found by ID only, and lets nobody in), `help`. IDs can be
 shortened to any unique prefix, or, except for `name`, replaced by the
-friend's name (names must be unique and can't look like an ID). Approvals are kept in `friends.json` next to the host
+friend's name (names must be unique and can't look like an ID). Letting
+someone new or blocked in takes their whole ID (or, for a blocked friend,
+their name): an ID is short, so whoever holds the invite can make a key
+whose ID starts like a friend's. Approvals are kept in `friends.json` next to the host
 key (`<name>.friends.json` for a custom `-key-file`), so friends only need
 approving once. The console reads from the terminal, so run `potato host` in
 one; without it, only `-open` lets new friends in. `potato host -open` skips
-approval and lets in anyone with the invite (you can still `kick`).
+approval and lets in anyone with the invite, up to 256 guests you haven't
+approved or kicked; past that, newcomers are turned away until a kick makes
+room (you can still `kick`, but a kick blocks one key: someone holding the invite can come
+back with another, so start a new share or take a new identity with `-new` to
+shut them out).
 
 Each friend can hold at most 256 TCP connections and 64 UDP flows open to
 the game server (2048 and 1024 for everyone together), so one friend can't
@@ -338,9 +347,13 @@ Retro 95).
 Build both executables into the same directory:
 
 ```sh
-go build -o dist/potato.exe ./cmd/potato
-go build -ldflags="-H windowsgui" -o dist/potato-ui.exe ./cmd/potato-ui
+go build -trimpath -o dist/potato.exe ./cmd/potato
+go build -tags production -trimpath -ldflags="-H windowsgui" -o dist/potato-ui.exe ./cmd/potato-ui
 ```
+
+`-tags production` leaves out Wails' developer tools (the inspector and its
+context menu), and `-trimpath` keeps your folders out of the executables.
+CI and releases build both the same way.
 
 Running `potato-ui` and choosing **Enable** registers `potato://` links to the
 companion for the current user instead of to `potato link`; if `potato

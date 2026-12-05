@@ -490,6 +490,9 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 				log.Printf("%d more join requests weren't announced (rate limit); type `list` to see them", n)
 				guests()
 			}
+			if n := store.OpenRefused(); n > 0 {
+				log.Printf("-open turned away %d newcomers: it has let in %d guests you haven't approved or kicked; kick some to make room, or restart with -new", n, access.MaxOpen)
+			}
 			if n := h.Oversize(); n > lastOversize {
 				log.Printf("udp: dropped %d packets from the game server in the last 30s: too big for the tunnel (max %d bytes)", n-lastOversize, tailcat.MaxUDPPayload)
 				lastOversize = n
