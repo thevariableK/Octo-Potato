@@ -83,16 +83,17 @@ func actionLabel(kind string) string {
 
 // offer runs the plan's action once the ports are forwarding. sptSpec is
 // join's -spt value and sptSet whether it was given.
-// What the friend should do is written to out.
-func offer(ctx context.Context, out io.Writer, ev *events, p joinplan.Plan, show netip.Addr, sptSpec string, sptSet bool) {
+// What the friend should do is written to out. If a background wait for the
+// SPT launcher to close was started, wait is closed when it finishes.
+func offer(ctx context.Context, out io.Writer, ev *events, p joinplan.Plan, show netip.Addr, sptSpec string, sptSet bool) <-chan struct{} {
 	explicitSPT := sptSet && sptSpec != "off" && sptSpec != "auto"
 	switch {
 	case p.Profile != nil:
 		addr := netip.AddrPortFrom(show, p.Primary)
 		switch p.Profile.Action.Kind {
 		case apps.ActionSPT:
-			setupLauncher(ctx, out, ev, sptSpec, hostID(p.Invite.Addr), addr)
-			return
+			_, wait := setupLauncher(ctx, out, ev, sptSpec, hostID(p.Invite.Addr), addr)
+			return wait
 		case apps.ActionOpenURL:
 			fmt.Fprintf(out, "Open %s in your browser. %s\n", p.Profile.URL(addr), p.Profile.Friend)
 		case apps.ActionCopyAddress:
@@ -114,10 +115,13 @@ func offer(ctx context.Context, out io.Writer, ev *events, p joinplan.Plan, show
 			}
 		}
 		if explicitSPT && len(p.TCP) > 0 {
-			setupLauncher(ctx, out, ev, sptSpec, hostID(p.Invite.Addr), netip.AddrPortFrom(show, p.Invite.BackendPort(p.TCP)))
+			_, wait := setupLauncher(ctx, out, ev, sptSpec, hostID(p.Invite.Addr), netip.AddrPortFrom(show, p.Invite.BackendPort(p.TCP)))
+			return wait
 		}
 	case len(p.TCP) > 0:
 		// An untagged invite from an older host: as before.
-		setupLauncher(ctx, out, ev, sptSpec, hostID(p.Invite.Addr), netip.AddrPortFrom(show, p.Invite.BackendPort(p.TCP)))
+		_, wait := setupLauncher(ctx, out, ev, sptSpec, hostID(p.Invite.Addr), netip.AddrPortFrom(show, p.Invite.BackendPort(p.TCP)))
+		return wait
 	}
+	return nil
 }

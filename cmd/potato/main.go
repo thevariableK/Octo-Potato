@@ -218,6 +218,9 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		ev.emit(newHello())
 		defer func() { ev.stop(err) }()
 	}
+	// Multiple goroutines (join setup, background launcher wait, and
+	// join commands) write human output to out; serialize them.
+	out = &syncWriter{w: out}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Stopping (Ctrl+C, or stdin closing with -events) isn't a failure,
@@ -310,11 +313,17 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	// guests sends the guest list, once the hosting event has gone out:
 	// the reader learns which share the friends belong to first, and the
 	// snapshot right after hosting includes anyone who arrived before.
-	var hosting atomic.Bool
+	var (
+		hosting  atomic.Bool
+		guestsMu sync.Mutex
+	)
 	guests := func() {
-		if hosting.Load() {
-			ev.emit(newGuests(store))
+		if !hosting.Load() {
+			return
 		}
+		guestsMu.Lock()
+		defer guestsMu.Unlock()
+		ev.emit(newGuests(store))
 	}
 	store.OnPending = func(e access.Entry) {
 		if *open {
@@ -413,7 +422,7 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	up.HostID, up.Invite, up.Open, up.Lasting, up.Resend = hostID(s.TailcatAddr()), link, *open, keyPath != "", resend
 	ev.emit(up)
 	hosting.Store(true)
-	ev.emit(newGuests(store))
+	guests()
 
 	if ev == nil {
 		go runConsole(in, out, store, s, *open, guests)
@@ -553,6 +562,9 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 		ev.emit(newHello())
 		defer func() { ev.stop(err) }()
 	}
+	// Multiple goroutines (join setup, background launcher wait, and
+	// join commands) write human output to out; serialize them.
+	out = &syncWriter{w: out}
 	// Stopping (Ctrl+C, or stdin closing with -events) isn't a failure.
 	// This runs before the stopped event above.
 	defer func() {
@@ -592,11 +604,18 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	if fs.NArg() == 0 {
 		return errors.New("join: missing invite")
 	}
-	// Go's flag package stops at the first positional argument, so a flag
-	// typed after the invite would be silently ignored.
-	for _, a := range fs.Args() {
-		if strings.HasPrefix(a, "-") {
-			return fmt.Errorf("join: put flags like %s before the invite", a)
+	// Go's flag package stops at the first positional argument or "--".
+	// When "--" wasn't used, catch flags typed after the invite so they
+	// aren't silently ignored, without rejecting dash-prefixed chat text
+	// or echoing an invite in the error message.
+	afterDoubleDash := len(args) > len(fs.Args()) && args[len(args)-len(fs.Args())-1] == "--"
+	if !afterDoubleDash {
+		for _, a := range fs.Args() {
+			if len(a) > 1 && len(a) <= 32 && strings.HasPrefix(a, "-") &&
+				!strings.ContainsAny(a, " \t\r\n") &&
+				!strings.Contains(strings.ToLower(a), "potato://") {
+				return fmt.Errorf("join: put flags like %s before the invite", a)
+			}
 		}
 	}
 	inv, err := invite.Parse(strings.Join(fs.Args(), " "))
@@ -699,6 +718,10 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 		c.Close()
 		return err
 	}
+	if ctx.Err() != nil {
+		c.Close()
+		return ctx.Err()
+	}
 	log.Printf("connected to the host")
 	ev.emit(connectionEvent{Type: stream.TypeConnection, State: stream.StateConnected})
 
@@ -792,6 +815,9 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 		}()
 	}
 
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	fmt.Fprintf(out, "\nForwarding TCP %s and UDP %s on %s.\n", joinPorts(tcpPorts), joinPorts(udpPorts), bind)
 	show := bind
 	if show.IsUnspecified() {
@@ -801,11 +827,21 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	// soon as it reads it.
 	game.setReady(netip.AddrPortFrom(show, plan.Primary))
 	ev.emit(newForwarding(show, tcpPorts, udpPorts))
-	offer(ctx, out, ev, plan, show, *sptFlag, set["spt"])
+	if wait := offer(ctx, out, ev, plan, show, *sptFlag, set["spt"]); wait != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-wait
+		}()
+	}
 	fmt.Fprintln(out)
 	if *launchFlag {
 		// A program may have asked first, with the launch command.
-		if a, _ := game.start(); a.err != nil && a.code != codeLaunchRunning {
+		a, _, watch := game.start()
+		if watch != nil {
+			watch()
+		}
+		if a.err != nil && a.code != codeLaunchRunning && a.code != codeStopping {
 			return &codedError{Code: cmp.Or(a.code, codeLaunchFailed), Msg: a.err.Error()}
 		}
 	}
@@ -816,6 +852,17 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	case err = <-ended:
 	}
 	return err
+}
+
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
 }
 
 // pinger is the part of tailcat.Client waitForHost needs.

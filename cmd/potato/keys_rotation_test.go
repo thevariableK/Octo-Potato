@@ -333,3 +333,28 @@ func TestRecoveryHintsNameTheKeyFile(t *testing.T) {
 		t.Fatalf("-restore with a damaged backup: %v", err)
 	}
 }
+
+// Recovering an interrupted rotation (after the old backup was retired and
+// before the primary was written) must remove host-key.json.new so later
+// deletion of host-key.json still asks -restore/-new instead of silently
+// resurrecting the key.
+func TestRotationRecoveryRemovesStagingAndKeepsResetChoice(t *testing.T) {
+	noCrash(t)
+	path := filepath.Join(t.TempDir(), "host-key.json")
+	_, k2 := rotateWithCrash(t, path, stepWritePrimary)
+	os.Remove(path)
+
+	got := mustLoad(t, path, keysLoad)
+	if pub(got) != pub(k2) {
+		t.Fatalf("recovered %s, want %s", pub(got), pub(k2))
+	}
+	if _, err := os.Stat(stagingPath(path)); !os.IsNotExist(err) {
+		t.Fatal("staging file left behind after rotation recovery")
+	}
+
+	// Deleting the primary now must return errNeedChoice, not silently restore.
+	os.Remove(path)
+	if _, err := loadOrCreateKeys(path, keysLoad); !errors.Is(err, errNeedChoice) {
+		t.Fatalf("after removing primary: err = %v, want errNeedChoice", err)
+	}
+}

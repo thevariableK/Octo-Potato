@@ -3,6 +3,7 @@ package launcher
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -80,5 +81,34 @@ func TestStaleLockIsBroken(t *testing.T) {
 	os.Chtimes(lock, old, old)
 	if _, err := Add(p, ours, false); err != nil {
 		t.Fatalf("stale lock blocked the edit: %v", err)
+	}
+}
+
+// An unremovable stale lock (e.g. a directory or locked handle) must time
+// out at lockWait instead of busy-spinning forever.
+func TestUnremovableStaleLockRespectsDeadline(t *testing.T) {
+	p := writeFixture(t, fixture)
+	lock := p + ".potato-lock"
+	if err := os.Mkdir(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Put a child file inside so os.Remove(lock) fails on all platforms.
+	if err := os.WriteFile(filepath.Join(lock, "busy"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	os.Chtimes(lock, old, old)
+
+	prev := lockWait
+	lockWait = 150 * time.Millisecond
+	t.Cleanup(func() { lockWait = prev })
+
+	start := time.Now()
+	_, err := Add(p, ours, false)
+	if err == nil {
+		t.Fatal("Add succeeded despite unremovable lock")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("Add took %v; expected timeout near %v", time.Since(start), lockWait)
 	}
 }

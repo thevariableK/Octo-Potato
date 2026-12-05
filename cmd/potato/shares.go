@@ -96,14 +96,34 @@ func isDefaultKeyFile(p string) bool {
 
 // shareOf returns the share name whose host key is at path, or "".
 func shareOf(path string) string {
-	if configDir() == "" || filepath.Base(path) != "host-key.json" {
+	if configDir() == "" || path == "" {
 		return ""
 	}
-	dir := filepath.Dir(path)
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	abs = filepath.Clean(abs)
+	base := filepath.Base(abs)
+	if runtime.GOOS == "windows" {
+		if !strings.EqualFold(base, "host-key.json") {
+			return ""
+		}
+	} else if base != "host-key.json" {
+		return ""
+	}
+	dir := filepath.Dir(abs)
 	if !samePath(filepath.Dir(dir), sharesDir()) {
 		return ""
 	}
-	return filepath.Base(dir)
+	name := filepath.Base(dir)
+	if runtime.GOOS == "windows" {
+		name = strings.ToLower(name)
+	}
+	if checkShareName(name) != nil {
+		return ""
+	}
+	return name
 }
 
 // hostOpts is what `potato host` was asked to do.

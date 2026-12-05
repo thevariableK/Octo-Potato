@@ -291,20 +291,21 @@ func (g *gameLaunch) close() {
 }
 
 // start starts the application. ended, when set, is why the join must
-// end: the application couldn't start. The caller answers first, then
-// ends the join, so the answer comes before the stopped event.
-func (g *gameLaunch) start() (a answer, ended error) {
+// end: the application couldn't start. watch, when set, begins waiting for
+// the started process to exit; the caller emits any command ack first so an
+// immediate exit cannot emit exited/stopped ahead of the ack.
+func (g *gameLaunch) start() (a answer, ended error, watch func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch {
 	case g.closed:
-		return answer{err: errors.New("potato is stopping"), code: codeStopping}, nil
+		return answer{err: errors.New("potato is stopping"), code: codeStopping}, nil, nil
 	case !g.ready:
-		return answer{err: errors.New("the ports aren't forwarding yet"), code: codeNotReady}, nil
+		return answer{err: errors.New("the ports aren't forwarding yet"), code: codeNotReady}, nil, nil
 	case g.app == nil:
-		return answer{err: errors.New("this invite isn't for an app potato can start (`potato launch` lists them)"), code: codeLaunchUnavailable}, nil
+		return answer{err: errors.New("this invite isn't for an app potato can start (`potato launch` lists them)"), code: codeLaunchUnavailable}, nil, nil
 	case g.cmd != nil:
-		return answer{err: fmt.Errorf("%s was started already", g.app.Name), code: codeLaunchRunning}, nil
+		return answer{err: fmt.Errorf("%s was started already", g.app.Name), code: codeLaunchRunning}, nil, nil
 	}
 	p := *g.app
 	exe, err := executableFor(p)
@@ -312,37 +313,40 @@ func (g *gameLaunch) start() (a answer, ended error) {
 		var ce *codedError
 		errors.As(err, &ce)
 		if ce.Code == codeLaunchFailed {
-			return g.fail(p, ce), ce
+			return g.fail(p, ce), ce, nil
 		}
-		return answer{err: errors.New(ce.Msg), code: ce.Code}, nil
+		return answer{err: errors.New(ce.Msg), code: ce.Code}, nil, nil
 	}
 	cmd, err := startApp(exe, append(slices.Clone(launchPrefix), p.Action.Launch.Argv(g.addr)...))
 	if err != nil {
 		// Not the whole error: it names the program's path.
 		why := pathless(err)
 		ce := &codedError{Code: codeLaunchFailed, Msg: fmt.Sprintf("couldn't start %s: %v", p.Name, why), Err: why}
-		return g.fail(p, ce), ce
+		return g.fail(p, ce), ce, nil
 	}
 	g.cmd = cmd
 	log.Printf("started %s, connecting to %s; closing it ends this join, and stopping potato leaves it running", p.Name, g.addr)
 	g.ev.emit(stream.Launch{Type: stream.TypeLaunch, State: stream.LaunchStarted, App: p.ID})
-	go func() {
-		cmd.Wait()
-		ev := stream.Launch{Type: stream.TypeLaunch, State: stream.LaunchExited, App: p.ID}
-		code := cmd.ProcessState.ExitCode()
-		if code >= 0 {
-			ev.Code = &code
-		}
-		log.Printf("%s exited (code %d); stopping the join", p.Name, code)
-		g.ev.emit(ev)
-		g.end(nil)
-	}()
-	return answer{text: fmt.Sprintf("started %s; closing it ends this join", p.Name)}, nil
+	watch = func() {
+		go func() {
+			cmd.Wait()
+			ev := stream.Launch{Type: stream.TypeLaunch, State: stream.LaunchExited, App: p.ID}
+			code := cmd.ProcessState.ExitCode()
+			if code >= 0 {
+				ev.Code = &code
+			}
+			log.Printf("%s exited (code %d); stopping the join", p.Name, code)
+			g.ev.emit(ev)
+			g.end(nil)
+		}()
+	}
+	return answer{text: fmt.Sprintf("started %s; closing it ends this join", p.Name)}, nil, watch
 }
 
 // fail reports an application that couldn't start. The join then ends,
 // so its ports are free for another try.
 func (g *gameLaunch) fail(p apps.Profile, ce *codedError) answer {
+	g.closed = true
 	log.Printf("%s; stopping the join", ce.Msg)
 	g.ev.emit(stream.Launch{Type: stream.TypeLaunch, State: stream.LaunchFailed, App: p.ID, Message: ce.Msg})
 	return answer{err: errors.New(ce.Msg), code: ce.Code}
@@ -352,19 +356,19 @@ const joinHelp = `commands:
   launch    start the invite's app once the ports forward (` + "`potato launch`" + ` sets which program)
   help      show this`
 
-// command runs one join command line; ended is as for start.
-func (g *gameLaunch) command(line string) (a answer, ended error) {
+// command runs one join command line; ended and watch are as for start.
+func (g *gameLaunch) command(line string) (a answer, ended error, watch func()) {
 	f := strings.Fields(line)
 	if len(f) == 0 {
-		return answer{}, nil
+		return answer{}, nil, nil
 	}
 	switch strings.ToLower(f[0]) {
 	case "launch":
 		return g.start()
 	case "help", "?":
-		return answer{text: joinHelp}, nil
+		return answer{text: joinHelp}, nil, nil
 	}
-	return answer{err: fmt.Errorf("unknown command %q; type help", f[0]), code: codeUnknownCommand}, nil
+	return answer{err: fmt.Errorf("unknown command %q; type help", f[0]), code: codeUnknownCommand}, nil, nil
 }
 
 // runJoinCommand runs one stdin line of `potato join -events json`. A
@@ -376,13 +380,16 @@ func runJoinCommand(line string, g *gameLaunch, ev *events, w io.Writer) {
 		log.Printf("ignored a JSON line on stdin that isn't a command with an ID")
 		return
 	}
-	a, ended := g.command(cmd.Line)
+	a, ended, watch := g.command(cmd.Line)
 	if cmd.ID == "" {
 		if s := a.String(); s != "" {
 			fmt.Fprintln(w, s)
 		}
 	} else {
 		ev.emit(newAck(cmd.ID, a))
+	}
+	if watch != nil {
+		watch()
 	}
 	if ended != nil {
 		g.end(ended)
