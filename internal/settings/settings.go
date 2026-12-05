@@ -70,7 +70,10 @@ func Load(path string) (Settings, error) {
 		s.Theme = ThemeDitherfield
 	}
 	if !ValidTheme(s.Theme) {
-		return Default(), fmt.Errorf("reading %s: invalid theme %q", path, s.Theme)
+		// The rest still holds: keep the share to host.
+		d := Default()
+		d.HostShare = s.HostShare
+		return d, fmt.Errorf("reading %s: invalid theme %q", path, s.Theme)
 	}
 	return s, nil
 }

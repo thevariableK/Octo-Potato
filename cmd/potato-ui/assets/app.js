@@ -155,8 +155,18 @@ const els = {
 };
 
 let currentState = null;
-let lastAutoInvite = '';
+let lastAutoInvite = -1;
 let lastStateInvite = null;
+let lastInviteSeq = -1;
+// lastSeq is the newest state's number: states are sent as they're
+// taken, but one can overtake another on the way, and an older one must
+// not undo a newer one.
+let lastSeq = 0;
+function newer(state) {
+  if ((state.seq || 0) < lastSeq) return false;
+  lastSeq = state.seq || 0;
+  return true;
+}
 // A link that arrives replaces the box, and so what Join joins. A click
 // already on its way to Join was meant for the old text: Join waits
 // joinSettleMs after a link before it takes a click.
@@ -412,8 +422,18 @@ function requestPreview() {
 // renderPendingFriends shows host session run's pending requests. Their
 // answers name that session, so a click that lands after it ended isn't
 // sent to the next one, which may be another share.
+// pendingShown is the list the pending rows were built for: they're built
+// again only when it changes, so a state update doesn't take away a
+// button's focus or the pause after a click. answering holds the friends
+// whose answer is on its way, so rebuilt rows don't send it twice.
+let pendingShown = '';
+const answering = new Set();
+
 function renderPendingFriends(ids, run) {
   els.pendingPanel.hidden = !ids || ids.length === 0;
+  const shown = JSON.stringify([run, ids || []]);
+  if (shown === pendingShown) return;
+  pendingShown = shown;
   els.pendingFriends.textContent = '';
   for (const id of ids || []) {
     const row = document.createElement('div');
@@ -428,12 +448,20 @@ function renderPendingFriends(ids, run) {
     allow.textContent = 'Allow';
     // potato answers within moments, but can take longer: don't send the
     // same answer twice meanwhile.
+    const key = `${run}:${id}`;
     const answer = (call) => async () => {
+      if (answering.has(key)) return;
+      answering.add(key);
       allow.disabled = deny.disabled = true;
       try {
         await runAction(call, 'host');
       } finally {
+        answering.delete(key);
         allow.disabled = deny.disabled = false;
+        // Rows rebuilt meanwhile were built with this answer on its way:
+        // build them again, so a failed answer can be given again.
+        pendingShown = '';
+        if (currentState) renderPendingFriends(currentState.pendingFriends || [], currentState.host?.run || 0);
       }
     };
     allow.addEventListener('click', answer(() => api.ApproveFriend(run, id)));
@@ -442,6 +470,7 @@ function renderPendingFriends(ids, run) {
     deny.className = 'small';
     deny.textContent = 'Deny';
     deny.addEventListener('click', answer(() => api.DenyFriend(run, id)));
+    allow.disabled = deny.disabled = answering.has(key);
     actions.append(allow, deny);
     row.append(label, actions);
     els.pendingFriends.append(row);
@@ -760,7 +789,10 @@ function shareActionButton(text, action, hostActive) {
   button.textContent = text;
   button.disabled = hostActive || shareActionBusy || !!currentState.sharesBusy;
   button.addEventListener('click', () => {
-    shareAction = { ...action, text: '' };
+    // A second click on the open form's button keeps what was typed.
+    if (!(shareAction && shareAction.kind === action.kind && shareAction.name === action.name)) {
+      shareAction = { ...action, text: '' };
+    }
     render(currentState);
   });
   return button;
@@ -768,8 +800,23 @@ function shareActionButton(text, action, hostActive) {
 
 // renderShares lists the saved shares, marking the one Start hosting
 // starts. Another can be picked only while nothing is hosted.
+// sharesShown is what the share list was built from: it is built again
+// only when that changes, so the confirmation being typed keeps its
+// input (an IME's too).
+let sharesShown = '';
+
 function renderShares(state, hostActive) {
   const shares = state.shares || [];
+  const shown = JSON.stringify([shares, state.hostShare || '', hostActive, shareActionBusy, !!state.sharesBusy,
+    shareAction ? [shareAction.kind, shareAction.name] : null]);
+  if (shown !== sharesShown) {
+    sharesShown = shown;
+    buildShareList(state, shares, hostActive);
+  }
+  renderShareMessages(state, shares, hostActive);
+}
+
+function buildShareList(state, shares, hostActive) {
   // The confirmation form is built again: keep the caret where it was.
   const typing = els.shareList.querySelector('.share-action input');
   const caret = typing && document.activeElement === typing ? [typing.selectionStart, typing.selectionEnd] : null;
@@ -822,6 +869,9 @@ function renderShares(state, hostActive) {
     input.focus();
     input.setSelectionRange(caret[0], caret[1]);
   }
+}
+
+function renderShareMessages(state, shares, hostActive) {
   els.sharesError.hidden = !state.sharesError;
   els.sharesError.textContent = state.sharesError || '';
   els.sharesNote.hidden = !state.sharesNote;
@@ -896,8 +946,10 @@ function render(state) {
 
   // Only replace the box when the backend's invite changed (a clicked link,
   // say). Unrelated state updates must not wipe an invite being typed.
-  if ((state.invite || '') !== lastStateInvite) {
+  // A link clicked again replaces the box even with the same text.
+  if ((state.invite || '') !== lastStateInvite || (state.inviteSeq || 0) !== lastInviteSeq) {
     lastStateInvite = state.invite || '';
+    lastInviteSeq = state.inviteSeq || 0;
     els.inviteInput.value = lastStateInvite;
     if (lastStateInvite && state.inviteFromLink) {
       inviteArrivedAt = performance.now();
@@ -938,8 +990,8 @@ function render(state) {
     els.unregisterProtocol.disabled = !state.protocolRegistered;
   }
 
-  if (state.inviteFromLink && state.invite && state.invite !== lastAutoInvite) {
-    lastAutoInvite = state.invite;
+  if (state.inviteFromLink && state.invite && (state.inviteSeq || 0) !== lastAutoInvite) {
+    lastAutoInvite = state.inviteSeq || 0;
     setScreen('join');
   }
 
@@ -1038,9 +1090,11 @@ els.retryJoin.addEventListener('click', async () => {
 els.launchGame.addEventListener('click', () => {
   runAction(() => api.LaunchGame(currentState?.join?.run || 0), 'join');
 });
-els.removeLauncherServers.addEventListener('click', () => {
+els.removeLauncherServers.addEventListener('click', async () => {
   els.removeLauncherServers.disabled = true;
-  runAction(() => api.RemoveLauncherServers(), 'join');
+  await runAction(() => api.RemoveLauncherServers(), 'join');
+  // A call refused at once changes no state: show the button as it is.
+  if (currentState) renderLauncherCleanup(currentState);
 });
 els.chooseProgram.addEventListener('click', () => {
   runAction(() => api.ChooseProgram(currentState?.join?.run || 0), 'join');
@@ -1265,7 +1319,7 @@ window.addEventListener('resize', () => {
 });
 
 runtime.Events.On('potato:state', (event) => {
-  render(event.data);
+  if (newer(event.data)) render(event.data);
 });
 
 els.saveReport.addEventListener('click', async () => {
@@ -1282,7 +1336,8 @@ sizeBackdrop();
 paintBackdrop('ditherfield');
 appendLog('ui', 'waiting for backend state');
 try {
-  render(await api.State());
+  const state = await api.State();
+  if (newer(state)) render(state);
   appendLog('ui', 'backend state loaded');
 } catch (err) {
   appendLog('ui', `backend state failed: ${errorText(err)}`);
