@@ -45,6 +45,18 @@ func Image(size int) *image.RGBA {
 			}
 		}
 	}
+	// At some sizes rounding leaves an edge pixel sticking out at a tip.
+	var stray []image.Point
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			if img.RGBAAt(x, y) == edge && spur(img, x, y) {
+				stray = append(stray, image.Pt(x, y))
+			}
+		}
+	}
+	for _, p := range stray {
+		img.SetRGBA(p.X, p.Y, color.RGBA{})
+	}
 	// Four eyes, each two grid pixels wide and one high.
 	w, h := max(1, int(math.Round(2*s))), max(1, int(math.Round(s)))
 	for _, p := range [][2]float64{{10, 12}, {19, 10}, {15, 18}, {22, 17}} {
@@ -56,6 +68,15 @@ func Image(size int) *image.RGBA {
 		}
 	}
 	return img
+}
+
+// spur says whether the pixel at (x, y) sticks out of the potato: joined
+// to it above or below but not both, with nothing beside it, or the same
+// turned sideways.
+func spur(img *image.RGBA, x, y int) bool {
+	filled := func(x, y int) bool { return img.RGBAAt(x, y).A != 0 }
+	l, r, u, d := filled(x-1, y), filled(x+1, y), filled(x, y-1), filled(x, y+1)
+	return !l && !r && u != d || !u && !d && l != r
 }
 
 // PNG is the icon size pixels square, as a PNG file.

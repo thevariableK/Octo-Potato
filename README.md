@@ -53,11 +53,20 @@ as `go.mod` requires). It builds on Linux too, but one-click links and
 clipboard copy are Windows-only so far.
 
 Release and CI builds first build in each program's icon and version
-details, which Explorer, the taskbar, the window and notifications show:
-`go run ./scripts/winres -o cmd/potato-ui/rsrc_windows_amd64.syso
--description Potato -file potato-ui.exe` writes the companion's (and
-likewise for `cmd/potato`). A build without them works, with Windows'
-generic icon.
+details. A local build works without them: the window still shows the
+potato in its title bar, but Explorer, notifications, a `potato://` link and
+Task Manager's details fall back to Windows' generic ones. To add them, run
+these before building, from the repository's root:
+
+```sh
+go run ./scripts/winres -o cmd/potato/rsrc_windows_amd64.syso -description "Potato command line" -file potato.exe
+go run ./scripts/winres -o cmd/potato-ui/rsrc_windows_amd64.syso -description Potato -file potato-ui.exe
+```
+
+Add `-version` with the same value as `-X main.version`, if you set one.
+Delete the two `.syso` files after building (`rm cmd/*/rsrc_windows_*.syso`):
+Go links any it finds in a package's folder into every later build, and git
+ignores them, so a forgotten one goes on unnoticed with its old version.
 
 To release, tag a commit that is on `main` and passed the
 [field test](docs/field-test.md), and push only that tag:
@@ -369,7 +378,8 @@ go build -tags production -trimpath -ldflags="-H windowsgui" -o dist/potato-ui.e
 
 `-tags production` leaves out Wails' developer tools (the inspector and its
 context menu), and `-trimpath` keeps your folders out of the executables.
-CI and releases build both the same way.
+CI and releases build both the same way, after building in their icon and
+version details as described under [Get potato](#get-potato-windows).
 
 Running `potato-ui` and choosing **Enable** registers `potato://` links to the
 companion for the current user instead of to `potato link`; if `potato

@@ -76,7 +76,17 @@ func resources(description, file, build string) (*winres.ResourceSet, error) {
 	if err := rs.SetIcon(winres.ID(iconID), icon); err != nil {
 		return nil, err
 	}
+	vi, err := versionInfo(description, file, build)
+	if err != nil {
+		return nil, err
+	}
+	rs.SetVersionInfo(vi)
+	return rs, nil
+}
 
+// versionInfo is the version details Explorer's Details tab and Task
+// Manager show.
+func versionInfo(description, file, build string) (version.Info, error) {
 	var vi version.Info
 	for key, value := range map[string]string{
 		version.ProductName:      "Potato",
@@ -85,22 +95,22 @@ func resources(description, file, build string) (*winres.ResourceSet, error) {
 		version.InternalName:     file,
 	} {
 		if err := vi.Set(version.LangDefault, key, value); err != nil {
-			return nil, err
+			return vi, err
 		}
 	}
 	// The numeric versions take numbers only: a release tag's, or zeros
-	// for a CI or local build. The product version's text is the build as
-	// `potato version` prints it.
+	// for a CI or local build. SetProductVersion also writes the product
+	// version's text, which is then set to the build as `potato version`
+	// prints it.
 	numeric := numericVersion(build)
 	vi.SetFileVersion(numeric)
 	vi.SetProductVersion(numeric)
 	if build != "" {
 		if err := vi.Set(version.LangDefault, version.ProductVersion, build); err != nil {
-			return nil, err
+			return vi, err
 		}
 	}
-	rs.SetVersionInfo(vi)
-	return rs, nil
+	return vi, nil
 }
 
 var tagPattern = regexp.MustCompile(`^v(\d{1,5})\.(\d{1,5})\.(\d{1,5})$`)

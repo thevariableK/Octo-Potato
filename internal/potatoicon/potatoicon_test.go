@@ -2,6 +2,8 @@ package potatoicon
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"image/png"
 	"testing"
 )
@@ -50,5 +52,32 @@ func TestPNG(t *testing.T) {
 	}
 	if img.Bounds().Dx() != 48 {
 		t.Fatalf("decoded %v", img.Bounds())
+	}
+}
+
+// The tray's icon is the potato the tray always showed, byte for byte:
+// the other sizes scale it, and a change to the drawing shows here.
+func TestTraySizeUnchanged(t *testing.T) {
+	b, err := PNG(32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b)
+	if got, want := hex.EncodeToString(sum[:]), "5593534a1a5da9992b98d5537de03a3ebb068c92c5f6a8958ba323e005b9abe3"; got != want {
+		t.Fatalf("32-pixel icon's SHA-256 is %s, want %s", got, want)
+	}
+}
+
+// No size has an edge pixel sticking out of the potato.
+func TestNoSpur(t *testing.T) {
+	for _, size := range Sizes {
+		img := Image(size)
+		for y := 0; y < size; y++ {
+			for x := 0; x < size; x++ {
+				if img.RGBAAt(x, y) == edge && spur(img, x, y) {
+					t.Errorf("size %d: edge pixel sticking out at %d,%d", size, x, y)
+				}
+			}
+		}
 	}
 }

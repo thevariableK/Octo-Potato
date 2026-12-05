@@ -93,6 +93,8 @@ jobs:
       - name: build potato.exe and potato-ui.exe
         env:
           CGO_ENABLED: "0"
+          # The .syso files above are amd64 objects.
+          GOARCH: amd64
         # The companion is a production build: no developer tools.
         run: |
           go build -trimpath -ldflags "-s -w -X main.version=ci-${{ github.sha }}" -o dist/potato.exe ./cmd/potato

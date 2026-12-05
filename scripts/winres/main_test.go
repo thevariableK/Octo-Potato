@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/tc-hib/winres"
+	"github.com/tc-hib/winres/version"
 )
 
 func TestNumericVersion(t *testing.T) {
@@ -50,5 +51,37 @@ func TestRunNeedsNames(t *testing.T) {
 	}
 	if err := run(t.TempDir()+"/x.syso", winres.ArchAMD64, "", "potato-ui.exe", ""); err == nil {
 		t.Fatal("ran without a description")
+	}
+}
+
+// Explorer and Task Manager show what potato version prints, the file's
+// own name and description, and a release's number.
+func TestVersionInfo(t *testing.T) {
+	for _, c := range []struct {
+		build   string
+		numeric [4]uint16
+	}{
+		{"v0.1.2", [4]uint16{0, 1, 2, 0}},
+		{"ci-0123456789abcdef0123456789abcdef01234567", [4]uint16{}},
+	} {
+		vi, err := versionInfo("Potato command line", "potato.exe", c.build)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if vi.FileVersion != c.numeric || vi.ProductVersion != c.numeric {
+			t.Errorf("%s: numeric versions %v and %v, want %v", c.build, vi.FileVersion, vi.ProductVersion, c.numeric)
+		}
+		st := vi.Table().GetMainTranslation()
+		for key, want := range map[string]string{
+			version.ProductName:      "Potato",
+			version.ProductVersion:   c.build,
+			version.FileDescription:  "Potato command line",
+			version.OriginalFilename: "potato.exe",
+			version.InternalName:     "potato.exe",
+		} {
+			if st[key] != want {
+				t.Errorf("%s: %s = %q, want %q", c.build, key, st[key], want)
+			}
+		}
 	}
 }
