@@ -22,11 +22,29 @@ const consoleHelp = `commands:
   kick <id>             disconnect a friend and block them
   name <id> <name>      rename an allowed friend (by ID only)
   help                  show this
-IDs can be shortened to any unique prefix, or replaced by the friend's name.`
+IDs can be shortened to any unique prefix, or replaced by the friend's name,
+except to let someone new or blocked in: allow them by their whole ID (or a
+blocked friend by name).`
 
 // disconnecter is the part of tailcat.Server the console needs.
 type disconnecter interface {
 	DisconnectClient(k key.NodePublic) bool
+}
+
+// kicker disconnects a client from the tunnel and closes the connections
+// and flows it has open to the game server, which would otherwise carry
+// on (see forward.HostTarget.ClosePeer).
+type kicker struct {
+	srv  disconnecter
+	host interface{ ClosePeer(key.NodePublic) bool }
+}
+
+func (k kicker) DisconnectClient(c key.NodePublic) bool {
+	// Connections first, while the tunnel can still carry their close to
+	// the friend's side.
+	closed := k.host.ClosePeer(c)
+	cut := k.srv.DisconnectClient(c)
+	return cut || closed
 }
 
 // runConsole reads host commands from r until EOF, then says so: without a

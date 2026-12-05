@@ -110,14 +110,29 @@ friend be83679794 wants to join. Type `allow be83679794 [name]` to let them in, 
 ```
 
 Console commands: `list`, `allow <id> [name]`, `deny <id>`, `kick <id>` (cuts
-them off and blocks them; `allow` undoes it), `name <id> <name>` (renames an
+them off, closes their connections to the game server, and blocks them;
+`allow` undoes it), `name <id> <name>` (renames an
 allowed friend, found by ID only, and lets nobody in), `help`. IDs can be
 shortened to any unique prefix, or, except for `name`, replaced by the
-friend's name (names must be unique and can't look like an ID). Approvals are kept in `friends.json` next to the host
+friend's name (names must be unique and can't look like an ID). Letting
+someone new or blocked in takes their whole ID (or, for a blocked friend,
+their name): an ID is short, so whoever holds the invite can make a key
+whose ID starts like a friend's. Approvals are kept in `friends.json` next to the host
 key (`<name>.friends.json` for a custom `-key-file`), so friends only need
 approving once. The console reads from the terminal, so run `potato host` in
 one; without it, only `-open` lets new friends in. `potato host -open` skips
-approval and lets in anyone with the invite (you can still `kick`).
+approval and lets in anyone with the invite, up to 256 guests you haven't
+approved or kicked; past that, newcomers are turned away until a kick makes
+room (you can still `kick`, but a kick blocks one key: someone holding the invite can come
+back with another, so start a new share or take a new identity with `-new` to
+shut them out).
+
+Each friend can hold at most 256 TCP connections and 64 UDP flows open to
+the game server (2048 and 1024 for everyone together), so one friend can't
+use up the host's ports. A friend at the UDP limit gets a new flow in place
+of one that has been quiet for a minute; anything else past a limit is
+refused, and the host logs how much every 30 seconds. `deny` and `block`
+close a connected friend's connections as `kick` does.
 
 **Saved shares.** To host more than one thing, or to restart without retyping
 ports, give the share a name:

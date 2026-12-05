@@ -33,11 +33,22 @@ func TestApproveFlow(t *testing.T) {
 		t.Fatalf("OnPending called %d times, want once", n)
 	}
 
-	if _, err := s.Approve(ID(k)[:4], "alice"); err != nil {
+	// Someone new is let in only by their whole ID.
+	if _, err := s.Approve(ID(k)[:4], "alice"); err == nil {
+		t.Fatal("a shortened ID approved someone new")
+	}
+	if _, err := s.Approve(strings.ToUpper(ID(k)), "alice"); err != nil {
 		t.Fatal(err)
 	}
 	if !s.Allow(k) {
 		t.Fatal("approved client rejected")
+	}
+	// Once known, a shortened ID or the name finds them.
+	if _, err := s.Block(ID(k)[:4]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Approve("alice", ""); err != nil {
+		t.Fatal(err)
 	}
 
 	// Approvals persist; pending entries don't.
@@ -86,6 +97,16 @@ func TestOpenMode(t *testing.T) {
 	}
 	if s.Allow(k) {
 		t.Fatal("kicked client readmitted in open mode")
+	}
+	if !s.Blocked(k) {
+		t.Fatal("kicked client isn't blocked")
+	}
+	other := key.NewNode().Public()
+	if s.Allow(other); s.Blocked(other) {
+		t.Fatal("an -open guest is blocked")
+	}
+	if s.Blocked(key.NewNode().Public()) {
+		t.Fatal("someone unlisted is blocked")
 	}
 }
 
@@ -321,5 +342,115 @@ func TestRename(t *testing.T) {
 	open.Allow(guest)
 	if _, err := open.Rename(ID(guest), "Guest"); err == nil {
 		t.Fatal("named an -open guest")
+	}
+}
+
+// Guests -open let in stay listed, so the host can always kick them: none
+// is forgotten to make room, and newcomers past MaxOpen are refused.
+func TestOpenGuestsNeverForgotten(t *testing.T) {
+	s, _ := Load("", true, nil)
+	clock := time.Unix(1000, 0)
+	s.now = func() time.Time { return clock }
+	first := key.NewNode().Public()
+	if !s.Allow(first) {
+		t.Fatal("open mode refused the first guest")
+	}
+	for range MaxOpen + 20 {
+		clock = clock.Add(time.Millisecond)
+		s.Allow(key.NewNode().Public())
+	}
+	if n := len(s.List()); n != MaxOpen {
+		t.Fatalf("%d guests listed, want %d", n, MaxOpen)
+	}
+	if _, err := s.Block(ID(first)); err != nil {
+		t.Fatalf("the first guest can't be kicked: %v", err)
+	}
+	if s.Allow(first) {
+		t.Fatal("kicked guest readmitted")
+	}
+	if n := s.OpenRefused(); n != 21 {
+		t.Fatalf("%d newcomers refused, want 21", n)
+	}
+	if s.OpenRefused() != 0 {
+		t.Fatal("OpenRefused didn't reset")
+	}
+
+	// A kick made room for one more; past it, a newcomer asking again
+	// and again is counted once.
+	if !s.Allow(key.NewNode().Public()) {
+		t.Fatal("a kick didn't make room")
+	}
+	late := key.NewNode().Public()
+	for range 5 {
+		if s.Allow(late) {
+			t.Fatal("a newcomer got in past the cap")
+		}
+	}
+	if n := s.OpenRefused(); n != 1 {
+		t.Fatalf("one newcomer asking 5 times counted %d times", n)
+	}
+}
+
+// A key whose ID starts like a friend's can't be approved by the
+// friend's shortened ID, even once the friend's request is forgotten.
+func TestApproveNeedsWholeID(t *testing.T) {
+	s, _ := Load("", false, nil)
+	friend := key.NewNode().Public()
+	s.Allow(friend)
+	twin := key.NewNode().Public()
+	for ID(twin)[:2] != ID(friend)[:2] {
+		twin = key.NewNode().Public()
+	}
+	s.Allow(twin)
+	prefix := ID(friend)[:2]
+	if _, err := s.Approve(prefix, ""); err == nil {
+		t.Fatal("an ambiguous prefix approved someone")
+	}
+	s.mu.Lock()
+	delete(s.entries, friend) // the friend's request was forgotten
+	s.mu.Unlock()
+	if _, err := s.Approve(prefix, ""); err == nil || !strings.Contains(err.Error(), "whole ID") {
+		t.Fatalf("a shortened ID approved the twin: %v", err)
+	}
+	if s.Allow(twin) {
+		t.Fatal("the twin got in")
+	}
+
+	// Nor once the host has denied the twin.
+	if _, err := s.Block(ID(twin)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Approve(prefix, ""); err == nil {
+		t.Fatal("a shortened ID let the blocked twin in")
+	}
+	if _, err := s.Approve(ID(twin), ""); err != nil {
+		t.Fatalf("the whole ID didn't: %v", err)
+	}
+
+	// A kicked friend comes back by name, but not by a shortened ID.
+	pal := key.NewNode().Public()
+	s.Allow(pal)
+	if _, err := s.Approve(ID(pal), "Pal"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Block("pal"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Approve(ID(pal)[:6], ""); err == nil {
+		t.Fatal("a shortened ID let a blocked friend in")
+	}
+	if _, err := s.Approve("PAL", ""); err != nil {
+		t.Fatalf("a blocked friend can't be let back in by name: %v", err)
+	}
+
+	// An -open guest needs the whole ID too.
+	open, _ := Load("", true, nil)
+	guest := key.NewNode().Public()
+	open.Allow(guest)
+	if _, err := open.Approve(ID(guest)[:6], "Guest"); err == nil {
+		t.Fatal("a shortened ID approved an -open guest")
+	}
+	if _, err := open.Approve(ID(guest), "Guest"); err != nil {
+		t.Fatal(err)
 	}
 }
