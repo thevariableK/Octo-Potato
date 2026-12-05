@@ -67,7 +67,7 @@ func TestLoadCorruptReturnsDefaultAndError(t *testing.T) {
 	}
 }
 
-func TestLoadInvalidThemeReturnsDefaultAndError(t *testing.T) {
+func TestLoadInvalidThemeKeepsShare(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	if err := os.WriteFile(path, []byte(`{"theme":"sunset","hostShare":"raid"}`), 0o600); err != nil {
 		t.Fatal(err)

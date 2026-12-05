@@ -458,6 +458,10 @@ function renderPendingFriends(ids, run) {
       } finally {
         answering.delete(key);
         allow.disabled = deny.disabled = false;
+        // Rows rebuilt meanwhile were built with this answer on its way:
+        // build them again, so a failed answer can be given again.
+        pendingShown = '';
+        if (currentState) renderPendingFriends(currentState.pendingFriends || [], currentState.host?.run || 0);
       }
     };
     allow.addEventListener('click', answer(() => api.ApproveFriend(run, id)));
@@ -785,7 +789,10 @@ function shareActionButton(text, action, hostActive) {
   button.textContent = text;
   button.disabled = hostActive || shareActionBusy || !!currentState.sharesBusy;
   button.addEventListener('click', () => {
-    shareAction = { ...action, text: '' };
+    // A second click on the open form's button keeps what was typed.
+    if (!(shareAction && shareAction.kind === action.kind && shareAction.name === action.name)) {
+      shareAction = { ...action, text: '' };
+    }
     render(currentState);
   });
   return button;

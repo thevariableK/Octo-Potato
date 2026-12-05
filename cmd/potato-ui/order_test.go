@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,7 +57,8 @@ func TestSendTimesOut(t *testing.T) {
 	pr, pw := io.Pipe()
 	defer pr.Close()
 	stopped := make(chan struct{})
-	p := &cliProcess{stdin: pw, stop: func() { close(stopped); pw.Close() }}
+	var once sync.Once
+	p := &cliProcess{stdin: pw, stop: func() { once.Do(func() { close(stopped); pw.Close() }) }}
 	if err := p.Send(stream.Command{ID: "1", Line: "list"}); err == nil {
 		t.Fatal("Send to a potato that doesn't read succeeded")
 	}
@@ -64,6 +66,15 @@ func TestSendTimesOut(t *testing.T) {
 	case <-stopped:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the stuck potato wasn't stopped")
+	}
+	// Stopping freed the stuck write: the next Send fails at once instead
+	// of waiting behind it.
+	start := time.Now()
+	if err := p.Send(stream.Command{ID: "2", Line: "list"}); err == nil {
+		t.Fatal("Send to a stopped potato succeeded")
+	}
+	if time.Since(start) >= sendTimeout {
+		t.Fatal("Send waited behind the stuck write")
 	}
 }
 
