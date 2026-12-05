@@ -171,8 +171,12 @@ func TestDeletedPrimaryNeedsAChoice(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "host-key.json")
 	k1 := mustLoad(t, path, keysLoad)
 	os.Remove(path)
-	if _, err := loadOrCreateKeys(path, keysLoad); !errors.Is(err, errNeedChoice) {
+	_, err := loadOrCreateKeys(path, keysLoad)
+	if !errors.Is(err, errNeedChoice) {
 		t.Fatalf("err = %v, want a -restore/-new choice", err)
+	}
+	if ce := (*codedError)(nil); !errors.As(err, &ce) || ce.Code != codeIdentityMissing {
+		t.Fatalf("err = %v, want code %s", err, codeIdentityMissing)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("a key file was written without the user choosing")

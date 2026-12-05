@@ -420,19 +420,40 @@ func contains(ports []uint16, p uint16) bool {
 	return false
 }
 
+// maxAcceptFailures is how many Accept errors in a row ServeTCP waits
+// out, about a minute's worth, before it gives up.
+const maxAcceptFailures = 64
+
 // ServeTCP accepts connections on ln and proxies each one over a stream
 // opened by dial. It returns when ln is closed or ctx is done.
 func ServeTCP(ctx context.Context, ln net.Listener, dial func(context.Context) (net.Conn, error), logf Logf) error {
 	stop := context.AfterFunc(ctx, func() { ln.Close() })
 	defer stop()
+	var delay time.Duration
+	failures := 0
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			return err
+			failures++
+			if errors.Is(err, net.ErrClosed) || failures > maxAcceptFailures {
+				return err
+			}
+			// Out of handles, say: wait and go on, as net/http does,
+			// rather than stop forwarding the port at once. An error
+			// that lasts ends it.
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			logf("tcp %v: accept: %v; trying again in %v", ln.Addr(), err, delay)
+			select {
+			case <-time.After(delay):
+			case <-ctx.Done():
+				return nil
+			}
+			continue
 		}
+		delay, failures = 0, 0
 		go func() {
 			dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			up, err := dial(dctx)

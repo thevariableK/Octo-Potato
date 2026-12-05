@@ -208,6 +208,9 @@ var errNoIdentity = errors.New("no host identity")
 // backup exists: the user may have deleted it to reset, or a crash lost it.
 var errNeedChoice = errors.New("need -restore or -new")
 
+// codeIdentityMissing is errNeedChoice's code.
+const codeIdentityMissing = "identity-missing"
+
 func newHostKeys() hostKeys {
 	return hostKeys{Node: key.NewNode(), PSK: tailcat.NewPresharedKey()}
 }

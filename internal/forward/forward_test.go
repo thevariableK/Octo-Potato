@@ -466,3 +466,53 @@ func TestHostLimits(t *testing.T) {
 		}
 	}
 }
+
+// flakyListener fails Accept with a passing error, then accepts, then is
+// closed.
+type flakyListener struct {
+	net.Listener
+	fails atomic.Int32
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if l.fails.Add(1) <= 2 {
+		return nil, errors.New("too many open files")
+	}
+	return l.Listener.Accept()
+}
+
+// ServeTCP keeps serving after an Accept error that passes.
+func TestServeTCPRetriesAccept(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	echo := tcpEcho(t)
+	served := make(chan error, 1)
+	go func() {
+		served <- ServeTCP(t.Context(), &flakyListener{Listener: ln}, func(ctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", echo.Addr().String())
+		}, t.Logf)
+	}()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	io.WriteString(c, "hi")
+	got := make([]byte, 2)
+	if _, err := io.ReadFull(c, got); err != nil || string(got) != "hi" {
+		t.Fatalf("after Accept errors: %q, %v", got, err)
+	}
+	ln.Close()
+	select {
+	case err := <-served:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("ServeTCP = %v after the listener closed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeTCP didn't return when its listener closed")
+	}
+}
