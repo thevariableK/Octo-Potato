@@ -268,8 +268,9 @@ func parseLink(link string) (Invite, error) {
 		}
 		inv.Version = n
 	}
-	if inv.Version >= 1 && (!q.Has("tcp") || !q.Has("udp")) {
-		// Every v1 invite names both lists; this one was cut short.
+	if inv.Version >= 1 && (!q.Has("tcp") || !q.Has("udp") || bareKey(query, "tcp") || bareKey(query, "udp")) {
+		// Every v1 invite names both lists, each with "=" (an empty list
+		// is "udp="); this one was cut short.
 		inv.Warning = joinWarnings(inv.Warning, "the invite's port list is missing or incomplete (it may have been cut short)")
 		return inv, nil
 	}
@@ -326,4 +327,15 @@ func findAddr(s string) (tailcat.Addr, error) {
 		}
 	}
 	return "", firstErr
+}
+
+// bareKey says whether query names key without "=", as a link cut
+// right after the key does.
+func bareKey(query, key string) bool {
+	for _, part := range strings.Split(query, "&") {
+		if part == key {
+			return true
+		}
+	}
+	return false
 }

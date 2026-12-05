@@ -259,19 +259,30 @@ func redactReport(text string, names []string) string {
 		bare := m
 		if strings.HasPrefix(bare, "[") && strings.HasSuffix(bare, "]") {
 			bare = bare[1 : len(bare)-1]
-		} else if !strings.ContainsAny(bare, "[]") {
+		} else {
+			// A lone bracket opens or closes a list around the address
+			// ("[2001:db8::1 2001:db8::2]", as Go prints a slice), or the
+			// zone stopped the match early ("[fe80::1%Ethernet 2]"): it
+			// stays in the output.
+			if strings.HasPrefix(bare, "[") {
+				prefix, bare = "[", bare[1:]
+			}
+			if strings.HasSuffix(bare, "]") {
+				suffix, bare = "]", bare[:len(bare)-1]
+			}
 			// ipv6Pattern can greedily include a colon from a surrounding
 			// label ("peer:2001:db8::17") or Go error separator
 			// ("2001:db8::17: connection refused"); peel a single edge
 			// colon when it isn't part of "::" and keep it in the output.
-			if strings.HasPrefix(bare, ":") && (!strings.HasPrefix(bare, "::") || strings.HasPrefix(bare, ":::")) {
+			// Not beside a bracket: "[::ffff:" is what's left of a mapped
+			// address whose IPv4 part is already hidden, and "::ffff"
+			// would parse.
+			if prefix == "" && strings.HasPrefix(bare, ":") && (!strings.HasPrefix(bare, "::") || strings.HasPrefix(bare, ":::")) {
 				prefix, bare = ":", bare[1:]
 			}
-			if strings.HasSuffix(bare, ":") && (!strings.HasSuffix(bare, "::") || strings.HasSuffix(bare, ":::")) {
+			if suffix == "" && prefix != "[" && strings.HasSuffix(bare, ":") && (!strings.HasSuffix(bare, "::") || strings.HasSuffix(bare, ":::")) {
 				suffix, bare = ":", bare[:len(bare)-1]
 			}
-		} else {
-			return m
 		}
 		if i := strings.IndexByte(bare, '%'); i >= 0 {
 			bare = bare[:i]

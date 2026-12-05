@@ -262,7 +262,7 @@ func TestQueryAfterBareAddress(t *testing.T) {
 
 func TestCutShortInviteWarns(t *testing.T) {
 	addr := testAddr(t)
-	for _, tail := range []string{"?v=1", "?v=1&", "?v=1&ap", "?v=1&app=fika&tcp=6969", "?v=1&app=fika&tcp=6969&ud", "?v=1&app=factorio&tcp="} {
+	for _, tail := range []string{"?v=1", "?v=1&", "?v=1&ap", "?v=1&app=fika&tcp=6969", "?v=1&app=fika&tcp=6969&ud", "?v=1&app=fika&tcp=6969&udp", "?v=1&app=fika&tcp&udp=", "?v=1&app=factorio&tcp="} {
 		inv, err := Parse(prefix + string(addr) + tail)
 		if err != nil || inv.HasPorts || !strings.Contains(inv.Warning, "missing") {
 			t.Errorf("%q: %+v, %v", tail, inv, err)

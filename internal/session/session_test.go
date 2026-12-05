@@ -427,6 +427,12 @@ func TestClassifyRegionCode(t *testing.T) {
 	}
 }
 
+type failingPingClient struct{ fakeClient }
+
+func (c *failingPingClient) Ping(context.Context) (tailcat.PingResult, error) {
+	return tailcat.PingResult{}, errors.New("no network")
+}
+
 type blockingPingClient struct {
 	fakeClient
 	pingStarted chan struct{}
@@ -478,7 +484,9 @@ func TestCloseInterruptsReconnectAndBackoff(t *testing.T) {
 		case tried <- struct{}{}:
 		default:
 		}
-		return &fakeClient{h: h2}
+		// A Ping that fails at once (no network) sends reconnect into
+		// its RetryDelay backoff, not a Ping's 10s timeout.
+		return &failingPingClient{fakeClient: fakeClient{h: h2}}
 	})
 	s2.Interval, s2.PingTimeout, s2.LostAfter, s2.RetryDelay = time.Millisecond, 5*time.Millisecond, 1, 10*time.Second
 	done2 := make(chan struct{})

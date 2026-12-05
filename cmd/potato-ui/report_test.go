@@ -39,6 +39,11 @@ func TestRedactReport(t *testing.T) {
 		{"2001:db8::17: connection refused", "[address]: connection refused"},
 		{"fe80::1: permission denied and peer:2001:db8::17", "[address]: permission denied and peer:[address]"},
 		{"2001:db8::: error", "[address]: error"},
+		// A list of addresses, as Go prints a slice, and a zone with a
+		// space: the lone brackets stay, the addresses don't.
+		{"local addrs [2001:db8::1 2001:db8::2]", "local addrs [[address] [address]]"},
+		{"prefixes [fd7a:115c:a1e0::1234/128 100.64.0.1/32]", "prefixes [[address]/128 [address]/32]"},
+		{"zone [fe80::1%Ethernet 2]:443", "zone [[address] 2]:443"},
 		{"mapped [::ffff:192.0.2.5]:41641 and 64:ff9b::198.51.100.4", "mapped [::ffff:[address]]:41641 and [address][address]"},
 		{"next to text: x203.0.113.7_1", "next to text: x[address]_1"},
 		{"local [::1]:80 at 15:04:05", "local [::1]:80 at 15:04:05"},
