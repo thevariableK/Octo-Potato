@@ -188,7 +188,8 @@ const codeLauncherOpen = "launcher-open"
 // runLauncherCmd implements `potato launcher remove`: take potato's
 // entries back out of the SPT launcher. With -json it prints what it found
 // as a lists.LauncherCleanup, which names no files, and settings that
-// aren't found are a result, not an error.
+// -spt auto (or off) doesn't find are a result, not an error; a folder
+// named with -spt that holds none still is one. Warnings go to stderr.
 func runLauncherCmd(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("launcher", flag.ExitOnError)
 	spec := fs.String("spt", "auto", "SPT folder (or SPT_Runtime, or LauncherSettings.json); auto looks next to potato.exe")
@@ -232,9 +233,11 @@ func runLauncherCmd(args []string, out io.Writer) error {
 	result.Found = true
 	if !*dry {
 		if !launcher.CanDetectRunning {
-			if !*asJSON {
-				fmt.Fprintln(out, "potato can't tell whether the SPT launcher is open on this system; make sure it's closed.")
+			warn := out
+			if *asJSON {
+				warn = os.Stderr
 			}
+			fmt.Fprintln(warn, "potato can't tell whether the SPT launcher is open on this system; make sure it's closed.")
 		} else if running, err := launcherRunning(); err != nil {
 			return fmt.Errorf("couldn't check whether the SPT launcher is running (%v); close it and try again", err)
 		} else if running {

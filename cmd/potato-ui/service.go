@@ -1100,6 +1100,11 @@ func (s *PotatoService) startJoin(inviteText string, retry bool) error {
 		s.mu.Unlock()
 		return errors.New("joining is already running")
 	}
+	if s.state.LauncherBusy {
+		// The join may add its server as the removal takes it out.
+		s.mu.Unlock()
+		return errors.New("wait until potato's servers are out of the SPT launcher")
+	}
 	if retry && (s.state.JoinRefusal == nil || !s.state.JoinRefusal.Retry || s.state.Invite != inviteText) {
 		s.mu.Unlock()
 		return errors.New("the invite changed; press Join server to join the one shown")
@@ -1115,6 +1120,7 @@ func (s *PotatoService) startJoin(inviteText string, retry bool) error {
 	s.joinCommands, s.joinAcks, s.joinGame = 0, map[string]chan *stream.Ack{}, ""
 	// A launch for an earlier join no longer marks this one.
 	s.launchRun, s.state.LaunchBusy, s.state.LaunchError = 0, false, ""
+	s.state.LauncherMessage, s.state.LauncherError = "", ""
 	s.state.JoinRefusal = nil
 	// Still "from a link" only if it is the clicked link's text.
 	s.state.InviteFromLink = s.state.InviteFromLink && s.state.Invite == inviteText

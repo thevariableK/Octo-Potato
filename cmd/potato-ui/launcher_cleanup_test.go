@@ -130,3 +130,36 @@ func TestLauncherCleanupFails(t *testing.T) {
 		t.Fatalf("not found: %+v", got)
 	}
 }
+
+// A join waits for a removal, and a new count, or a new join, clears the
+// last removal's report.
+func TestLauncherCleanupReport(t *testing.T) {
+	r := &fakeRunner{}
+	c := &fakeCleaner{found: true, servers: 2}
+	s := NewPotatoService(Dependencies{Runner: r, Launcher: c})
+	s.CheckLauncher()
+	if err := s.RemoveLauncherServers(); err != nil {
+		t.Fatal(err)
+	}
+	s.CheckLauncher() // still none: the report stays
+	if got := s.State().LauncherMessage; got == "" {
+		t.Fatal("an unchanged count cleared the report")
+	}
+	c.set(1, nil)
+	s.CheckLauncher()
+	if got := s.State(); got.LauncherMessage != "" || got.LauncherServers != 1 {
+		t.Fatalf("after a new count: %+v", got)
+	}
+
+	s.update(func(st *UIState) { st.LauncherBusy = true })
+	if err := s.StartJoin(appLink(t, "fika", []uint16{6969}, nil)); err == nil {
+		t.Fatal("a join started during a removal")
+	}
+	s.update(func(st *UIState) { st.LauncherBusy, st.LauncherError = false, "Close the SPT launcher first." })
+	if err := s.StartJoin(appLink(t, "fika", []uint16{6969}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.State().LauncherError; got != "" {
+		t.Fatalf("a new join kept the error %q", got)
+	}
+}

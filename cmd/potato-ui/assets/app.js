@@ -284,10 +284,10 @@ function renderLauncherCleanup(state) {
   els.launcherPanel.hidden = !count && !state.launcherMessage && !state.launcherError;
   if (els.launcherPanel.hidden) return;
   const joining = activePhase(state.join?.phase);
-  const servers = count === 1 ? 'a server' : `${count} servers`;
   els.launcherNote.hidden = !count;
-  els.launcherNote.textContent = `Your SPT launcher lists ${servers} potato added for joins. `
-    + `Remove them once you're done with those hosts; joining one adds its server again.`
+  els.launcherNote.textContent = (count === 1
+    ? `Your SPT launcher lists a server potato added for a join. Remove it once you're done with that host; joining it adds the server again.`
+    : `Your SPT launcher lists ${count} servers potato added for joins. Remove them once you're done with those hosts; joining one adds its server again.`)
     + (joining ? ' Stop joining first.' : '');
   els.removeLauncherServers.hidden = !count;
   els.removeLauncherServers.disabled = !!state.launcherBusy || joining;
@@ -313,7 +313,8 @@ function renderJoinRefusal() {
 function updateJoinControls() {
   const preview = currentPreview();
   const text = els.inviteInput.value;
-  els.startJoin.disabled = activePhase(currentState?.join?.phase) || !text.trim() || !preview || Boolean(preview.error);
+  els.startJoin.disabled = activePhase(currentState?.join?.phase) || !!currentState?.launcherBusy
+    || !text.trim() || !preview || Boolean(preview.error);
   // The badge vouches for the box's text only while it is the clicked link.
   els.linkBadge.hidden = !(currentState?.inviteFromLink && text === (currentState?.invite || ''));
 }

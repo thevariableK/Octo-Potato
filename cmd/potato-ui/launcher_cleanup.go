@@ -66,7 +66,13 @@ func (s *PotatoService) CheckLauncher() error {
 	if err != nil {
 		c = lists.LauncherCleanup{}
 	}
-	s.update(func(state *UIState) { state.LauncherServers = c.Servers })
+	s.update(func(state *UIState) {
+		// A new count makes the last removal's report old news.
+		if !state.LauncherBusy && state.LauncherServers != c.Servers {
+			state.LauncherMessage, state.LauncherError = "", ""
+		}
+		state.LauncherServers = c.Servers
+	})
 	return nil
 }
 
@@ -100,11 +106,12 @@ func (s *PotatoService) RemoveLauncherServers() error {
 	s.mu.Unlock()
 	s.emit(state)
 
+	// The result is recorded before a count waiting behind it runs.
 	s.launcherMu.Lock()
+	defer s.launcherMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*changeTimeout)
 	c, err := s.deps.Launcher.LauncherServers(ctx, true)
 	cancel()
-	s.launcherMu.Unlock()
 	if err != nil {
 		var ce *cliError
 		msg := err.Error()
