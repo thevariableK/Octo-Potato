@@ -25,60 +25,63 @@ Jellyfin is a media server watched in a web browser, over one TCP port (8096). B
 **Friend PC:**
 
 1. Put both files in one folder and start `potato-ui.exe`.
-2. Under **One-click invites**, press **Enable**, so a clicked `potato://` link opens the window.
+2. Under **One-click invites**, press **Enable** (it reads **Switch to this window** if another program holds `potato://` links), so a clicked link opens the window.
 3. Don't run a Jellyfin server on this PC during the test: potato needs its port, 8096.
+
+**Both:** don't close the window (×) during the test: that stops the share or the join. Minimize it instead.
 
 ### Jellyfin: record
 
-Copy this table into the results and fill it in. Most rows come from the window; the report file has the builds.
+Copy this table into the results and fill it in. Most rows come from the window.
 
 | Item | Value |
 |---|---|
 | Date, testers | |
-| Builds (the report's `Window` and `potato.exe` lines) | |
+| Builds: the report's `Window` and `potato.exe` lines | |
 | Jellyfin server version; the friend's browser | |
 | Host network type (home router, CGNAT, …) | |
 | Friend network type | |
 | How the invite reached the friend's window | clicked link / pasted |
-| Toast on the host when the friend asked to join | shown and clicked / not shown |
-| Path at connection (**Connection** panel) | direct / relayed |
+| Windows notification on the host (window minimized) | shown and clicked / not shown |
+| Path at connection (the friend's **Connection** row) | direct / relayed |
 | Path and ping during playback | |
-| Time from **Join server** to Jellyfin's sign-in page | |
+| Time from the host's **Allow** to Jellyfin's sign-in page | |
 | Playback: quality, and any stalls | |
 | After the host restart (step 6) | recovered / had to rejoin / failed |
 
 ### Jellyfin: steps
 
-Note the first step that fails, and save a report from both windows at that point (step 7).
+If a step fails, note which one, save a report from both windows (step 7), and stop there.
 
 1. **Share.** Host, in **Host**:
-   1. Press **New share…**, give the share a name (for example `jellyfin-test`), pick **Jellyfin**, and press **Create and start**. (Without a saved share, **Start hosting** opens New share too.)
+   1. Press **New share…**, give the share a name (for example `jellyfin-test`), pick **Jellyfin**, and press **Create and start**. (On a PC that has never hosted with potato, **Start hosting** opens New share too.)
    2. The share goes online with its invite. Press **Copy invite** and send the invite to the friend privately.
-2. **Open the invite.** The friend clicks the link. The window comes forward on **Join invite**, with the invite in the box and a "link received" badge.
+2. **Open the invite.** The friend clicks the link. The window opens on **Join invite** (or its taskbar button flashes), with the invite in the box and a "link received" badge.
    - If the chat app doesn't make the link clickable, paste it into the box instead, and record that.
-   - Under the box, check the preview: the app must be Jellyfin, the port TCP 8096, and the host ID the one in the host's **Signal log** (`Your host ID is …`).
+   - Under the box, check the preview: **App** says Jellyfin, **Then** says to open `http://127.0.0.1:8096/`, and **Host ID** matches the one in the host's **Signal log** (`Your host ID is …`). The **TCP** box lower down shows 8096.
 3. **Join and approve.**
-   - **Friend:** press **Join server**. While the host hasn't let you in yet, the status shows your ID.
-   - **Host:** a pending request appears with **Allow** and **Deny**. If the window is minimized or behind another window, a Windows notification says a friend is waiting; clicking it brings the window back. Check that the ID matches the friend's, then press **Allow**.
+   - **Host:** minimize the window now. It goes to the notification area.
+   - **Friend:** press **Join server**. While the host hasn't let you in yet, the status shows your ID; send it to the host.
+   - **Host:** a Windows notification says *A friend is waiting to join*. Click it to bring the window back. Under **Friend approvals**, check that the ID matches the friend's, then press **Allow**.
 4. **Open Jellyfin.** The friend's window shows a **Browser address**, `http://127.0.0.1:8096/`. Press **Copy address**, open it in a browser, and sign in with the user the host made.
 5. **Watch.** Play a video for at least 10 minutes, and skip around in it a few times.
-   - **Friend:** record the path and ping from the **Connection** panel at the start and during playback.
+   - **Friend:** record the path and ping from the **Connection** row under the status, at the start and during playback. It appears about 15 seconds after joining and reads like "direct, 23 ms".
    - **Host:** **Friends of this share** lists the friend with their path and traffic.
 6. **Host restart.**
    - **Host:** press **Stop**, wait a minute, then **Start hosting** the same share.
-   - **Friend:** the status should go to lost and then reconnected without you pressing anything. Reload the Jellyfin page and play again.
+   - **Friend:** within about 30 seconds the status says *connection lost*. Once the host is back it says *forwarding* again, without you pressing anything, and the **Signal log** shows *reconnected to the host*. Reload the Jellyfin page and play again.
 7. **Stop and report.** The friend presses **Stop**. Both save a report: **Signal log**, **Save field-test report…** ([testers.md](testers.md#6-send-the-results)).
 
 Optional window checks, once each:
 
-- **Friend:** while joined, click the same invite again. The window should ignore it, and the join should keep running.
-- **Host:** while hosting, minimize the window. It should go to the notification area instead of the taskbar, with a notification the first time; clicking the tray icon brings it back.
+- **Friend:** while joined, click the same invite again. The window should come forward and ignore it, and the join should keep running.
+- **Host:** in a newly started window, start hosting and minimize the window. It should go to the notification area instead of the taskbar, with a notification saying so (shown once each time the window starts); clicking the tray icon brings it back.
 
 ### Jellyfin: reading the results
 
 - **Sign-in page loads, but playback stalls:** compare the stall with the path. A relayed path may not keep up with a high bitrate; note the quality setting in the player. Jellyfin may also transcode on the host, which needs a fast enough host PC.
-- **Join refused with `port-busy`:** something on the friend's PC already uses port 8096, most likely a Jellyfin server.
-- **No notification on the host:** check Windows' notification settings for Potato and Focus/Do not disturb. The request still shows in the window.
+- **Join refused: *A port this invite needs is in use*:** something on the friend's PC already uses port 8096, most likely a Jellyfin server (check the notification area and Windows Services).
+- **No notification on the host:** notifications show only while the window is minimized or behind another window. Otherwise, check Windows' notification settings for Potato, and Do not disturb. The request still shows in the window.
 
 ## Fika raid
 
