@@ -1,13 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
-	"image"
-	"image/color"
-	"image/png"
-	"math"
 	"strings"
+
+	"github.com/thevariableK/Octo-Potato/internal/potatoicon"
 )
 
 // The window keeps an icon in the notification area. While a share or a
@@ -64,36 +61,12 @@ func trayTooltip(st UIState) string {
 	return "Potato: " + strings.Join(parts, "; ")
 }
 
-// trayIcon draws the tray icon: a potato, so no image file ships.
+// trayIcon is the tray icon: potato's own, at the size Windows asks for
+// in the notification area.
 func trayIcon() []byte {
-	const size = 32
-	img := image.NewRGBA(image.Rect(0, 0, size, size))
-	skin := color.RGBA{0xc8, 0x8f, 0x4e, 0xff}
-	edge := color.RGBA{0x6b, 0x43, 0x1c, 0xff}
-	eye := color.RGBA{0x7a, 0x50, 0x26, 0xff}
-	// A tilted ellipse, its edge two pixels wide.
-	cx, cy, a, b := 15.5, 15.5, 14.5, 10.5
-	sin, cos := math.Sincos(-math.Pi / 7)
-	for y := 0; y < size; y++ {
-		for x := 0; x < size; x++ {
-			dx, dy := float64(x)-cx, float64(y)-cy
-			u, v := dx*cos+dy*sin, -dx*sin+dy*cos
-			d := math.Sqrt(u*u/(a*a) + v*v/(b*b))
-			switch {
-			case d <= 0.86:
-				img.SetRGBA(x, y, skin)
-			case d <= 1:
-				img.SetRGBA(x, y, edge)
-			}
-		}
-	}
-	for _, p := range [][2]int{{10, 12}, {19, 10}, {15, 18}, {22, 17}} {
-		img.SetRGBA(p[0], p[1], eye)
-		img.SetRGBA(p[0]+1, p[1], eye)
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+	b, err := potatoicon.PNG(32)
+	if err != nil {
 		return nil // Wails then shows its own icon
 	}
-	return buf.Bytes()
+	return b
 }

@@ -35,9 +35,19 @@ jobs:
         env:
           CGO_ENABLED: "1"
         run: go test -race -count=1 ./...
+      - name: icon and version details
+        # scripts/winres writes each program's Windows resources, which go
+        # build links in: the icon Explorer, the taskbar, the window and
+        # notifications show, and the details Task Manager shows.
+        run: |
+          go run ./scripts/winres -o cmd/potato/rsrc_windows_amd64.syso -description "Potato command line" -file potato.exe -version "$env:GITHUB_REF_NAME"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go run ./scripts/winres -o cmd/potato-ui/rsrc_windows_amd64.syso -description "Potato" -file potato-ui.exe -version "$env:GITHUB_REF_NAME"
       - name: build potato.exe and potato-ui.exe
         env:
           CGO_ENABLED: "0"
+          # The .syso files above are amd64 objects.
+          GOARCH: amd64
         # The companion is a production build: no developer tools.
         run: |
           go build -trimpath -ldflags "-s -w -X main.version=$env:GITHUB_REF_NAME" -o dist/potato.exe ./cmd/potato

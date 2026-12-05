@@ -8,3 +8,7 @@
 /potato
 /potato-ui
 /potato-*
+
+# Windows resources (icon, version details) that scripts/winres
+# generates before a build
+*.syso
