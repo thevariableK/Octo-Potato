@@ -198,6 +198,34 @@ func (t *trayView) show() {
 	}
 }
 
+var (
+	denyAll = map[application.PermissionType]application.Permission{
+		application.PermissionMicrophone:    application.PermissionDeny,
+		application.PermissionCamera:        application.PermissionDeny,
+		application.PermissionGeolocation:   application.PermissionDeny,
+		application.PermissionNotifications: application.PermissionDeny,
+		application.PermissionClipboardRead: application.PermissionDeny,
+	}
+	// Every kind WebView2 knows of, so none is granted or asks: past
+	// ClipboardRead they are multiple downloads, file access, autoplay,
+	// local fonts, MIDI system-exclusive messages and window management.
+	denyAllWebView2 = map[application.CoreWebView2PermissionKind]application.CoreWebView2PermissionState{
+		application.CoreWebView2PermissionKindUnknownPermission: application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKindMicrophone:        application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKindCamera:            application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKindGeolocation:       application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKindNotifications:     application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKindOtherSensors:      application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKindClipboardRead:     application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKind(7):               application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKind(8):               application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKind(9):               application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKind(10):              application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKind(11):              application.CoreWebView2PermissionStateDeny,
+		application.CoreWebView2PermissionKind(12):              application.CoreWebView2PermissionStateDeny,
+	}
+)
+
 func executableExists(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && !st.IsDir()
@@ -322,6 +350,13 @@ func main() {
 		URL:                        "/",
 		DefaultContextMenuDisabled: true,
 		BackgroundColour:           application.NewRGB(10, 7, 10),
+		// The page needs no camera, microphone, location, notifications
+		// or clipboard reading; without a policy Wails grants them all to
+		// whatever the window shows.
+		Permissions: denyAll,
+		Windows: application.WindowsWindow{
+			Permissions: denyAllWebView2,
+		},
 	})
 	dialogs.window = window
 	notifier.window = window
