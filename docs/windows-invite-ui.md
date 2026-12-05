@@ -31,6 +31,7 @@ The preferred shipped layout keeps `potato.exe` and `potato-ui.exe` beside each 
      - **`no-service`**: nothing says what to share and the identity has no record of it. The window offers **Choose what to share**, which opens New share.
      - **`share-busy`**: another potato is hosting this share outside the window.
      - **`adopt-pending`**: moving the default identity into a share was interrupted; finish or undo it in a terminal first.
+     - **`identity-missing`**: the host key file is gone but its backup isn't. Nothing was started or replaced; the message gives the terminal commands to restore the identity or start over.
      - **`record-invalid`** and **`record-too-new`**: nothing was changed, and potato's message names the file.
      - Any other code shows potato's message.
 4. Copy Invite copies the invite only when requested.

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -228,5 +230,71 @@ func TestClientKeyPersists(t *testing.T) {
 	}
 	if k1.Public() != k2.Public() {
 		t.Fatal("client ID changed between runs; host approvals would be lost")
+	}
+}
+
+// Joins starting together all get the one ID that is saved.
+func TestClientKeyRace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "client-key.json")
+	keys := make([]key.NodePublic, 8)
+	var wg sync.WaitGroup
+	for i := range keys {
+		wg.Go(func() {
+			k, err := loadOrCreateClientKey(path)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			keys[i] = k.Public()
+		})
+	}
+	wg.Wait()
+	saved, err := loadOrCreateClientKey(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range keys {
+		if k != saved.Public() {
+			t.Fatal("a join used an ID that wasn't saved")
+		}
+	}
+}
+
+// A client key name that exists but can't be read (a link to nothing)
+// is an error, not a loop.
+func TestClientKeyUnreadable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "client-key.json")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "gone"), path); err != nil {
+		t.Skipf("can't make a symlink here: %v", err)
+	}
+	if _, err := loadOrCreateClientKey(path); err == nil {
+		t.Fatal("a dangling client key link gave a key")
+	}
+}
+
+// Only a stop asked for is a clean end: context.Canceled from elsewhere
+// is a failure.
+func TestStoppedOnPurpose(t *testing.T) {
+	live := context.Background()
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	var closed, open atomic.Bool
+	closed.Store(true)
+	stray := fmt.Errorf("dial: %w", context.Canceled)
+	for _, c := range []struct {
+		name   string
+		err    error
+		parent context.Context
+		stdin  *atomic.Bool
+		want   bool
+	}{
+		{"stray cancel", stray, live, &open, false},
+		{"Ctrl+C", stray, gone, &open, true},
+		{"stdin closed", stray, live, &closed, true},
+		{"another error", errors.New("boom"), gone, &closed, false},
+	} {
+		if got := stoppedOnPurpose(c.err, c.parent, c.stdin); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }

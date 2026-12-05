@@ -153,7 +153,10 @@ version so it has recorded what it shares. Afterwards start it with
 what to share, before making a fresh default identity with a new invite. If the move is
 interrupted, nothing starts either identity until `potato share adopt <name>`
 is run again, which finishes or undoes it. (Interrupted means potato was
-stopped or crashed; a power cut mid-move isn't covered.)
+stopped or crashed; a power cut mid-move isn't covered.) If the file that
+records the move is damaged, neither the default identity nor any share
+starts until `potato share adopt <name>` checks it: a move that never got going is cleared, and
+otherwise potato says which files to delete.
 
 Each share has its own identity (so its own invite) and its own guest list in
 `shares/<name>/` in your config folder: approving a friend for one share
@@ -162,7 +165,10 @@ or `_`. Flags on a later start change just those settings. Narrowing the ports
 is always fine (potato reminds you to resend the invite). Pointing approved
 friends at a new `-target`, or at ports they couldn't reach before, needs
 `-keep-guests`; otherwise use a new share name. The same applies to an `-open`
-share even with no saved approvals. The refusal also prints
+share even with no saved approvals. A share of a known app that moves to
+other ports the app can use, on the protocols it already shared, is the same
+service: its friends keep access without `-keep-guests` (they need the new
+invite). The refusal also prints
 `-keep-guests=<digest>`, which confirms only that change: if the share or its
 identity, the recorded or new service, the access mode, or any approval or
 block differs when you retry, potato refuses again with a fresh digest. Only

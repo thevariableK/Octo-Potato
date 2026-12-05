@@ -71,6 +71,15 @@ func shareDir(name string) string      { return filepath.Join(sharesDir(), name)
 func shareLockPath(name string) string { return filepath.Join(configDir(), "locks", name+".lock") }
 func legacyLockPath() string           { return filepath.Join(configDir(), "host.lock") }
 
+// sameName reports whether file names a and b are the same name: on
+// Windows, case doesn't matter.
+func sameName(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
 // samePath reports whether a and b name the same file, however each was
 // spelled (relative or absolute, and on Windows in any case).
 func samePath(a, b string) bool {
@@ -96,12 +105,16 @@ func isDefaultKeyFile(p string) bool {
 
 // shareOf returns the share name whose host key is at path, or "".
 func shareOf(path string) string {
-	if configDir() == "" || filepath.Base(path) != "host-key.json" {
+	if configDir() == "" || !sameName(filepath.Base(path), "host-key.json") {
 		return ""
 	}
 	dir := filepath.Dir(path)
 	if !samePath(filepath.Dir(dir), sharesDir()) {
 		return ""
+	}
+	if runtime.GOOS == "windows" {
+		// Share names are lowercase; Windows finds the folder in any case.
+		return strings.ToLower(filepath.Base(dir))
 	}
 	return filepath.Base(dir)
 }
@@ -572,7 +585,10 @@ func checkAudience(prev serviceRecord, havePrev bool, next serviceRecord, a audi
 		change = fmt.Sprintf("there's no record of what this host shared before, and %s would reach %s on %v", a, next.portList(), next.Target)
 	} else {
 		c := compareRecords(prev, next)
-		if p, ok := apps.Lookup(next.App); ok && prev.App == next.App && p.Fits(next.ports("tcp"), next.ports("udp")) {
+		// Not a protocol the share had dropped: friends couldn't reach it.
+		sameProtos := (len(next.ports("tcp")) == 0 || len(prev.ports("tcp")) > 0) &&
+			(len(next.ports("udp")) == 0 || len(prev.ports("udp")) > 0)
+		if p, ok := apps.Lookup(next.App); ok && prev.App == next.App && sameProtos && p.Fits(next.ports("tcp"), next.ports("udp")) {
 			// The same app on new ports is the same service: its friends
 			// keep access (they need the new invite).
 			c.added = nil

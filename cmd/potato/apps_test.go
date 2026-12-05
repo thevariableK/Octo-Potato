@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tailscale/tailcat"
 	"tailscale.com/tailcfg"
@@ -203,6 +204,27 @@ func TestLinkRefusesDamagedTaggedInvite(t *testing.T) {
 	if !errors.Is(err, errShown) || len(*calls) != 0 || !strings.Contains(out.String(), "fresh invite") {
 		t.Fatalf("link: err %v, joins %d, output:\n%s", err, len(*calls), out.String())
 	}
+	// An Enter typed before the error doesn't close the window at once.
+	pr, pw := io.Pipe()
+	stale := io.MultiReader(strings.NewReader("\n"), pr) // typed before the error appears
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runLink(t.Context(), []string{damaged + "&tcp=&udp=99999"}, stale, io.Discard)
+	}()
+	select {
+	case <-done:
+		t.Fatal("an Enter typed before the error closed the window")
+	case <-time.After(2 * staleInput):
+	}
+	io.WriteString(pw, "\n")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Enter didn't close the window")
+	}
+	pw.Close()
+
 	// A clicked link can't take flags, so it doesn't suggest them; join can.
 	if strings.Contains(out.String(), "-tcp") {
 		t.Errorf("link suggests flags:\n%s", out.String())

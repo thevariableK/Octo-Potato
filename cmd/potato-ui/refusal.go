@@ -160,6 +160,9 @@ func describeRefusal(e *stream.Error) (r *HostRefusal, keep string) {
 	case "no-service":
 		r.Title, r.Choose = "Choose what to share", true
 		r.Advice = "This identity has never shared anything, and potato serves any app, so it doesn't guess. Create a share for an app from the catalog or for your server's own ports."
+	case "identity-missing":
+		r.Title = "Your host identity is missing, but its backup isn't"
+		r.Advice = "Nothing was started or replaced. In a terminal, run the -restore command in the message to keep your invite and friends, or -new to start over (old invites stop working)."
 	case "share-busy":
 		r.Title = "Already hosting outside this window"
 		r.Advice = "Another potato is hosting this share. Stop it there, then start again here."
