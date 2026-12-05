@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/thevariableK/Octo-Potato/internal/compat"
+	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
 
 func TestRedactReport(t *testing.T) {
@@ -35,6 +36,9 @@ func TestRedactReport(t *testing.T) {
 		{"direct path via 203.0.113.7:41641", "direct path via [address]:41641"},
 		{"forwarding 127.0.0.1:34197 and 0.0.0.0:7777", "forwarding 127.0.0.1:34197 and 0.0.0.0:7777"},
 		{"via [2001:db8::17]:41641 and fe80::1%eth0", "via [address]:41641 and [address]"},
+		{"2001:db8::17: connection refused", "[address]: connection refused"},
+		{"fe80::1: permission denied and peer:2001:db8::17", "[address]: permission denied and peer:[address]"},
+		{"2001:db8::: error", "[address]: error"},
 		{"mapped [::ffff:192.0.2.5]:41641 and 64:ff9b::198.51.100.4", "mapped [::ffff:[address]]:41641 and [address][address]"},
 		{"next to text: x203.0.113.7_1", "next to text: x[address]_1"},
 		{"local [::1]:80 at 15:04:05", "local [::1]:80 at 15:04:05"},
@@ -178,5 +182,19 @@ func TestSaveFieldReportEdges(t *testing.T) {
 	}
 	if err := s.SaveFieldReport(); err == nil {
 		t.Error("saved without a way to ask where")
+	}
+
+	// A bad invite after a previous join must not report the earlier join's app.
+	r2 := &fakeRunner{}
+	s2 := NewPotatoService(Dependencies{Runner: r2})
+	if err := s2.StartJoin(appLink(t, "factorio", nil, []uint16{34197})); err != nil {
+		t.Fatal(err)
+	}
+	r2.joinEvent(&stream.Stopped{Type: stream.TypeStopped})
+	r2.joinProc.waitCh <- nil
+	waitFor(t, "join idle", func() bool { return s2.State().Join.Phase == PhaseIdle })
+	_ = s2.StartJoin("not-an-invite")
+	if rep := s2.fieldReport(time.Time{}); strings.Contains(rep, "app factorio") {
+		t.Errorf("bad invite carried over previous join's app:\n%s", rep)
 	}
 }

@@ -364,6 +364,7 @@ func (s *PotatoService) RefreshShares() error {
 		// One this window just created isn't listed until it starts.
 		if name := s.state.HostShare; name != "" && s.hostCancel == nil && s.hostNew == (HostOptions{}) && !s.listedLocked(name) {
 			s.state.HostShare, forgot = "", true
+			s.clearHostRefusalLocked()
 			s.state.SharesMessage = fmt.Sprintf("Share %q is gone, so Start hosting no longer starts it.", name)
 		}
 	}
@@ -386,6 +387,16 @@ func (s *PotatoService) refreshSharesLater() {
 	go s.RefreshShares()
 }
 
+// clearHostRefusalLocked drops any pending host refusal and audience-change
+// confirmation state when the selected share changes, disappears, or moves.
+func (s *PotatoService) clearHostRefusalLocked() {
+	s.state.HostRefusal = nil
+	s.keepDigest, s.keepShare, s.keepNew = "", "", HostOptions{}
+	if s.state.Host.Phase == PhaseError {
+		s.state.Host = TunnelState{Phase: PhaseIdle}
+	}
+}
+
 // SelectShare picks the share Start hosting starts, now and next time the
 // window opens: "" is the default identity.
 func (s *PotatoService) SelectShare(name string) error {
@@ -399,11 +410,7 @@ func (s *PotatoService) SelectShare(name string) error {
 		return fmt.Errorf("there's no saved share %q; refresh the list", name)
 	}
 	s.state.HostShare, s.hostNew = name, HostOptions{}
-	s.state.HostRefusal = nil
-	s.keepDigest, s.keepShare, s.keepNew = "", "", HostOptions{}
-	if s.state.Host.Phase == PhaseError {
-		s.state.Host = TunnelState{Phase: PhaseIdle}
-	}
+	s.clearHostRefusalLocked()
 	state := s.snapshotLocked()
 	s.mu.Unlock()
 	s.emit(state)
@@ -474,6 +481,9 @@ func (s *PotatoService) RemoveShare(name, confirm string) error {
 		// Nothing started meanwhile: starts wait for the change.
 		if state.HostShare == name && s.hostCancel == nil {
 			state.HostShare, s.hostNew, forgot = "", HostOptions{}, true
+			s.clearHostRefusalLocked()
+		} else if s.keepShare == name {
+			s.clearHostRefusalLocked()
 		}
 	})
 	if forgot {
@@ -518,6 +528,9 @@ func (s *PotatoService) AdoptShare(name string) error {
 	moved := s.listedLocked(name) && s.hostCancel == nil
 	if moved {
 		s.state.HostShare, s.hostNew = name, HostOptions{}
+	}
+	if s.hostCancel == nil {
+		s.clearHostRefusalLocked()
 	}
 	state := s.snapshotLocked()
 	s.mu.Unlock()

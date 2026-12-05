@@ -155,8 +155,9 @@ const els = {
 };
 
 let currentState = null;
-let lastAutoInvite = '';
+let lastInviteSeq = 0;
 let lastStateInvite = null;
+let pendingShown = '';
 let paintedTheme = '';
 let logCount = 0;
 
@@ -370,7 +371,16 @@ function requestPreview() {
   renderInvitePreview();
   const text = els.inviteInput.value;
   const shown = currentPreview();
-  if ((shown && !shown.retry) || text === pendingText) return;
+  if (shown && !shown.retry) {
+    // Backspacing back to already-previewed text must cancel any queued
+    // or in-flight request for intermediate text, so it can't overwrite
+    // the valid preview when it settles.
+    window.clearTimeout(previewTimer);
+    pendingText = null;
+    previewSeq++;
+    return;
+  }
+  if (text === pendingText) return;
   window.clearTimeout(previewTimer);
   pendingText = text;
   previewTimer = window.setTimeout(async () => {
@@ -388,7 +398,7 @@ function requestPreview() {
       preview = { text, error: `couldn't check this invite: ${err?.message || err}`, retry: true };
     }
     if (pendingText === text) pendingText = null;
-    if (seq !== previewSeq) return;
+    if (seq !== previewSeq || text !== els.inviteInput.value) return;
     invitePreview = preview;
     renderInvitePreview();
   }, 150);
@@ -398,9 +408,13 @@ function requestPreview() {
 // answers name that session, so a click that lands after it ended isn't
 // sent to the next one, which may be another share.
 function renderPendingFriends(ids, run) {
-  els.pendingPanel.hidden = !ids || ids.length === 0;
+  const list = ids || [];
+  els.pendingPanel.hidden = list.length === 0;
+  const key = JSON.stringify([run, list]);
+  if (key === pendingShown) return;
+  pendingShown = key;
   els.pendingFriends.textContent = '';
-  for (const id of ids || []) {
+  for (const id of list) {
     const row = document.createElement('div');
     row.className = 'friend-row';
     const label = document.createElement('code');
@@ -879,9 +893,15 @@ function render(state) {
   renderRefusal(state.hostRefusal);
   renderShares(state, hostActive);
 
-  // Only replace the box when the backend's invite changed (a clicked link,
-  // say). Unrelated state updates must not wipe an invite being typed.
-  if ((state.invite || '') !== lastStateInvite) {
+  // Replace the box when a new link click arrived (even for the same
+  // permanent invite) or when the backend's invite value changed. Unrelated
+  // state updates must not wipe an invite being typed.
+  const linkArrived = (state.inviteSeq || 0) !== lastInviteSeq;
+  if (linkArrived) {
+    lastInviteSeq = state.inviteSeq || 0;
+    lastStateInvite = state.invite || '';
+    els.inviteInput.value = lastStateInvite;
+  } else if ((state.invite || '') !== lastStateInvite) {
     lastStateInvite = state.invite || '';
     els.inviteInput.value = lastStateInvite;
   }
@@ -919,8 +939,7 @@ function render(state) {
     els.unregisterProtocol.disabled = !state.protocolRegistered;
   }
 
-  if (state.inviteFromLink && state.invite && state.invite !== lastAutoInvite) {
-    lastAutoInvite = state.invite;
+  if (linkArrived && state.inviteFromLink && state.invite) {
     setScreen('join');
   }
 
@@ -966,7 +985,14 @@ els.refreshShares.addEventListener('click', () => {
 });
 els.newShareToggle.addEventListener('click', () => showNewShare());
 els.newShareApp.addEventListener('change', showCustomPorts);
-els.resumeAdoption.addEventListener('click', () => startFromRefusal(els.resumeAdoption, () => api.ResumeAdoption()));
+els.resumeAdoption.addEventListener('click', async () => {
+  els.resumeAdoption.disabled = true;
+  try {
+    await runAction(() => api.ResumeAdoption(), 'host');
+  } finally {
+    els.resumeAdoption.disabled = activePhase(currentState?.host?.phase) || !!currentState?.sharesBusy;
+  }
+});
 els.cancelNewShare.addEventListener('click', () => {
   els.newShareForm.hidden = true;
 });
@@ -990,7 +1016,7 @@ els.newShareForm.addEventListener('submit', async (event) => {
     appendLog('host', errorText(err));
   } finally {
     creatingShare = false;
-    els.createShare.disabled = activePhase(currentState?.host?.phase);
+    els.createShare.disabled = activePhase(currentState?.host?.phase) || !!currentState?.sharesBusy;
   }
 });
 els.dismissRefusal.addEventListener('click', () => {
@@ -1018,9 +1044,13 @@ els.retryJoin.addEventListener('click', async () => {
 els.launchGame.addEventListener('click', () => {
   runAction(() => api.LaunchGame(currentState?.join?.run || 0), 'join');
 });
-els.removeLauncherServers.addEventListener('click', () => {
+els.removeLauncherServers.addEventListener('click', async () => {
   els.removeLauncherServers.disabled = true;
-  runAction(() => api.RemoveLauncherServers(), 'join');
+  try {
+    await runAction(() => api.RemoveLauncherServers(), 'join');
+  } finally {
+    if (currentState) renderLauncherCleanup(currentState);
+  }
 });
 els.chooseProgram.addEventListener('click', () => {
   runAction(() => api.ChooseProgram(currentState?.join?.run || 0), 'join');
@@ -1047,7 +1077,7 @@ els.sendHostCommand.addEventListener('click', () => {
   runAction(() => api.SendHostCommand(currentState?.host?.run || 0, command), 'host');
 });
 els.hostCommand.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !els.sendHostCommand.disabled) {
+  if (event.key === 'Enter' && !event.isComposing && !els.sendHostCommand.disabled) {
     els.sendHostCommand.click();
   }
 });

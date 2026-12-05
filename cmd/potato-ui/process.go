@@ -257,7 +257,7 @@ func startCLI(ctx context.Context, path string, args []string, out Output) (*cli
 	cmd.Stderr = logs
 	if err := cmd.Start(); err != nil {
 		stop()
-		return nil, err
+		return nil, fmt.Errorf("%s: %v", filepath.Base(path), innermost(err))
 	}
 	if err := tieToCompanion(cmd); err != nil {
 		// Without the tie the process could outlive the window. Don't run

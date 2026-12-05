@@ -178,6 +178,10 @@ select {
   font-size: 10px;
 }
 
+select:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
 .warning-bar {
   margin-top: 8px;
   padding: 9px 11px;
@@ -386,7 +390,7 @@ textarea:focus {
 
 .detail-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   border: 1px solid var(--border);
   border-top: 0;
   background: var(--panel);
@@ -760,7 +764,16 @@ button.danger { border-color: var(--danger); color: var(--danger); }
 .friend-status { font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.75; }
 .friend-status.blocked { color: var(--warning); opacity: 1; }
 .friend-traffic { font-size: 11px; opacity: 0.8; }
-.detail.wide { grid-column: 1 / -1; }
+.detail.wide {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--border-dark);
+  border-right: 0;
+}
+.detail.wide strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 .friend-name-input {
   min-width: 0;
   color: var(--text);

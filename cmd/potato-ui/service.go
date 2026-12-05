@@ -90,7 +90,11 @@ type UIState struct {
 	ProtocolSupported  bool          `json:"protocolSupported"`
 	Invite             string        `json:"invite"`
 	InviteFromLink     bool          `json:"inviteFromLink"`
-	Host               TunnelState   `json:"host"`
+	// InviteSeq increments each time PresentInvite accepts a clicked link so
+	// clicking the same permanent invite again still refills the Join box and
+	// switches to the Join tab.
+	InviteSeq int64       `json:"inviteSeq"`
+	Host      TunnelState `json:"host"`
 	// HostShare is the saved share Start Hosting starts; "" is the
 	// default identity.
 	HostShare string `json:"hostShare"`
@@ -318,7 +322,7 @@ var themeOptions = []ThemeOption{
 
 // inviteLinkPattern finds an invite link in pasted text, and in log lines
 // as a safeguard: the CLI keeps the invite out of its log already.
-var inviteLinkPattern = regexp.MustCompile(`potato://join/\S+`)
+var inviteLinkPattern = regexp.MustCompile(`(?i)potato://join/\S+`)
 
 // NewPotatoService constructs the UI controller and loads persisted state.
 func NewPotatoService(deps Dependencies) *PotatoService {
@@ -398,11 +402,12 @@ func cleanInviteLink(s string) string {
 	return strings.TrimRight(s, ".,;)]}\"'")
 }
 
-// redactInvites hides invite links in a line bound for the visible log. An
-// invite is a bearer secret, and the log is the part of the window most
-// likely to end up in a screenshot.
+// redactInvites hides invite links and bare tailcat addresses in a line
+// bound for the visible log. An invite is a bearer secret, and the log is
+// the part of the window most likely to end up in a screenshot.
 func redactInvites(line string) string {
-	return inviteLinkPattern.ReplaceAllString(line, "potato://join/[hidden]")
+	line = inviteLinkPattern.ReplaceAllString(line, "potato://join/[hidden]")
+	return tailcatAddrPattern.ReplaceAllString(line, "tc[hidden]")
 }
 
 // exitMessage explains a failed run. The stopped event's error says why;
@@ -1083,6 +1088,7 @@ func (s *PotatoService) startJoin(inviteText string, retry bool) error {
 			}
 			state.Invite = inviteText
 			state.InviteFromLink = false
+			s.joinPlan = joinplan.Plan{}
 			state.Join = TunnelState{Phase: PhaseError, Message: err.Error()}
 			state.JoinRefusal = nil
 		})
@@ -1234,8 +1240,10 @@ func (s *PotatoService) PresentInvite(inviteText string) {
 		}
 		state.Invite = inviteText
 		state.InviteFromLink = true
+		state.InviteSeq++
 		state.JoinRefusal = nil
 		if err != nil {
+			s.joinPlan = joinplan.Plan{}
 			state.Join = TunnelState{Phase: PhaseError, Message: err.Error()}
 		} else {
 			state.Join = TunnelState{Phase: PhaseIdle, Message: "invite ready; press Join Server"}
@@ -1260,7 +1268,7 @@ func (s *PotatoService) SetTheme(theme string) error {
 	share := s.savedShare
 	s.mu.Unlock()
 	if err := s.deps.Settings.Save(settings.Settings{Theme: theme, HostShare: share}); err != nil {
-		return err
+		return fmt.Errorf("couldn't save theme: %v", innermost(err))
 	}
 	s.update(func(state *UIState) {
 		state.Theme = theme
@@ -1350,6 +1358,9 @@ func (s *PotatoService) UnregisterProtocol() error {
 	}
 	err := s.deps.Registrar.Unregister()
 	s.refreshRegistration()
+	if errors.Is(err, protocol.ErrNotOwner) {
+		return protocol.ErrNotOwner
+	}
 	return err
 }
 

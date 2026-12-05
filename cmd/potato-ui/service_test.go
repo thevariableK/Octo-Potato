@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -920,5 +922,50 @@ func TestUnreadableRegistrationClearsClaims(t *testing.T) {
 	if got.ProtocolRegistered || got.ProtocolHolder != "" || got.RegistrationWarning == "" {
 		t.Fatalf("after an unreadable registry: registered = %v, holder = %q, warning = %q",
 			got.ProtocolRegistered, got.ProtocolHolder, got.RegistrationWarning)
+	}
+}
+
+func TestPresentSameInviteIncrementsSeq(t *testing.T) {
+	s := NewPotatoService(Dependencies{})
+	inv := testInvite(t)
+	s.PresentInvite(inv)
+	first := s.State().InviteSeq
+	s.PresentInvite(inv)
+	second := s.State().InviteSeq
+	if first == 0 || second <= first {
+		t.Fatalf("InviteSeq = %d then %d; want strictly increasing", first, second)
+	}
+}
+
+func TestRedactInvitesCaseInsensitiveAndBareAddr(t *testing.T) {
+	got := redactInvites("link POTATO://join/tcSecret123456789012345 and bare tcAbCdEfGhIjKlMnOpQrStUvWx_-12")
+	if strings.Contains(got, "Secret") || strings.Contains(got, "AbCdEf") {
+		t.Fatalf("redactInvites leaked secret: %q", got)
+	}
+}
+
+type failingSettingsStore struct{ err error }
+
+func (f failingSettingsStore) Load() (settings.Settings, error) { return settings.Default(), nil }
+func (f failingSettingsStore) Save(settings.Settings) error     { return f.err }
+
+func TestLogErrorsStripPaths(t *testing.T) {
+	// SetTheme must not leak file paths from PathError or LinkError.
+	s := NewPotatoService(Dependencies{Settings: failingSettingsStore{
+		err: &os.LinkError{Op: "rename", Old: `C:\secret-dir\.settings.tmp`, New: `C:\secret-dir\settings.json`, Err: errors.New("access denied")},
+	}})
+	if err := s.SetTheme(settings.ThemeDark); err == nil || strings.Contains(err.Error(), "secret-dir") {
+		t.Fatalf("SetTheme error leaked path: %v", err)
+	}
+
+	// UnregisterProtocol must not quote another handler's executable path.
+	reg := &fakeRegistrar{
+		other:         `"C:\secret-dir\other.exe" "%1"`,
+		unregisterErr: fmt.Errorf(`%w ("C:\secret-dir\other.exe" "%%1"); not removing it`, protocol.ErrNotOwner),
+	}
+	s2 := NewPotatoService(Dependencies{Registrar: reg})
+	err := s2.UnregisterProtocol()
+	if !errors.Is(err, protocol.ErrNotOwner) || strings.Contains(err.Error(), "secret-dir") {
+		t.Fatalf("UnregisterProtocol error leaked path: %v", err)
 	}
 }
