@@ -191,11 +191,14 @@ func (s *PotatoService) fieldReport(now time.Time) string {
 	}
 	b.WriteString("\nLog (oldest first, times UTC):\n")
 	for _, l := range lines {
-		scope := l.scope
+		scope, text := l.scope, l.text
 		if l.run != 0 {
+			// A run's line is potato's: drop its local time, which would
+			// read as a second, different time beside the report's.
 			scope = fmt.Sprintf("%s #%d", l.scope, l.run)
+			text = cliTimePattern.ReplaceAllString(text, "")
 		}
-		fmt.Fprintf(&b, "%s  %-8s %s\n", l.at.Format("15:04:05"), scope, red(l.text))
+		fmt.Fprintf(&b, "%s  %-8s %s\n", l.at.Format("15:04:05"), scope, red(text))
 	}
 	return b.String()
 }
@@ -228,7 +231,12 @@ var (
 	// Tailcat addresses carry the host's key: an invite without its link.
 	tailcatAddrPattern = regexp.MustCompile(`\btc[A-Za-z0-9_-]{20,}`)
 	// Friend and host IDs are 10 hex digits; keys and digests are longer.
-	hexIDPattern = regexp.MustCompile(`\b[0-9a-fA-F]{10,}\b`)
+	// A CI build ("ci-" and its commit) is matched whole, so it can be
+	// told from an ID.
+	hexIDPattern = regexp.MustCompile(`\b(?:ci-)?[0-9a-fA-F]{10,}\b`)
+	// cliTimePattern is the local time potato starts its log lines with.
+	// The report has its own, in UTC.
+	cliTimePattern = regexp.MustCompile(`^\d\d:\d\d:\d\d `)
 	// Home folders name their user. The name may have spaces and
 	// apostrophes, so all of it up to the next separator goes, even when
 	// that is too much; a quote followed by a space or punctuation ends it.
@@ -254,9 +262,17 @@ func redactReport(text string, names []string) string {
 		text = redactName(text, n)
 	}
 	text = hexIDPattern.ReplaceAllStringFunc(text, func(m string) string {
-		// A long run of decimal digits is a count, not a digest.
-		if len(m) > 10 && strings.Trim(m, "0123456789") == "" {
+		// A CI build names its commit, which is what the report is for.
+		hex, ci := strings.CutPrefix(m, "ci-")
+		if ci && len(hex) == 40 {
 			return m
+		}
+		// A long run of decimal digits is a count, not a digest.
+		if len(hex) > 10 && strings.Trim(hex, "0123456789") == "" {
+			return m
+		}
+		if ci {
+			return "ci-[id]"
 		}
 		return "[id]"
 	})

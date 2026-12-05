@@ -50,6 +50,10 @@ func TestRedactReport(t *testing.T) {
 		{"on DESKTOP-7qx, KESTREL's game; also alpha", "on [name], [name]'s game; also alpha"},
 		{`D:\Иван\SPT, иван again, not Ивановка; Zoë's too`, `D:\[name]\SPT, [name] again, not Ивановка; [name]'s too`},
 		{"build v1.2.3 caught up", "build v1.2.3 caught up"},
+		// A CI build names its commit; anything else after "ci-" may be an ID.
+		{"potato " + ciBuild, "potato " + ciBuild},
+		{"ci-0a1b2c3d4e and xci-0a1b2c3d4e", "ci-[id] and xci-[id]"},
+		{"ci-" + strings.Repeat("ab", 32) + " and ci-12345678901", "ci-[id] and ci-12345678901"},
 	} {
 		if got := redactReport(c.in, names); got != c.want {
 			t.Errorf("redactReport(%q)\n got %q\nwant %q", c.in, got, c.want)
@@ -100,6 +104,7 @@ func TestSaveFieldReport(t *testing.T) {
 	}
 	run := s.State().Join.Run
 	s.emitLog("join", run, "friend 0a1b2c3d4e connected via 198.51.100.4:41641")
+	s.emitLog("join", run, "10:32:32 potato "+ciBuild)
 	s.emitLog("host", 0, "invite potato://join/tcSecretSecretSecretSecret for KESTREL's host")
 	s.RememberLog("join", "couldn't stop: no join")
 	r.joinEvent(forwarding)
@@ -126,6 +131,8 @@ func TestSaveFieldReport(t *testing.T) {
 		"app factorio",
 		"game: Factorio, not started",
 		fmt.Sprintf("join #%d  friend [id] connected via [address]:41641", run),
+		// potato's own local time goes; the report's UTC time stays.
+		fmt.Sprintf("join #%d  potato %s\n", run, ciBuild),
 		"host     invite potato://join/[hidden] for [name]'s [name]",
 		"join     couldn't stop: no join",
 	} {

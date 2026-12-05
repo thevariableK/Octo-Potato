@@ -422,6 +422,9 @@ func TestClassifyRegionCode(t *testing.T) {
 	if _, where := classify(&ipnstate.PingResult{DERPRegionCode: "fra"}); where != "fra" {
 		t.Fatalf("plain region code = %q", where)
 	}
+	if _, where := classify(&ipnstate.PingResult{DERPRegionCode: "1"}); where != "relay 1" {
+		t.Fatalf("numbered region = %q, want relay 1", where)
+	}
 	if _, where := classify(&ipnstate.PingResult{DERPRegionCode: esc}); where != "relay" {
 		t.Fatalf("all-control region code = %q, want relay", where)
 	}
