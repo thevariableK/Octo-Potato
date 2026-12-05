@@ -332,12 +332,20 @@ func (s *PotatoService) RefreshShares() error {
 	defer cancel()
 	l, err := s.deps.Shares.Shares(ctx)
 	s.mu.Lock()
-	forgot := false
+	forgot, selected := false, false
 	if err != nil {
 		s.state.SharesError = err.Error()
 	} else {
 		s.state.SharesError = ""
 		s.state.Shares = shareRows(l)
+		// A create run that ended early may have saved its share: once
+		// it's listed, Start hosting starts it, not the one before.
+		if name := s.selectCreated; name != "" && s.hostCancel == nil {
+			s.selectCreated = ""
+			if s.listedLocked(name) {
+				s.state.HostShare, s.hostNew, selected = name, s.selectNew, true
+			}
+		}
 		// Once potato has recorded a share this window created, its record
 		// says what it serves: passing the service again would override
 		// changes made since in a terminal (custom ports and target
@@ -369,7 +377,7 @@ func (s *PotatoService) RefreshShares() error {
 	state := s.snapshotLocked()
 	s.mu.Unlock()
 	s.emit(state)
-	if forgot {
+	if forgot || selected {
 		s.saveSettings()
 	}
 	return nil
@@ -408,6 +416,7 @@ func (s *PotatoService) SelectShare(name string) error {
 		return fmt.Errorf("there's no saved share %q; refresh the list", name)
 	}
 	s.state.HostShare, s.hostNew = name, HostOptions{}
+	s.selectCreated, s.selectNew = "", HostOptions{}
 	s.clearHostRefusalLocked()
 	state := s.snapshotLocked()
 	s.mu.Unlock()
@@ -563,7 +572,8 @@ func (s *PotatoService) listedLocked(name string) bool {
 // CreateShare starts hosting appID as a new saved share: its own identity,
 // invite and guest list, which Start hosting then starts.
 //
-// The current selection changes only after the CLI confirms the new share is hosting.
+// The selection changes once the share exists: when it goes online, or
+// when a run that ended early is found to have saved it.
 func (s *PotatoService) CreateShare(name, appID string) error {
 	name = strings.TrimSpace(name)
 	if !shareNamePattern.MatchString(name) {
@@ -579,7 +589,8 @@ func (s *PotatoService) CreateShare(name, appID string) error {
 // CreateCustomShare starts hosting ports this window doesn't know as an
 // app, as a new saved share: tcp and udp are comma-separated ports (one
 // may be empty), and target the address the server listens on, "" for
-// this PC. Start hosting passes them again until potato records the share.
+// this PC. If the run ends before potato records the share, Start hosting
+// passes them again.
 func (s *PotatoService) CreateCustomShare(name, tcp, udp, target string) error {
 	name = strings.TrimSpace(name)
 	if !shareNamePattern.MatchString(name) {

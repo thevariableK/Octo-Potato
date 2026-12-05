@@ -20,7 +20,7 @@ func TestVersionJSON(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
 		t.Fatalf("%v:\n%s", err, out.String())
 	}
-	if got := keysOf(raw); got != "build,catalog,events,lists,schema" {
+	if got := keysOf(raw); got != "build,catalog,events,features,lists,schema" {
 		t.Errorf("keys: %s", got)
 	}
 	info, err := compat.Parse(out.Bytes())
@@ -34,6 +34,10 @@ func TestVersionJSON(t *testing.T) {
 	// What this CLI reports passes the companion's check.
 	if err := compat.Check(info, eventSchema); err != nil {
 		t.Errorf("the CLI fails its own check: %v", err)
+	}
+	// The flags it reports are there: the companion passes them.
+	if err := compat.Require(info, compat.CreateOnly, "create"); err != nil {
+		t.Error(err)
 	}
 
 	out.Reset()

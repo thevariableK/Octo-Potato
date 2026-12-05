@@ -723,6 +723,33 @@ function renderRefusal(ref) {
 // must not enable it again.
 let creatingShare = false;
 
+// createAsked is set when Create and start hands a new share to potato,
+// and createSeen once the state shows potato creating it. When it no
+// longer does, the form is shown again with what was typed if the name
+// turned out to be taken. It's cleared unless the run failed: then what
+// was typed is there to try again.
+let createAsked = false;
+let createSeen = false;
+
+function followCreate(state) {
+  if (!createAsked) return;
+  if (state.creating) {
+    createSeen = true;
+    return;
+  }
+  if (!createSeen) return;
+  createAsked = createSeen = false;
+  if (state.hostRefusal?.rename) {
+    showNewShare();
+    return;
+  }
+  if (state.host?.phase === 'error') return;
+  els.newShareName.value = '';
+  els.newShareTCP.value = '';
+  els.newShareUDP.value = '';
+  els.newShareTarget.value = '';
+}
+
 // shareAction is the row action being confirmed: { kind: 'remove' | 'move',
 // name, text }. It survives re-rendering, and so does what was typed.
 let shareAction = null;
@@ -919,7 +946,8 @@ function renderShareMessages(state, shares, hostActive) {
     showCustomPorts();
   }
 
-  const current = shares.find((share) => share.name === (state.hostShare || ''));
+  // While a new share is being created, the selected one isn't what runs.
+  const current = state.creating ? null : shares.find((share) => share.name === (state.hostShare || ''));
   els.hostTCP.textContent = current?.tcp || '—';
   els.hostUDP.textContent = current?.udp || '—';
   els.hostTarget.textContent = current?.target || '—';
@@ -956,12 +984,15 @@ function render(state) {
   renderPendingFriends(state.pendingFriends || [], state.host?.run || 0);
   renderFriends(state.friends || [], state.host?.phase === 'ready' ? state.host.run : 0);
   const unset = state.defaultUnset && !state.hostShare;
-  els.hostShare.hidden = !state.hostShare && !unset;
-  els.hostShare.textContent = state.hostShare
-    ? `Start hosting starts saved share "${state.hostShare}".`
-    : unset ? 'Nothing is chosen to share yet: Start hosting asks what to share.' : '';
+  els.hostShare.hidden = !state.creating && !state.hostShare && !unset;
+  els.hostShare.textContent = state.creating
+    ? `Creating share "${state.creating}".`
+    : state.hostShare
+      ? `Start hosting starts saved share "${state.hostShare}".`
+      : unset ? 'Nothing is chosen to share yet: Start hosting asks what to share.' : '';
   renderRefusal(state.hostRefusal);
   renderShares(state, hostActive);
+  followCreate(state);
 
   // Only replace the box when the backend's invite changed (a clicked link,
   // say). Unrelated state updates must not wipe an invite being typed.
@@ -1072,18 +1103,19 @@ els.newShareForm.addEventListener('submit', async (event) => {
   if (creatingShare) return;
   creatingShare = true;
   els.createShare.disabled = true;
+  // Set before the call: potato may already answer while it returns.
+  createAsked = true;
+  createSeen = false;
   try {
     if (els.newShareApp.value === 'custom') {
       await api.CreateCustomShare(shareName(els.newShareName.value), els.newShareTCP.value, els.newShareUDP.value, els.newShareTarget.value);
     } else {
       await api.CreateShare(shareName(els.newShareName.value), els.newShareApp.value);
     }
+    // What was typed stays until potato has the share (followCreate).
     els.newShareForm.hidden = true;
-    els.newShareName.value = '';
-    els.newShareTCP.value = '';
-    els.newShareUDP.value = '';
-    els.newShareTarget.value = '';
   } catch (err) {
+    createAsked = createSeen = false;
     await logError('host', err);
   } finally {
     creatingShare = false;
