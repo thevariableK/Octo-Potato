@@ -516,3 +516,67 @@ func TestServeTCPRetriesAccept(t *testing.T) {
 		t.Fatal("ServeTCP didn't return when its listener closed")
 	}
 }
+
+// Closing Conn without cancelling ctx must still cancel active UDP flows
+// promptly instead of leaking them until IdleTimeout or redialing.
+func TestUDPForwarderConnCloseCancelsFlows(t *testing.T) {
+	local := listenUDP(t)
+	var dials atomic.Int32
+	peerClosed := make(chan struct{}, 1)
+	u := &UDPForwarder{
+		Conn:        local,
+		IdleTimeout: time.Hour,
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			dials.Add(1)
+			a, b := net.Pipe()
+			go func() {
+				buf := make([]byte, 64)
+				for {
+					if _, err := b.Read(buf); err != nil {
+						b.Close()
+						select {
+						case peerClosed <- struct{}{}:
+						default:
+						}
+						return
+					}
+				}
+			}()
+			return a, nil
+		},
+		Logf: t.Logf,
+	}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- u.Serve(t.Context()) }()
+
+	sender := listenUDP(t)
+	if _, err := sender.WriteTo([]byte("hi"), local.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for dials.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if dials.Load() != 1 {
+		t.Fatalf("dials = %d, want 1", dials.Load())
+	}
+
+	// Close Conn while t.Context() is still active.
+	local.Close()
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not return after Conn.Close")
+	}
+	select {
+	case <-peerClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("active flow tunnel connection was not closed after Conn.Close")
+	}
+	if n := dials.Load(); n != 1 {
+		t.Fatalf("dials after Conn.Close = %d, want 1", n)
+	}
+}

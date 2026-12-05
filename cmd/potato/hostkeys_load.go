@@ -90,7 +90,11 @@ func loadOrCreateKeys(path string, mode keyMode) (hostKeys, error) {
 			log.Printf("note: -restore: there is no backup; the only saved identity is the one an interrupted key rotation was switching to")
 		}
 		log.Printf("warning: %s %s after an interrupted key rotation; finishing it with the new identity (friends need the new invite)", path, state)
-		return sk, commitKeys(path, sk)
+		if err := commitKeys(path, sk); err != nil {
+			return hostKeys{}, err
+		}
+		dropStaging()
+		return sk, nil
 	}
 
 	switch {

@@ -395,7 +395,16 @@ function requestPreview() {
   renderInvitePreview();
   const text = els.inviteInput.value;
   const shown = currentPreview();
-  if ((shown && !shown.retry) || text === pendingText) return;
+  if (shown && !shown.retry) {
+    // Backspacing back to already-previewed text must cancel any queued
+    // or in-flight request for intermediate text, so it can't overwrite
+    // the valid preview when it settles.
+    window.clearTimeout(previewTimer);
+    pendingText = null;
+    previewSeq++;
+    return;
+  }
+  if (text === pendingText) return;
   window.clearTimeout(previewTimer);
   pendingText = text;
   previewTimer = window.setTimeout(async () => {
@@ -413,7 +422,7 @@ function requestPreview() {
       preview = { text, error: `couldn't check this invite: ${err?.message || err}`, retry: true };
     }
     if (pendingText === text) pendingText = null;
-    if (seq !== previewSeq) return;
+    if (seq !== previewSeq || text !== els.inviteInput.value) return;
     invitePreview = preview;
     renderInvitePreview();
   }, 150);
@@ -1037,7 +1046,14 @@ els.refreshShares.addEventListener('click', () => {
 });
 els.newShareToggle.addEventListener('click', () => showNewShare());
 els.newShareApp.addEventListener('change', showCustomPorts);
-els.resumeAdoption.addEventListener('click', () => startFromRefusal(els.resumeAdoption, () => api.ResumeAdoption()));
+els.resumeAdoption.addEventListener('click', async () => {
+  els.resumeAdoption.disabled = true;
+  try {
+    await runAction(() => api.ResumeAdoption(), 'host');
+  } finally {
+    els.resumeAdoption.disabled = activePhase(currentState?.host?.phase) || !!currentState?.sharesBusy;
+  }
+});
 els.cancelNewShare.addEventListener('click', () => {
   els.newShareForm.hidden = true;
 });
@@ -1061,7 +1077,7 @@ els.newShareForm.addEventListener('submit', async (event) => {
     await logError('host', err);
   } finally {
     creatingShare = false;
-    els.createShare.disabled = activePhase(currentState?.host?.phase);
+    els.createShare.disabled = activePhase(currentState?.host?.phase) || !!currentState?.sharesBusy;
   }
 });
 els.dismissRefusal.addEventListener('click', () => {
@@ -1121,7 +1137,7 @@ els.sendHostCommand.addEventListener('click', () => {
   runAction(() => api.SendHostCommand(currentState?.host?.run || 0, command), 'host');
 });
 els.hostCommand.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !els.sendHostCommand.disabled) {
+  if (event.key === 'Enter' && !event.isComposing && !els.sendHostCommand.disabled) {
     els.sendHostCommand.click();
   }
 });

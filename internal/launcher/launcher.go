@@ -305,8 +305,12 @@ func lockSettings(path string, dryRun bool) (string, func(), error) {
 			return path, nil, fmt.Errorf("locking %s: %w", path, err)
 		}
 		if st, serr := os.Stat(lock); serr == nil && time.Since(st.ModTime()) > lockStale {
-			os.Remove(lock)
-			continue
+			// Serialize stale-lock reclamation through a sibling lockfile and
+			// re-check mtime under it, so two contenders can't delete a fresh
+			// lock the winner just created.
+			if reclaimStaleLock(lock) && !time.Now().After(deadline) {
+				continue
+			}
 		}
 		if time.Now().After(deadline) {
 			return path, nil, fmt.Errorf("another potato is editing %s; try again", path)
@@ -315,7 +319,29 @@ func lockSettings(path string, dryRun bool) (string, func(), error) {
 	}
 }
 
-const (
+// reclaimStaleLock removes lock only if it is still older than lockStale
+// while holding a sibling reclaim lock. It reports whether lock was removed.
+func reclaimStaleLock(lock string) bool {
+	reclaim := lock + ".reclaim"
+	rf, err := os.OpenFile(reclaim, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			if st, serr := os.Stat(reclaim); serr == nil && time.Since(st.ModTime()) > lockStale {
+				_ = os.Remove(reclaim)
+			}
+		}
+		return false
+	}
+	rf.Close()
+	defer os.Remove(reclaim)
+	st, err := os.Stat(lock)
+	if err != nil || time.Since(st.ModTime()) <= lockStale {
+		return false
+	}
+	return os.Remove(lock) == nil
+}
+
+var (
 	lockWait  = 5 * time.Second
 	lockStale = 30 * time.Second
 )

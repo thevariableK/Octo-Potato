@@ -159,17 +159,36 @@ var ErrTooNew = errors.New("this invite needs a newer potato; please update")
 // The one hard failure besides a bad address is an invite from a newer
 // version, whose meaning this build can't know.
 func Parse(s string) (Invite, error) {
-	if link := linkToken.FindString(s); link != "" {
-		inv, err := parseLink(link)
-		if err == nil || errors.Is(err, ErrTooNew) {
-			return inv, err
+	if links := linkToken.FindAllString(s, -1); len(links) > 0 {
+		var firstErr error
+		for _, link := range links {
+			inv, err := parseLink(link)
+			if err == nil || errors.Is(err, ErrTooNew) {
+				if err == nil && firstErr != nil {
+					inv.Warning = joinWarnings(fmt.Sprintf("ignored a broken link (%v)", firstErr), inv.Warning)
+				}
+				return inv, err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
-		// The link is broken; a valid bare address may still be elsewhere
-		// in the message.
+		// Every potato://join/ token was broken; a valid address (possibly
+		// with a lost or capitalised prefix and options) may still be
+		// elsewhere in the message.
 		if addr, ferr := findAddr(s); ferr == nil {
-			return Invite{Addr: addr, Warning: fmt.Sprintf("ignored a broken link (%v)", err)}, nil
+			warn := fmt.Sprintf("ignored a broken link (%v)", firstErr)
+			if q := queryAfter(s, addr); q != "" {
+				inv, err := parseLink(prefix + string(addr) + q)
+				if err != nil {
+					return Invite{}, err
+				}
+				inv.Warning = joinWarnings(warn, inv.Warning)
+				return inv, nil
+			}
+			return Invite{Addr: addr, Warning: warn}, nil
 		}
-		return Invite{}, err
+		return Invite{}, firstErr
 	}
 	addr, err := findAddr(s)
 	if err != nil {
@@ -249,9 +268,11 @@ func parseLink(link string) (Invite, error) {
 		}
 		inv.Version = n
 	}
-	if inv.Version >= 1 && !q.Has("tcp") && !q.Has("udp") {
-		// Every v1 invite names both lists; this one was cut short.
-		inv.Warning = joinWarnings(inv.Warning, "the invite's port list is missing (it may have been cut short)")
+	if inv.Version >= 1 && (!q.Has("tcp") || !q.Has("udp") || bareKey(query, "tcp") || bareKey(query, "udp")) {
+		// Every v1 invite names both lists, each with "=" (an empty list
+		// is "udp="); this one was cut short.
+		inv.Warning = joinWarnings(inv.Warning, "the invite's port list is missing or incomplete (it may have been cut short)")
+		return inv, nil
 	}
 	if q.Has("tcp") || q.Has("udp") {
 		tcp, terr := ParsePorts(trimJunk(q.Get("tcp")))
@@ -306,4 +327,15 @@ func findAddr(s string) (tailcat.Addr, error) {
 		}
 	}
 	return "", firstErr
+}
+
+// bareKey says whether query names key without "=", as a link cut
+// right after the key does.
+func bareKey(query, key string) bool {
+	for _, part := range strings.Split(query, "&") {
+		if part == key {
+			return true
+		}
+	}
+	return false
 }

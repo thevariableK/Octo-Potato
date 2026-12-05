@@ -168,7 +168,7 @@ func (s *PotatoService) fieldReport(now time.Time) string {
 		fmt.Fprintf(&b, "  friends connected: %s\n", paths)
 	}
 	join := tunnelSummary(st.Join)
-	if p := plan.Profile; p != nil && st.Join.Phase != PhaseIdle {
+	if p := plan.Profile; p != nil && st.Join.Run != 0 && st.Join.Phase != PhaseIdle {
 		join += "; app " + p.ID
 	}
 	fmt.Fprintf(&b, "Joining: %s\n", red(join))
@@ -255,7 +255,35 @@ func redactReport(text string, names []string) string {
 	text = homePattern.ReplaceAllString(text, "${1}[user]")
 	text = uncPattern.ReplaceAllString(text, `\\[host]\`)
 	ip := func(m string) string {
-		bare := strings.Trim(m, "[]")
+		prefix, suffix := "", ""
+		bare := m
+		if strings.HasPrefix(bare, "[") && strings.HasSuffix(bare, "]") {
+			bare = bare[1 : len(bare)-1]
+		} else {
+			// A lone bracket opens or closes a list around the address
+			// ("[2001:db8::1 2001:db8::2]", as Go prints a slice), or the
+			// zone stopped the match early ("[fe80::1%Ethernet 2]"): it
+			// stays in the output.
+			if strings.HasPrefix(bare, "[") {
+				prefix, bare = "[", bare[1:]
+			}
+			if strings.HasSuffix(bare, "]") {
+				suffix, bare = "]", bare[:len(bare)-1]
+			}
+			// ipv6Pattern can greedily include a colon from a surrounding
+			// label ("peer:2001:db8::17") or Go error separator
+			// ("2001:db8::17: connection refused"); peel a single edge
+			// colon when it isn't part of "::" and keep it in the output.
+			// Not beside a bracket: "[::ffff:" is what's left of a mapped
+			// address whose IPv4 part is already hidden, and "::ffff"
+			// would parse.
+			if prefix == "" && strings.HasPrefix(bare, ":") && (!strings.HasPrefix(bare, "::") || strings.HasPrefix(bare, ":::")) {
+				prefix, bare = ":", bare[1:]
+			}
+			if suffix == "" && prefix != "[" && strings.HasSuffix(bare, ":") && (!strings.HasSuffix(bare, "::") || strings.HasSuffix(bare, ":::")) {
+				suffix, bare = ":", bare[:len(bare)-1]
+			}
+		}
 		if i := strings.IndexByte(bare, '%'); i >= 0 {
 			bare = bare[:i]
 		}
@@ -263,7 +291,7 @@ func redactReport(text string, names []string) string {
 		if addr == nil || addr.IsLoopback() || addr.IsUnspecified() {
 			return m
 		}
-		return "[address]"
+		return prefix + "[address]" + suffix
 	}
 	text = ipv4Pattern.ReplaceAllStringFunc(text, ip)
 	text = ipv6Pattern.ReplaceAllStringFunc(text, ip)

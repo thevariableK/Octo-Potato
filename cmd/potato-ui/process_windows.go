@@ -61,18 +61,30 @@ func childJob() (windows.Handle, error) {
 	return job, nil
 }
 
+// stillActive is Windows' STILL_ACTIVE exit code (259) from GetExitCodeProcess.
+const stillActive = 259
+
 // tieToCompanion makes the started process end when the companion does.
 func tieToCompanion(cmd *exec.Cmd) error {
 	job, err := childJob()
 	if err != nil {
 		return fmt.Errorf("creating job object: %w", err)
 	}
-	proc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+	access := uint32(windows.PROCESS_SET_QUOTA | windows.PROCESS_TERMINATE | windows.PROCESS_QUERY_LIMITED_INFORMATION)
+	proc, err := windows.OpenProcess(access, false, uint32(cmd.Process.Pid))
 	if err != nil {
 		return fmt.Errorf("opening process: %w", err)
 	}
 	defer windows.CloseHandle(proc)
 	if err := windows.AssignProcessToJobObject(job, proc); err != nil {
+		// A fast-exiting child (e.g. immediate refusal) can already be
+		// terminating here, making Windows return ERROR_ACCESS_DENIED.
+		// An exited child cannot outlive the window; let Wait() report
+		// its real events and exit status.
+		var code uint32
+		if gerr := windows.GetExitCodeProcess(proc, &code); gerr == nil && code != stillActive {
+			return nil
+		}
 		return fmt.Errorf("assigning process to job: %w", err)
 	}
 	return nil

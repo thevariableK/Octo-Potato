@@ -179,3 +179,25 @@ func TestCheckTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestJoinDoubleDashAndNoInviteLeakInFlagError(t *testing.T) {
+	// "--" terminates flags, so a dash-prefixed chat invite must reach
+	// invite.Parse (failing with invite-invalid here) instead of the
+	// misplaced-flag error.
+	err := runJoinIO(t.Context(), []string{"-key-file", "", "--", "- potato://join/not-an-invite"}, strings.NewReader(""), io.Discard, io.Discard)
+	if errorCode(err) != "invite-invalid" {
+		t.Fatalf("join after --: err = %v (code %q), want invite-invalid", err, errorCode(err))
+	}
+	// Without "--", a real flag after the invite is still rejected.
+	err = runJoinIO(t.Context(), []string{"-key-file", "", "potato://join/not-an-invite", "-tcp", "6969"}, strings.NewReader(""), io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "before the invite") {
+		t.Fatalf("misplaced flag: err = %v", err)
+	}
+	// A dash-prefixed token after positional chat text containing an invite
+	// must never echo the invite in the misplaced-flag error.
+	secret := "-potato://join/tcSECRETTOKEN1234567890"
+	err = runJoinIO(t.Context(), []string{"-key-file", "", "hey", secret}, strings.NewReader(""), io.Discard, io.Discard)
+	if err != nil && strings.Contains(err.Error(), "tcSECRETTOKEN") {
+		t.Fatalf("error echoed private invite: %v", err)
+	}
+}

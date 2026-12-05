@@ -123,6 +123,10 @@ func innermost(err error) error {
 	if errors.As(err, &ee) {
 		return ee.Err
 	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Err
+	}
 	var pe *fs.PathError
 	if errors.As(err, &pe) {
 		return pe.Err

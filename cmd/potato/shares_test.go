@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -691,5 +692,29 @@ func TestRemovePromptDoesntHoldTheLock(t *testing.T) {
 	pw.Write([]byte("game\n"))
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestShareOfRelativeAndCase(t *testing.T) {
+	useConfigDir(t)
+	dir := filepath.Join(sharesDir(), "fika")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := shareOf("host-key.json"); got != "fika" {
+		t.Fatalf("shareOf(relative) = %q, want fika", got)
+	}
+	if runtime.GOOS == "windows" {
+		if got := shareOf(filepath.Join(sharesDir(), "Fika", "Host-Key.json")); got != "fika" {
+			t.Fatalf("shareOf(windows mixed case) = %q, want fika", got)
+		}
 	}
 }

@@ -358,3 +358,30 @@ func TestPotatoError(t *testing.T) {
 		t.Errorf("cliError: %v", err)
 	}
 }
+
+func TestRemoveShareClearsStaleRefusal(t *testing.T) {
+	l := &fakeLister{list: lists.Shares{Schema: lists.Schema, Shares: []lists.Share{{Name: "game", Status: lists.StatusStopped}}}}
+	r := &fakeRunner{}
+	s := NewPotatoService(Dependencies{Runner: r, Shares: l})
+	s.RefreshShares()
+	if err := s.SelectShare("game"); err != nil {
+		t.Fatal(err)
+	}
+	// Populate a pending audience-change refusal on "game".
+	s.mu.Lock()
+	s.state.HostRefusal = &HostRefusal{Code: "audience-change", Title: "Audience change"}
+	s.keepDigest, s.keepShare = "deadbeef", "game"
+	s.state.Host = TunnelState{Phase: PhaseError, Message: "refused"}
+	s.mu.Unlock()
+
+	if err := s.RemoveShare("game", "game"); err != nil {
+		t.Fatal(err)
+	}
+	got := s.State()
+	if got.HostRefusal != nil || got.Host.Phase != PhaseIdle {
+		t.Fatalf("stale refusal survived RemoveShare: refusal=%+v host=%+v", got.HostRefusal, got.Host)
+	}
+	if err := s.KeepAccessAndStart(); err == nil {
+		t.Fatal("KeepAccessAndStart succeeded after share removal")
+	}
+}

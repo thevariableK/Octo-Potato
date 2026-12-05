@@ -27,6 +27,9 @@ func TestHandlerCommands(t *testing.T) {
 		{ui, false, true},
 		{`"C:\Other\other.exe" "%1"`, false, false},
 		{`"C:\notpotato.exe" link "%1"`, false, false},
+		{`"C:\Tools\wrapper.exe" "C:\Games\potato.exe" link "%1"`, false, false},
+		{`cmd.exe /c "C:\potato.exe" link "%1"`, false, false},
+		{`"C:\Tools\wrapper.exe" "C:\Games\potato-ui.exe" "%1"`, false, false},
 		{"", false, false},
 	} {
 		if got := IsCLICommand(c.command); got != c.cli {

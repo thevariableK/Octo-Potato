@@ -542,6 +542,8 @@ func (u *UDPForwarder) Serve(ctx context.Context) error {
 	}
 	stop := context.AfterFunc(ctx, func() { u.Conn.Close() })
 	defer stop()
+	flowCtx, cancelFlows := context.WithCancel(ctx)
+	defer cancelFlows()
 
 	buf := make([]byte, 65535)
 	for {
@@ -564,7 +566,7 @@ func (u *UDPForwarder) Serve(ctx context.Context) error {
 		copy(pkt, buf[:n])
 
 		u.mu.Lock()
-		u.enqueueLocked(ctx, netip.AddrPortFrom(src.Addr().Unmap(), src.Port()), pkt)
+		u.enqueueLocked(flowCtx, netip.AddrPortFrom(src.Addr().Unmap(), src.Port()), pkt)
 		u.mu.Unlock()
 	}
 }

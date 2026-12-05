@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -321,4 +323,36 @@ func TestJoinLaunch(t *testing.T) {
 			uc.Close()
 		}
 	})
+}
+
+// A failing launch marks gameLaunch closed so a second launch command
+// receives codeStopping rather than attempting to launch again.
+func TestGameLaunchFailMarksClosed(t *testing.T) {
+	useConfigDir(t)
+	notProgram := filepath.Join(t.TempDir(), "factorio.exe")
+	if err := os.WriteFile(notProgram, []byte("not a program"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := runLaunchCmd([]string{"set", "factorio", notProgram}, &out); err != nil {
+		t.Fatal(err)
+	}
+	p, ok := apps.Lookup("factorio")
+	if !ok {
+		t.Fatal("factorio missing from catalog")
+	}
+	var evBuf bytes.Buffer
+	ev := newEvents(&evBuf)
+	g := &gameLaunch{ev: ev, end: func(error) {}}
+	g.setApp(&p)
+	g.setReady(netip.MustParseAddrPort("127.0.0.1:34197"))
+
+	a1, ended1, _ := g.start()
+	if a1.code != codeLaunchFailed || ended1 == nil {
+		t.Fatalf("first start: answer=%+v ended=%v, want launch-failed", a1, ended1)
+	}
+	a2, ended2, _ := g.start()
+	if a2.code != codeStopping || ended2 != nil {
+		t.Fatalf("second start after fail: answer=%+v ended=%v, want codeStopping", a2, ended2)
+	}
 }

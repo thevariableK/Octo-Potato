@@ -108,15 +108,23 @@ func shareOf(path string) string {
 	if configDir() == "" || !sameName(filepath.Base(path), "host-key.json") {
 		return ""
 	}
-	dir := filepath.Dir(path)
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	dir := filepath.Dir(filepath.Clean(abs))
 	if !samePath(filepath.Dir(dir), sharesDir()) {
 		return ""
 	}
+	// Share names are lowercase; Windows finds the folder in any case.
+	name := filepath.Base(dir)
 	if runtime.GOOS == "windows" {
-		// Share names are lowercase; Windows finds the folder in any case.
-		return strings.ToLower(filepath.Base(dir))
+		name = strings.ToLower(name)
 	}
-	return filepath.Base(dir)
+	if checkShareName(name) != nil {
+		return ""
+	}
+	return name
 }
 
 // hostOpts is what `potato host` was asked to do.

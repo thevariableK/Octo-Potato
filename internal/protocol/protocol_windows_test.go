@@ -27,6 +27,29 @@ func TestWindowsRegistrationRoundTrip(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 	t.Cleanup(func() { _ = deleteKeyTree(registry.CURRENT_USER, ClassesPath(scheme)) })
+	// Simulate a stale COM DelegateExecute value from a prior handler; a
+	// fresh Register must remove it so Windows uses our (Default) command.
+	if k, err := registry.OpenKey(registry.CURRENT_USER, ClassesPath(scheme)+`\shell\open\command`, registry.SET_VALUE); err != nil {
+		t.Fatalf("open command key: %v", err)
+	} else {
+		if err := k.SetStringValue("DelegateExecute", "{11111111-1111-1111-1111-111111111111}"); err != nil {
+			k.Close()
+			t.Fatalf("set DelegateExecute: %v", err)
+		}
+		k.Close()
+	}
+	if err := Register(scheme, exe); err != nil {
+		t.Fatalf("Register over DelegateExecute: %v", err)
+	}
+	if k, err := registry.OpenKey(registry.CURRENT_USER, ClassesPath(scheme)+`\shell\open\command`, registry.QUERY_VALUE); err != nil {
+		t.Fatalf("open command key after Register: %v", err)
+	} else {
+		_, _, derr := k.GetStringValue("DelegateExecute")
+		k.Close()
+		if !errors.Is(derr, registry.ErrNotExist) {
+			t.Fatalf("DelegateExecute still present after Register: %v", derr)
+		}
+	}
 	registered, err = Registered(scheme, exe)
 	if err != nil {
 		t.Fatalf("Registered after create: %v", err)

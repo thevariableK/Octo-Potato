@@ -60,13 +60,22 @@ func CommandLine(exePath string) string {
 // wherever that potato.exe is. The CLI treats any of them as its own, so
 // `potato uninstall` still works after potato.exe has moved.
 func IsCLICommand(command string) bool {
-	return strings.HasSuffix(strings.ToLower(command), `\potato.exe" link "%1"`)
+	return isSingleQuotedCommand(command, `\potato.exe" link "%1"`)
 }
 
 // IsCompanionCommand reports whether command opens links in a potato-ui
 // companion window, wherever that potato-ui.exe is.
 func IsCompanionCommand(command string) bool {
-	return strings.HasSuffix(strings.ToLower(command), `\potato-ui.exe" "%1"`)
+	return isSingleQuotedCommand(command, `\potato-ui.exe" "%1"`)
+}
+
+// isSingleQuotedCommand verifies command has the exact shape produced by
+// Handler.Command: a single quoted executable path ending in suffix, with
+// no embedded quotes that could wrap another program around it.
+func isSingleQuotedCommand(command, suffix string) bool {
+	return strings.HasPrefix(command, `"`) &&
+		strings.HasSuffix(strings.ToLower(command), suffix) &&
+		strings.Count(command, `"`) == 4
 }
 
 // InviteFromArgs returns the first argument for scheme, tolerating quotes that

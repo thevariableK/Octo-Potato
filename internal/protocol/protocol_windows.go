@@ -40,6 +40,12 @@ func RegisterAt(path string, h Handler) error {
 			return err
 		}
 	}
+	// Windows prefers DelegateExecute over (Default) when launching a URL
+	// handler; remove any stale value left by a prior handler.
+	if k, err := registry.OpenKey(registry.CURRENT_USER, path+`\shell\open\command`, registry.SET_VALUE); err == nil {
+		_ = k.DeleteValue("DelegateExecute")
+		k.Close()
+	}
 	return nil
 }
 

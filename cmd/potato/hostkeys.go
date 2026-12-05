@@ -106,7 +106,7 @@ func commitKeys(path string, k hostKeys) error {
 	if err := afterCommit(stepWriteBackup, func() error { return writeFileAtomic(bak, b) }); err != nil {
 		return err
 	}
-	if rotating {
+	if rotating || fileExists(staging) {
 		return afterCommit(stepRemoveStaging, func() error { return removeIfExists(staging) })
 	}
 	return nil

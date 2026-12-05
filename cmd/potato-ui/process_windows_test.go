@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -44,5 +45,31 @@ func TestChildEndsWithCompanion(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("child outlived the job handle")
+	}
+}
+
+// A fast-exiting child (for example an immediate refusal) that exits before
+// AssignProcessToJobObject runs must not fail tieToCompanion with AccessDenied.
+func TestFastExitingChildNotMaskedByJobAssign(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer cmd.Wait()
+
+	// Wait until the child has actually exited (while cmd still holds its
+	// process handle so its PID remains valid) to deterministically hit the
+	// post-exit race window in tieToCompanion.
+	proc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		t.Fatalf("OpenProcess: %v", err)
+	}
+	defer windows.CloseHandle(proc)
+	if _, err := windows.WaitForSingleObject(proc, 10_000); err != nil {
+		t.Fatalf("WaitForSingleObject: %v", err)
+	}
+
+	if err := tieToCompanion(cmd); err != nil {
+		t.Fatalf("tieToCompanion on exited child failed: %v", err)
 	}
 }
