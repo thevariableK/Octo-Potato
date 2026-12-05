@@ -96,8 +96,19 @@ func (r *CLIProcessRunner) CLIInfo(ctx context.Context) (compat.Info, error) {
 }
 
 func (r *CLIProcessRunner) start(ctx context.Context, args []string, out Output) (*cliProcess, error) {
+	return r.startNeeding(ctx, args, out, "", "")
+}
+
+// startNeeding is start, refusing a CLI without feature (none if "") and
+// saying it can't do what.
+func (r *CLIProcessRunner) startNeeding(ctx context.Context, args []string, out Output, feature, what string) (*cliProcess, error) {
 	if err := r.compat.ensure(ctx, r.Path, r.prefix); err != nil {
 		return nil, err
+	}
+	if info := r.compat.passed(); feature != "" {
+		if err := compat.Require(info, feature, what); err != nil {
+			return nil, describeMismatch(r.Path, info, err)
+		}
 	}
 	return startCLI(ctx, r.Path, append(append([]string(nil), r.prefix...), args...), out)
 }
@@ -326,6 +337,11 @@ func startCLI(ctx context.Context, path string, args []string, out Output) (*cli
 // StartHost starts `potato host -events json`. Clipboard copying is left
 // to the UI so the invite is copied only when the user presses Copy Invite.
 func (r *CLIProcessRunner) StartHost(ctx context.Context, opts HostOptions, out Output) (HostProcess, error) {
+	if opts.CreateOnly {
+		// A CLI from before -create-only would stop at the flag, with
+		// only its usage to show for it.
+		return r.startNeeding(ctx, hostArgs(opts), out, compat.CreateOnly, "create a new share without risking an existing one")
+	}
 	return r.start(ctx, hostArgs(opts), out)
 }
 

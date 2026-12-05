@@ -34,7 +34,7 @@ func runVersion(args []string, out io.Writer) error {
 	if *asJSON {
 		return writeJSON(out, compat.Info{
 			Schema: compat.Schema, Build: buildVersion(), Catalog: apps.Revision(),
-			Lists: listSchema, Events: eventSchema,
+			Lists: listSchema, Events: eventSchema, Features: compat.Features,
 		})
 	}
 	_, err := fmt.Fprintln(out, "potato "+buildVersion())

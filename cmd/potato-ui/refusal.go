@@ -100,6 +100,26 @@ type HostRefusal struct {
 	// Choose offers to choose what to share: an app or ports, as a new
 	// saved share.
 	Choose bool `json:"choose,omitempty"`
+	// Rename says a new share's name was taken: the window shows the new
+	// share form again, with what was typed, to pick another.
+	Rename bool `json:"rename,omitempty"`
+}
+
+// nameTaken says potato refused to create a share because it exists:
+// recorded (share-exists), or running in another potato (share-busy).
+func nameTaken(e *stream.Error) bool {
+	return e != nil && (e.Code == "share-exists" || e.Code == "share-busy")
+}
+
+// describeNameTaken is the refusal of a create run whose name, share,
+// was taken since the window listed the shares.
+func describeNameTaken(e *stream.Error, share string) *HostRefusal {
+	r := &HostRefusal{Code: e.Code, Title: fmt.Sprintf("Share %q already exists", share), Message: e.Message, Rename: true}
+	r.Advice = "Nothing was started or changed. Choose another name, or pick the existing share in the Shares list."
+	if e.Code == "share-busy" {
+		r.Advice = "Another potato is hosting it. Nothing was started or changed. Choose another name, or pick the existing share in the Shares list once that potato stops."
+	}
+	return r
 }
 
 // AudienceView is an audience-change refusal's details, for people.

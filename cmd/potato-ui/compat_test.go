@@ -50,7 +50,21 @@ func helperRunner() *CLIProcessRunner {
 }
 
 func matching() compat.Info {
-	return compat.Info{Schema: compat.Schema, Build: "v-cli", Catalog: apps.Revision(), Lists: 1, Events: eventsWanted}
+	return compat.Info{Schema: compat.Schema, Build: "v-cli", Catalog: apps.Revision(), Lists: 1, Events: eventsWanted, Features: compat.Features}
+}
+
+// A CLI from before -create-only passes the check, but creating a share
+// through it is refused up front, naming the program to update: it would
+// stop at the flag, with only its usage to show.
+func TestCreateOnlyNeedsTheFeature(t *testing.T) {
+	old := matching()
+	old.Features = nil
+	t.Setenv("POTATO_UI_VERSION_OUT", versionOut(t, old))
+	r := helperRunner()
+	_, err := r.StartHost(context.Background(), HostOptions{Share: "tv", App: "jellyfin", CreateOnly: true}, Output{Line: func(string) {}, Event: func(any) {}})
+	if err == nil || !strings.Contains(err.Error(), "can't create a new share") || !strings.Contains(err.Error(), "to this window's release") {
+		t.Fatalf("err = %v", err)
+	}
 }
 
 func TestCompatCheckAcceptsAMatchingCLI(t *testing.T) {

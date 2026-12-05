@@ -222,3 +222,20 @@ func TestPickBackend(t *testing.T) {
 		t.Errorf("no TCP = %d, %v", b, err)
 	}
 }
+
+// A sentence names only the protocols with ports.
+func TestPortsPhrase(t *testing.T) {
+	for _, c := range []struct {
+		tcp, udp []uint16
+		want     string
+	}{
+		{[]uint16{7777}, []uint16{7777}, "TCP 7777 and UDP 7777"},
+		{nil, []uint16{34197}, "UDP 34197"},
+		{[]uint16{8096, 8920}, nil, "TCP 8096,8920"},
+		{nil, nil, "no ports"},
+	} {
+		if got := portsPhrase(c.tcp, c.udp); got != c.want {
+			t.Errorf("portsPhrase(%v, %v) = %q, want %q", c.tcp, c.udp, got, c.want)
+		}
+	}
+}
