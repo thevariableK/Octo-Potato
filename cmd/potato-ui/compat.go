@@ -62,8 +62,7 @@ func (c *compatCheck) ensure(ctx context.Context, path string, prefix []string) 
 	name := filepath.Base(path)
 	qctx, cancel := context.WithTimeout(ctx, capsTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(qctx, path, append(append([]string(nil), prefix...), "version", "-json")...)
-	hideConsole(cmd)
+	cmd := cliCommand(qctx, path, append(append([]string(nil), prefix...), "version", "-json")...)
 	var out cappedBuffer
 	cmd.Stdout = &out
 	cmd.WaitDelay = time.Second

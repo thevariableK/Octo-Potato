@@ -66,16 +66,29 @@ func (s *PotatoService) remember(scope string, run int64, message string) {
 	s.reportLog = append(s.reportLog, reportLine{at: time.Now().UTC(), scope: scope, run: run, text: message})
 }
 
-// RememberLog keeps a line the page logged itself (why a button failed)
-// for a report; the page has shown it already.
-func (s *PotatoService) RememberLog(scope, message string) {
+// RememberLog keeps a line the page logs itself (why a button failed) for
+// a report, and returns it as the page should show it: without the user
+// names in home folders, like every line in the log (see hideHomes).
+func (s *PotatoService) RememberLog(scope, message string) string {
 	if scope != "host" && scope != "join" {
 		scope = "ui"
 	}
-	if len(message) > maxWindowLine {
-		message = message[:maxWindowLine]
+	message = hideHomes(message)
+	kept := message
+	if len(kept) > maxWindowLine {
+		kept = strings.ToValidUTF8(kept[:maxWindowLine], "")
 	}
-	s.remember(scope, 0, message)
+	s.remember(scope, 0, kept)
+	return message
+}
+
+// hideHomes hides the user name in home folder paths, and the machine in
+// network paths, in text bound for the window: errors and potato's log
+// lines can name files, and people share pictures of the window. Reports
+// hide more (see redactReport).
+func hideHomes(text string) string {
+	text = homePattern.ReplaceAllString(text, "${1}[user]")
+	return uncPattern.ReplaceAllString(text, `\\[host]\`)
 }
 
 // SaveFieldReport asks where to save a field-test report and writes it.

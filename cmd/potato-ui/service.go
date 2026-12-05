@@ -341,7 +341,7 @@ func NewPotatoService(deps Dependencies) *PotatoService {
 			s.state.HostShare, s.savedShare = loaded.HostShare, loaded.HostShare
 		}
 		if err != nil {
-			s.state.SettingsWarning = err.Error()
+			s.state.SettingsWarning = hideHomes(err.Error())
 		}
 	}
 	if deps.Registrar != nil {
@@ -360,6 +360,11 @@ func NewPotatoService(deps Dependencies) *PotatoService {
 
 func (s *PotatoService) snapshotLocked() UIState {
 	out := s.state
+	// What the window shows can name files: hide whose they are.
+	for _, f := range []*string{&out.ProtocolHolder, &out.SharesError, &out.LaunchError, &out.LauncherError,
+		&out.Host.Message, &out.Join.Message, &out.SettingsWarning, &out.RegistrationWarning} {
+		*f = hideHomes(*f)
+	}
 	out.Themes = append([]ThemeOption(nil), s.state.Themes...)
 	out.PendingFriends = append([]string(nil), s.state.PendingFriends...)
 	out.Friends = append([]FriendRow(nil), s.state.Friends...)
@@ -388,6 +393,7 @@ func (s *PotatoService) State() UIState {
 }
 
 func (s *PotatoService) emitLog(scope string, run int64, message string) {
+	message = hideHomes(message)
 	s.remember(scope, run, message)
 	if s.deps.EmitLog != nil {
 		s.deps.EmitLog(LogEntry{Scope: scope, Run: run, Message: message})
@@ -1289,7 +1295,7 @@ func (s *PotatoService) saveSettings() {
 	err := s.deps.Settings.Save(settings.Settings{Theme: theme, HostShare: share})
 	s.update(func(state *UIState) {
 		if err != nil {
-			state.SettingsWarning = "couldn't remember the share to host: " + err.Error()
+			state.SettingsWarning = hideHomes("couldn't remember the share to host: " + err.Error())
 			return
 		}
 		s.savedShare = share

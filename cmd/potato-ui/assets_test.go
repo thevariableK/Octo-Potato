@@ -71,4 +71,7 @@ func TestAssetGuards(t *testing.T) {
 			t.Errorf("app.js lacks the drop guard (%q)", want)
 		}
 	}
+	if !strings.Contains(string(app), "if (joinSettling()) return;") {
+		t.Error("app.js lets Join take a click meant for the invite a link replaced")
+	}
 }
