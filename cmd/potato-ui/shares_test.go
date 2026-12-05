@@ -65,13 +65,31 @@ type fakeLister struct {
 	// RemoveShare running until it is closed.
 	changeErr error
 	hold      chan struct{}
+	// entered and pause, when set, hold the next listing (pauseNext).
+	entered, pause chan struct{}
 }
 
 func (l *fakeLister) Shares(context.Context) (lists.Shares, error) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.calls++
-	return l.list, l.err
+	list, err, entered, pause := l.list, l.err, l.entered, l.pause
+	l.entered, l.pause = nil, nil
+	l.mu.Unlock()
+	if pause != nil {
+		// The listing is taken: what changes now isn't in it.
+		close(entered)
+		<-pause
+	}
+	return list, err
+}
+
+// pauseNext makes the next listing wait, once it has read the list, until
+// release is closed; entered is closed when it does.
+func (l *fakeLister) pauseNext() (entered, release chan struct{}) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.entered, l.pause = make(chan struct{}), make(chan struct{})
+	return l.entered, l.pause
 }
 
 func (l *fakeLister) count() int {
@@ -238,6 +256,27 @@ func TestCreateRunEndingEarly(t *testing.T) {
 	end("")
 	if got := s.State(); got.HostShare != "tv" {
 		t.Fatalf("after a failed create that saved nothing: selected %q", got.HostShare)
+	}
+
+	// A listing already under way when the run ends predates the share:
+	// the one after it still selects the share.
+	if err := s.CreateShare("news", "jellyfin"); err != nil {
+		t.Fatal(err)
+	}
+	entered, release := l.pauseNext()
+	go s.RefreshShares()
+	<-entered
+	list("movies", "tv", "news")
+	r.hostEvent(&stream.Stopped{Type: stream.TypeStopped, Error: &stream.Error{Message: "failed"}})
+	r.hostProc.waitCh <- errors.New("exit status 1")
+	waitFor(t, "the run to end", func() bool { return s.State().Host.Phase == PhaseError })
+	close(release)
+	waitFor(t, "the saved share selected", func() bool { return s.State().HostShare == "news" })
+	waitFor(t, "no listing waiting", func() bool { return !s.refreshQueued.Load() })
+	s.refreshMu.Lock()
+	s.refreshMu.Unlock()
+	if err := s.SelectShare("tv"); err != nil {
+		t.Fatal(err)
 	}
 
 	// Made elsewhere after the window listed the shares: the share is

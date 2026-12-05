@@ -330,6 +330,11 @@ func (s *PotatoService) RefreshShares() error {
 	s.refreshQueued.Store(false)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*listTimeout)
 	defer cancel()
+	// A share a create run saved counts only if this listing started
+	// after that run ended: one already under way may predate the share.
+	s.mu.Lock()
+	created := s.selectCreated
+	s.mu.Unlock()
 	l, err := s.deps.Shares.Shares(ctx)
 	s.mu.Lock()
 	forgot, selected := false, false
@@ -340,7 +345,7 @@ func (s *PotatoService) RefreshShares() error {
 		s.state.Shares = shareRows(l)
 		// A create run that ended early may have saved its share: once
 		// it's listed, Start hosting starts it, not the one before.
-		if name := s.selectCreated; name != "" && s.hostCancel == nil {
+		if name := s.selectCreated; name != "" && name == created && s.hostCancel == nil {
 			s.selectCreated = ""
 			if s.listedLocked(name) {
 				s.state.HostShare, s.hostNew, selected = name, s.selectNew, true

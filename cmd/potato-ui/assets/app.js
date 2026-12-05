@@ -1104,8 +1104,10 @@ els.newShareForm.addEventListener('submit', async (event) => {
   creatingShare = true;
   els.createShare.disabled = true;
   // Set before the call: potato may already answer while it returns.
+  // The form hides now, so an answer that shows it again stays shown.
   createAsked = true;
   createSeen = false;
+  els.newShareForm.hidden = true;
   try {
     if (els.newShareApp.value === 'custom') {
       await api.CreateCustomShare(shareName(els.newShareName.value), els.newShareTCP.value, els.newShareUDP.value, els.newShareTarget.value);
@@ -1113,9 +1115,9 @@ els.newShareForm.addEventListener('submit', async (event) => {
       await api.CreateShare(shareName(els.newShareName.value), els.newShareApp.value);
     }
     // What was typed stays until potato has the share (followCreate).
-    els.newShareForm.hidden = true;
   } catch (err) {
     createAsked = createSeen = false;
+    els.newShareForm.hidden = false;
     await logError('host', err);
   } finally {
     creatingShare = false;
