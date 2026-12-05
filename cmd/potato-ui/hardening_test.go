@@ -26,8 +26,12 @@ func TestWindowHidesHomes(t *testing.T) {
 			t.Fatalf("kept %q", l.text)
 		}
 	}
-	if got := s.RememberLog("ui", strings.Repeat("é", maxWindowLine)); !utf8Valid(got) {
-		t.Fatal("RememberLog cut a character in half")
+	long := "a" + strings.Repeat("é", maxWindowLine)
+	if got := s.RememberLog("ui", long); got != long {
+		t.Fatal("the page doesn't get the whole line to show")
+	}
+	if kept := s.reportLog[len(s.reportLog)-1].text; !utf8Valid(kept) || len(kept) > maxWindowLine {
+		t.Fatalf("kept %d bytes, valid UTF-8 %v", len(kept), utf8Valid(kept))
 	}
 }
 
@@ -39,7 +43,7 @@ func TestCLICommandFolder(t *testing.T) {
 	if cmd := cliCommand(context.Background(), exe, "version"); cmd.Dir != filepath.Dir(exe) {
 		t.Fatalf("Dir = %q, want %q", cmd.Dir, filepath.Dir(exe))
 	}
-	if cmd := cliCommand(context.Background(), "potato.exe"); cmd.Dir != "" {
-		t.Fatalf("Dir = %q for a bare name", cmd.Dir)
+	if cmd := cliCommand(context.Background(), "potato.exe"); cmd.Dir != "" || cmd.Err == nil {
+		t.Fatalf("a bare name: Dir %q, Err %v; want it refused", cmd.Dir, cmd.Err)
 	}
 }

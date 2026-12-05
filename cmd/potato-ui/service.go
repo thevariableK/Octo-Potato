@@ -360,6 +360,11 @@ func NewPotatoService(deps Dependencies) *PotatoService {
 
 func (s *PotatoService) snapshotLocked() UIState {
 	out := s.state
+	// What the window shows can name files: hide whose they are.
+	for _, f := range []*string{&out.ProtocolHolder, &out.SharesError, &out.LaunchError, &out.LauncherError,
+		&out.Host.Message, &out.Join.Message, &out.SettingsWarning, &out.RegistrationWarning} {
+		*f = hideHomes(*f)
+	}
 	out.Themes = append([]ThemeOption(nil), s.state.Themes...)
 	out.PendingFriends = append([]string(nil), s.state.PendingFriends...)
 	out.Friends = append([]FriendRow(nil), s.state.Friends...)

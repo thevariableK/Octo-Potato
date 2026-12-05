@@ -74,10 +74,11 @@ func (s *PotatoService) RememberLog(scope, message string) string {
 		scope = "ui"
 	}
 	message = hideHomes(message)
-	if len(message) > maxWindowLine {
-		message = strings.ToValidUTF8(message[:maxWindowLine], "")
+	kept := message
+	if len(kept) > maxWindowLine {
+		kept = strings.ToValidUTF8(kept[:maxWindowLine], "")
 	}
-	s.remember(scope, 0, message)
+	s.remember(scope, 0, kept)
 	return message
 }
 

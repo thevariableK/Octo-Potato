@@ -9,9 +9,7 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -19,6 +17,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
+	_ "github.com/thevariableK/Octo-Potato/internal/dllsearch"
 	invitepkg "github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/protocol"
 	"github.com/thevariableK/Octo-Potato/internal/settings"
@@ -236,15 +235,23 @@ func executableExists(path string) bool {
 // them together), then on PATH. Only an .exe will do: a potato.cmd or .bat
 // found on PATH would run through cmd.exe, which reads the invite and other
 // arguments as its own commands.
+//
+// PATH is searched here, not by exec.LookPath, which would also take a
+// potato.exe.cmd. Without a potato.exe, the bare name is returned, and
+// cliCommand refuses to run it.
 func findPotatoCLI(uiExe string) string {
 	const name = "potato.exe"
+	dirs := filepath.SplitList(os.Getenv("PATH"))
 	if uiExe != "" {
-		if candidate := filepath.Join(filepath.Dir(uiExe), name); executableExists(candidate) {
+		dirs = append([]string{filepath.Dir(uiExe)}, dirs...)
+	}
+	for _, dir := range dirs {
+		if !filepath.IsAbs(dir) {
+			continue // the current folder, say: not a place to run from
+		}
+		if candidate := filepath.Join(dir, name); executableExists(candidate) {
 			return candidate
 		}
-	}
-	if path, err := exec.LookPath(name); err == nil && strings.EqualFold(filepath.Ext(path), ".exe") {
-		return path
 	}
 	return name
 }

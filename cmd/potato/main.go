@@ -32,6 +32,7 @@ import (
 	"tailscale.com/types/key"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
+	_ "github.com/thevariableK/Octo-Potato/internal/dllsearch"
 	"github.com/thevariableK/Octo-Potato/internal/forward"
 	"github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/joinplan"

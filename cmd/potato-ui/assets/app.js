@@ -899,7 +899,7 @@ function render(state) {
   if ((state.invite || '') !== lastStateInvite) {
     lastStateInvite = state.invite || '';
     els.inviteInput.value = lastStateInvite;
-    if (lastStateInvite) {
+    if (lastStateInvite && state.inviteFromLink) {
       inviteArrivedAt = performance.now();
       setTimeout(updateJoinControls, joinSettleMs + 50);
     }

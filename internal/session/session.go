@@ -223,8 +223,9 @@ func classify(r *ipnstate.PingResult) (State, string) {
 		return Direct, r.Endpoint
 	case r.PeerRelay != "":
 		return Relayed, "peer relay " + r.PeerRelay
-	case printable(r.DERPRegionCode) != "":
-		return Relayed, printable(r.DERPRegionCode)
+	}
+	if code := printable(r.DERPRegionCode); code != "" {
+		return Relayed, code
 	}
 	return Relayed, "relay"
 }
