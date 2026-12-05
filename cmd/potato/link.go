@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/tailscale/tailcat"
 
@@ -19,6 +20,9 @@ import (
 // hostID is the short ID of the host's key in an invite; see
 // joinplan.HostID.
 func hostID(addr tailcat.Addr) string { return joinplan.HostID(addr) }
+
+// staleInput is how soon after an error a line counts as typed before it.
+const staleInput = 300 * time.Millisecond
 
 // runLink handles a clicked potato:// link: the OS starts `potato link
 // <uri>` in a new console window. It confirms before connecting, because a
@@ -60,7 +64,14 @@ func runLink(ctx context.Context, args []string, in io.Reader, out io.Writer) (e
 		}
 		if err != nil {
 			fmt.Fprintf(out, "\nerror: %v\n\nPress Enter to close.", err)
-			readLine()
+			// Lines typed before the error (an extra Enter at the prompt)
+			// arrive at once: only a later Enter closes the window.
+			shown := time.Now()
+			for {
+				if _, ok := readLine(); !ok || time.Since(shown) > staleInput {
+					break
+				}
+			}
 			err = errShown
 		}
 	}()

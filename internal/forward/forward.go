@@ -148,14 +148,29 @@ func contains(ports []uint16, p uint16) bool {
 func ServeTCP(ctx context.Context, ln net.Listener, dial func(context.Context) (net.Conn, error), logf Logf) error {
 	stop := context.AfterFunc(ctx, func() { ln.Close() })
 	defer stop()
+	var delay time.Duration
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			return err
+			if errors.Is(err, net.ErrClosed) {
+				return err
+			}
+			// Out of handles, or a connection reset before it was
+			// accepted: wait and go on, as net/http does, rather than
+			// stop forwarding the port for good.
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			logf("tcp %v: accept: %v; trying again in %v", ln.Addr(), err, delay)
+			select {
+			case <-time.After(delay):
+			case <-ctx.Done():
+				return nil
+			}
+			continue
 		}
+		delay = 0
 		go func() {
 			dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			up, err := dial(dctx)

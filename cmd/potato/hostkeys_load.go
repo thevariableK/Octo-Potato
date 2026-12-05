@@ -102,8 +102,10 @@ func loadOrCreateKeys(path string, mode keyMode) (hostKeys, error) {
 		dropStaging() // from a rotation that never committed
 		return bk, nil
 	case berr == nil:
-		return hostKeys{}, fmt.Errorf("%w: %s is missing, but %s holds your previous host identity. Run %s to keep your current invite, or %s to start over (old invites stop working)",
-			errNeedChoice, path, bak, hostCmd(path, "-restore"), hostCmd(path, "-new"))
+		// Coded, so a program can offer the two choices.
+		return hostKeys{}, &codedError{Code: codeIdentityMissing, Err: errNeedChoice, Msg: fmt.Sprintf(
+			"%s is missing, but %s holds your previous host identity. Run %s to keep your current invite, or %s to start over (old invites stop working)",
+			path, bak, hostCmd(path, "-restore"), hostCmd(path, "-new"))}
 	case missing && errors.Is(berr, os.ErrNotExist):
 		if mode == keysExisting {
 			return hostKeys{}, fmt.Errorf("%w: there is no host identity at %s", errNoIdentity, path)

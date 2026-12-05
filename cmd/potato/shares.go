@@ -71,6 +71,15 @@ func shareDir(name string) string      { return filepath.Join(sharesDir(), name)
 func shareLockPath(name string) string { return filepath.Join(configDir(), "locks", name+".lock") }
 func legacyLockPath() string           { return filepath.Join(configDir(), "host.lock") }
 
+// sameName reports whether file names a and b are the same name: on
+// Windows, case doesn't matter.
+func sameName(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
 // samePath reports whether a and b name the same file, however each was
 // spelled (relative or absolute, and on Windows in any case).
 func samePath(a, b string) bool {
@@ -96,7 +105,7 @@ func isDefaultKeyFile(p string) bool {
 
 // shareOf returns the share name whose host key is at path, or "".
 func shareOf(path string) string {
-	if configDir() == "" || filepath.Base(path) != "host-key.json" {
+	if configDir() == "" || !sameName(filepath.Base(path), "host-key.json") {
 		return ""
 	}
 	dir := filepath.Dir(path)

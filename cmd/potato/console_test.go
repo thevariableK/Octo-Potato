@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -199,5 +200,31 @@ func TestClientKeyPersists(t *testing.T) {
 	}
 	if k1.Public() != k2.Public() {
 		t.Fatal("client ID changed between runs; host approvals would be lost")
+	}
+}
+
+// Joins starting together all get the one ID that is saved.
+func TestClientKeyRace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "client-key.json")
+	keys := make([]key.NodePublic, 8)
+	var wg sync.WaitGroup
+	for i := range keys {
+		wg.Go(func() {
+			k, err := loadOrCreateClientKey(path)
+			if err != nil {
+				t.Error(err)
+			}
+			keys[i] = k.Public()
+		})
+	}
+	wg.Wait()
+	saved, err := loadOrCreateClientKey(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range keys {
+		if k != saved.Public() {
+			t.Fatal("a join used an ID that wasn't saved")
+		}
 	}
 }
