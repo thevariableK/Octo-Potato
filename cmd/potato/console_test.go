@@ -134,6 +134,35 @@ func TestParseCommand(t *testing.T) {
 	}
 }
 
+// fakeHost stands in for forward.HostTarget: it says which clients have
+// connections open to the game server.
+type fakeHost map[key.NodePublic]bool
+
+func (f fakeHost) ClosePeer(k key.NodePublic) bool {
+	was := f[k]
+	delete(f, k)
+	return was
+}
+
+// A kick closes a friend's connections to the game server, and counts as
+// one even when the tunnel had already dropped them.
+func TestKickClosesConnections(t *testing.T) {
+	store, _ := access.Load("", true, nil)
+	k := key.NewNode().Public()
+	store.Allow(k)
+	srv, host := &fakeServer{}, fakeHost{k: true}
+	got := handleCommand("kick "+access.ID(k), store, kicker{srv: srv, host: host})
+	if !strings.Contains(got, "kicked and blocked") {
+		t.Fatalf("kick answered %q", got)
+	}
+	if host[k] || len(srv.disconnected) != 1 {
+		t.Fatal("kick didn't disconnect the friend and close their connections")
+	}
+	if !store.Blocked(k) {
+		t.Fatal("a kicked friend isn't blocked")
+	}
+}
+
 func TestConsoleEOF(t *testing.T) {
 	store, _ := access.Load("", false, nil)
 	var out strings.Builder

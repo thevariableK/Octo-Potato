@@ -31,6 +31,22 @@ type disconnecter interface {
 	DisconnectClient(k key.NodePublic) bool
 }
 
+// kicker disconnects a client from the tunnel and closes the connections
+// and flows it has open to the game server, which would otherwise carry
+// on (see forward.HostTarget.ClosePeer).
+type kicker struct {
+	srv  disconnecter
+	host interface{ ClosePeer(key.NodePublic) bool }
+}
+
+func (k kicker) DisconnectClient(c key.NodePublic) bool {
+	// Connections first, while the tunnel can still carry their close to
+	// the friend's side.
+	closed := k.host.ClosePeer(c)
+	cut := k.srv.DisconnectClient(c)
+	return cut || closed
+}
+
 // runConsole reads host commands from r until EOF, then says so: without a
 // console nobody can approve new friends. after, if set, runs after each
 // command.

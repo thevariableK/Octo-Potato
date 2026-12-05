@@ -283,6 +283,16 @@ func (s *Store) List() []Entry {
 	return out
 }
 
+// Blocked reports whether client k is blocked: kicked or denied. The
+// tunnel serves only clients Allow let in, so this is what tells whether
+// one may still use the service; a guest no longer listed still may.
+func (s *Store) Blocked(k key.NodePublic) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.entries[k]
+	return ok && e.Status == Blocked
+}
+
 // Lookup returns the client whose name matches q (ignoring case), or whose
 // ID starts with q.
 func (s *Store) Lookup(q string) (Entry, error) {
