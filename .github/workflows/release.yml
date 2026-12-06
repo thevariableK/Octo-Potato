@@ -1,9 +1,9 @@
 name: Release
 
-# Push a tag like v0.1.0 (after a field-tested build) to publish potato.exe,
-# the potato-ui.exe companion and their SHA-256 sums as a GitHub release.
-# A tag with a hyphen, like v0.1.0-rc.1, publishes a pre-release for
-# testers instead: not field-tested, and never shown as the latest.
+# Push a tag like v0.1.0 (ideally after a field-tested build) to publish
+# potato.exe, the potato-ui.exe companion and their SHA-256 sums as a GitHub
+# release. A tag with a hyphen, like v0.1.0-rc.1, publishes a pre-release for
+# testers instead, never shown as the latest.
 on:
   push:
     tags: ["v*"]

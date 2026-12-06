@@ -5,7 +5,7 @@ The automated tests show the tunnel forwards TCP and UDP and that approval, reco
 Every test has the same shape: two PCs on **different networks**, a session of real use, a pause, then more use, recording the connection path and any drops. Two apps have checklists so far:
 
 1. **[Jellyfin through the window](#jellyfin-through-the-window)**. It's short, needs no game, and tests the companion window from invite to approval. Run it first: it checks both setups before a long session.
-2. **[A Fika raid](#fika-raid)**, potato's first game target, from a terminal. Other apps get a checklist when they're tried.
+2. **[A Fika raid](#fika-raid)**, potato's first game target, from a terminal. Other apps, such as Factorio, don't have a checklist yet: follow the same shape and save the window's field-test report from each side.
 
 Testers start with [testers.md](testers.md): how to get the build and check it, what Windows asks, and what to send back.
 
