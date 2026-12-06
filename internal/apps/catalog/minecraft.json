@@ -7,7 +7,7 @@
   ],
   "primary": "game",
   "action": {"kind": "copy-address"},
-  "host": "Start a Minecraft: Java Edition server on this computer, on its usual port 25565. Every friend reaches it from 127.0.0.1, so keep prevent-proxy-connections=false in server.properties, and don't ban by IP: it would shut out every friend. Open to LAN picks its own port, shown in chat; to share it, start potato with that port (-app minecraft -tcp <port>).",
+  "host": "Start a Minecraft: Java Edition server on this computer, on its usual port 25565. Every friend reaches it from 127.0.0.1, so keep prevent-proxy-connections=false in server.properties, and don't ban by IP: it would shut out every friend. For Open to LAN, enter 25565 as its Port Number (Minecraft 1.19.3 or later).",
   "friend": "In Minecraft, choose Multiplayer, then Direct Connection, and enter the address above.",
   "reference": "https://minecraft.wiki/w/Server.properties",
   "status": "candidate"
