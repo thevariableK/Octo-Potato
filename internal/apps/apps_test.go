@@ -14,7 +14,7 @@ func TestCatalogIsValid(t *testing.T) {
 	if err := Err(); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"factorio", "fika", "jellyfin"}
+	want := []string{"factorio", "fika", "jellyfin", "minecraft"}
 	all := All()
 	if len(all) != len(want) {
 		t.Fatalf("catalog has %d profiles, want %d", len(all), len(want))
