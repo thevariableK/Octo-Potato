@@ -512,7 +512,7 @@ func TestPreviewInvite(t *testing.T) {
 	if got.App != "Jellyfin" || got.Then != "open http://127.0.0.1:8096/ in your browser" || got.UDP != "none" {
 		t.Fatalf("jellyfin preview: %+v", got)
 	}
-	got = s.PreviewInvite(appLink(t, "minecraft", nil, []uint16{19132}))
+	got = s.PreviewInvite(appLink(t, "unknown-game", nil, []uint16{19132}))
 	if len(got.Notes) != 1 || !strings.Contains(got.Notes[0], "doesn't know") {
 		t.Fatalf("unknown app notes: %q", got.Notes)
 	}
@@ -592,7 +592,7 @@ func TestJoinLifecycleSetsAccess(t *testing.T) {
 		"jellyfin": {appLink(t, "jellyfin", []uint16{8096}, nil), "Browser address", "http://127.0.0.1:8096/"},
 		"factorio": {appLink(t, "factorio", nil, []uint16{34197}), "Factorio address", "127.0.0.1:34197"},
 		"custom":   {appLink(t, "custom", []uint16{7777}, nil), "TCP address", "127.0.0.1:7777"},
-		"unknown":  {appLink(t, "minecraft", nil, []uint16{19132, 19133}), "Addresses", "UDP 127.0.0.1:19132, UDP 127.0.0.1:19133"},
+		"unknown":  {appLink(t, "unknown-game", nil, []uint16{19132, 19133}), "Addresses", "UDP 127.0.0.1:19132, UDP 127.0.0.1:19133"},
 	} {
 		r := &fakeRunner{}
 		s := NewPotatoService(Dependencies{Runner: r})

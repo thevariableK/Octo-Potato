@@ -281,8 +281,9 @@ func TestOfferSkipsSPTForOtherApps(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	for app, want := range map[string]string{
-		"jellyfin": "Open http://127.0.0.1:8096/ in your browser",
-		"custom":   "TCP 127.0.0.1:8096",
+		"jellyfin":  "Open http://127.0.0.1:8096/ in your browser",
+		"minecraft": "Address: 127.0.0.1:8096",
+		"custom":    "TCP 127.0.0.1:8096",
 	} {
 		p, err := joinplan.Resolve(appInvite(t, app, []uint16{8096}, nil), defaultTCP, defaultUDP, map[string]bool{})
 		if err != nil {
@@ -305,7 +306,7 @@ func TestAppsCommand(t *testing.T) {
 	if err := runAppsCmd(nil, &out); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"jellyfin", "Factorio", "backend on TCP 6969, raid on UDP 25565", "custom"} {
+	for _, want := range []string{"jellyfin", "Factorio", "Minecraft: Java Edition", "backend on TCP 6969, raid on UDP 25565", "custom"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("apps output lacks %q:\n%s", want, out.String())
 		}
@@ -385,7 +386,7 @@ func TestUnknownAppPortsNeedDecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec.App = "minecraft"
+	rec.App = "unknown-game"
 	if err := saveRecord(path, rec); err != nil {
 		t.Fatal(err)
 	}

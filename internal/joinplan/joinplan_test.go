@@ -68,8 +68,8 @@ func TestResolve(t *testing.T) {
 	if p.Profile != nil || p.AppLabel() != "custom ports" || !strings.Contains(p.Then(lo), "addresses") {
 		t.Errorf("custom: %+v", p)
 	}
-	p = resolve(t, testInvite(t, "minecraft", nil, []uint16{19132}))
-	if p.Profile != nil || p.AppLabel() != "minecraft" || !strings.Contains(p.Note, "doesn't know") {
+	p = resolve(t, testInvite(t, "unknown-game", nil, []uint16{19132}))
+	if p.Profile != nil || p.AppLabel() != "unknown-game" || !strings.Contains(p.Note, "doesn't know") {
 		t.Errorf("unknown app: %+v", p)
 	}
 	if n := p.Notes(); len(n) != 1 || n[0] != p.Note {
@@ -161,7 +161,7 @@ func TestAccess(t *testing.T) {
 		"factorio":     {testInvite(t, "factorio", nil, []uint16{34197}), "Factorio address", "127.0.0.1:34197"},
 		"custom":       {testInvite(t, "custom", []uint16{7777}, []uint16{7778}), "Addresses", "TCP 127.0.0.1:7777, UDP 127.0.0.1:7778"},
 		"custom one":   {testInvite(t, "custom", []uint16{7777}, nil), "TCP address", "127.0.0.1:7777"},
-		"unknown app":  {testInvite(t, "minecraft", nil, []uint16{19132}), "UDP address", "127.0.0.1:19132"},
+		"unknown app":  {testInvite(t, "unknown-game", nil, []uint16{19132}), "UDP address", "127.0.0.1:19132"},
 		"untagged":     {testInvite(t, "", []uint16{7000, 6969}, nil), "Launcher address", "127.0.0.1:7000"},
 		"untagged udp": {testInvite(t, "", nil, []uint16{25565}), "UDP address", "127.0.0.1:25565"},
 		"no ports":     {bare, "Launcher address", "127.0.0.1:6969"},

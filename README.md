@@ -95,9 +95,10 @@ potato host -tcp 7777 -udp 7777    # any server, e.g. on TCP and UDP 7777
 ```
 
 `potato apps` lists the apps `-app` knows, with their ports and what friends
-get once connected: Jellyfin gives a browser address, Factorio an address to
-enter, Fika an entry in the SPT launcher. Each app is its own saved share
-(see below), with its own invite and guest list. If the server uses other
+get once connected: Jellyfin gives a browser address, Factorio and
+Minecraft an address to enter, Fika an entry in the SPT launcher. Each app
+is its own saved share (see below), with its own invite and guest list.
+If the server uses other
 ports, give them in the app's order (`-app jellyfin -tcp 8097`); for a
 different set of ports, use `-app custom` or plain `-tcp`/`-udp`. A friend's
 potato that doesn't know the app, or sees ports that don't fit it, shows the
@@ -429,6 +430,7 @@ Games that need more than that:
 | SPT/Tushonka + Fika (`fika`) | Candidate: field test pending ([checklist](docs/field-test.md#fika-raid)) |
 | Jellyfin (`jellyfin`) | Candidate: field test pending ([checklist](docs/field-test.md#jellyfin-through-the-window)) |
 | Factorio (`factorio`) | Candidate: a game ran between two PCs on a direct path (about 90 ms, `v0.1.0-rc.2`); not yet confirmed across networks or relayed |
+| Minecraft: Java Edition (`minecraft`) | Candidate: not tried yet. All friends reach the server from `127.0.0.1`, so keep `prevent-proxy-connections` off and don't ban by IP |
 
 Each row is an app in `potato apps` (the ID is in brackets). A candidate
 becomes tested once a cross-network field test passes.
