@@ -21,11 +21,11 @@ See [docs/research.md](docs/research.md) for the background and the design.
 You don't need Go. You need `potato.exe`, and optionally `potato-ui.exe`, the
 companion window (keep both in one folder):
 
-- **Releases** (recommended, once a field-tested version is tagged): download
-  `potato.exe`, `potato-ui.exe` and their `.sha256` files from the
-  [Releases page](https://github.com/thevariableK/Octo-Potato/releases).
-  Pre-releases there, such as `v0.1.0-rc.1`, are builds for testers and
-  aren't field-tested yet.
+- **Releases** (recommended): download `potato.exe`, `potato-ui.exe` and
+  their `.sha256` files from the newest release on the
+  [Releases page](https://github.com/thevariableK/Octo-Potato/releases)
+  that isn't marked **Pre-release** (`v0.1.0` so far). Pre-releases, such as
+  `v0.1.0-rc.3`, are builds for testers to try before a release.
 - **Latest build** (not field-tested yet): on the
   [Actions page](https://github.com/thevariableK/Octo-Potato/actions/workflows/ci.yml),
   open the newest successful run on `main`, download the
@@ -74,11 +74,11 @@ ignores them, so a forgotten one goes on unnoticed with its old version.
 
 To release, tag a commit that is on `main` and passed the
 [field test](docs/field-test.md), and push only that tag:
-`git tag v0.1.0 && git push origin v0.1.0`. The
+`git tag v0.1.1 && git push origin v0.1.1`. The
 [release workflow](.github/workflows/release.yml) checks the commit is on
 `main`, vets, tests, builds version-stamped `potato.exe` and `potato-ui.exe`,
 checks them for private details, and publishes them with their checksums.
-For testers, a tag with a hyphen (`v0.1.0-rc.1`) on any commit on `main`
+For testers, a tag with a hyphen (`v0.1.1-rc.1`) on any commit on `main`
 publishes the same way as a pre-release, whose notes send testers to
 [docs/testers.md](docs/testers.md).
 
@@ -426,7 +426,7 @@ Games that need more than that:
 |---|---|
 | SPT/Tushonka + Fika (`fika`) | Candidate: field test pending ([checklist](docs/field-test.md#fika-raid)) |
 | Jellyfin (`jellyfin`) | Candidate: field test pending ([checklist](docs/field-test.md#jellyfin-through-the-window)) |
-| Factorio (`factorio`) | Candidate: not yet tested across networks |
+| Factorio (`factorio`) | Candidate: a game ran between two PCs on a direct path (about 90 ms, `v0.1.0-rc.2`); not yet confirmed across networks or relayed |
 
 Each row is an app in `potato apps` (the ID is in brackets). A candidate
 becomes tested once a cross-network field test passes.
@@ -507,11 +507,12 @@ servers.
 
 ## Status
 
-This is a spike. The forwarding has been tested end to end through a local
-DERP relay and the public tailcat relay. It has **not** yet been tested in a
-real game session. [docs/field-test.md](docs/field-test.md) has the
-checklists for the first ones (Jellyfin through the window, then a Fika
-raid), and results go in the compatibility table above. Testers start with
+`v0.1.0` is the first release. The forwarding has been tested end to end
+through a local DERP relay and the public tailcat relay, and a Factorio game
+has run through it between two PCs (see the compatibility table above).
+Fika and Jellyfin haven't been tried in a real session yet:
+[docs/field-test.md](docs/field-test.md) has their checklists, and results go
+in the compatibility table. Testers start with
 [docs/testers.md](docs/testers.md). Open questions are listed in
 [docs/research.md](docs/research.md#5-open-questions--things-to-test-early);
 the latest review is [docs/project-review.md](docs/project-review.md).
