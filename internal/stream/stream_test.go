@@ -24,6 +24,7 @@ func TestDecodeRoundTrip(t *testing.T) {
 		&Launcher{Type: TypeLauncher, State: LauncherManual, Reason: LauncherNotFound, Name: "potato: friend h", Address: "127.0.0.1:6969"},
 		&Launch{Type: TypeLaunch, State: LaunchExited, App: "factorio", Code: new(int)},
 		&Launch{Type: TypeLaunch, State: LaunchFailed, App: "factorio", Message: "not found"},
+		&TestResult{Type: TypeTest, TCPOK: true, TCPMs: 14, UDPSent: 20, UDPReceived: 20, UDPBigOK: true, UDPAvgMs: 12, UDPJitterMs: 2, Summary: "TCP/HTTP OK (14 ms) · UDP 20/20 received (12 ms avg, 2 ms jitter, 1000B OK)", OK: true},
 		&Quality{Type: TypeQuality, State: StateDirect, LatencyMs: 23, IntervalMs: 15000, UDP: []UDPTraffic{{Port: 34197, Sent: 5, Received: 6, Dropped: 1, DialFailures: 2, Flows: 1}}},
 		&Peers{Type: TypePeers, Peers: []PeerTraffic{{ID: "aaaa111111", Path: PathDirect, RxBytes: 1, TxBytes: 2}}},
 		&Ack{Type: TypeAck, ID: "7", Message: "blocked aaaa", Friend: "aaaa", Warning: "not saved"},

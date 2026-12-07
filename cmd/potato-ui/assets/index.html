@@ -48,6 +48,7 @@
         <p id="hostShare" class="microcopy" hidden></p>
         <div class="actions">
           <button id="startHost" class="primary" type="button">Start hosting</button>
+          <button id="startTestHost" type="button">Test connection</button>
           <button id="stopHost" type="button" disabled>Stop</button>
         </div>
       </div>
@@ -185,6 +186,13 @@
           </div>
           <p id="launchNote" class="microcopy"></p>
           <p id="launchError" class="microcopy warning-text" hidden></p>
+        </div>
+        <div id="testRow" hidden>
+          <div class="actions">
+            <button id="runSelfTest" class="primary" type="button">Run connection test</button>
+          </div>
+          <p id="testResult" class="microcopy" hidden></p>
+          <p id="testError" class="microcopy warning-text" hidden></p>
         </div>
       </div>
 

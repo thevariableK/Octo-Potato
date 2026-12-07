@@ -26,8 +26,8 @@ func TestEmbeddedAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range []string{"StartHost", "StopHost", "StartJoin", "StopJoin", "SetTheme", "RegisterProtocol", "UnregisterProtocol", "CopyText", "State", "SendHostCommand", "ApproveFriend", "DenyFriend", "PreviewInvite",
-		"KeepAccessAndStart", "StartAdoptedShare", "DismissRefusal", "RetryJoin", "DismissJoinRefusal",
+	for _, method := range []string{"StartHost", "StartTestHost", "StopHost", "StartJoin", "StopJoin", "SetTheme", "RegisterProtocol", "UnregisterProtocol", "CopyText", "State", "SendHostCommand", "ApproveFriend", "DenyFriend", "PreviewInvite",
+		"KeepAccessAndStart", "StartAdoptedShare", "DismissRefusal", "RetryJoin", "DismissJoinRefusal", "RunSelfTest",
 		"RefreshShares", "SelectShare", "CreateShare", "CreateCustomShare", "RemoveShare", "AdoptShare", "ResumeAdoption",
 		"CheckLauncher", "RemoveLauncherServers"} {
 		if !strings.Contains(string(app), "main.PotatoService."+method) {

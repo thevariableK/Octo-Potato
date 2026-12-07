@@ -542,6 +542,8 @@ textarea:focus {
 #hostShare,
 #launchNote,
 #launchError,
+#testResult,
+#testError,
 #launcherNote,
 #launcherMessage,
 #launcherError {
@@ -551,13 +553,15 @@ textarea:focus {
 #sharesLoading { margin: 0; }
 #resumeAdoption { margin-top: 10px; }
 
-#launchRow {
+#launchRow,
+#testRow {
   margin-top: 14px;
   padding-top: 14px;
   border-top: 1px solid var(--border-dark);
 }
 
-#launchRow .actions { margin-top: 0; }
+#launchRow .actions,
+#testRow .actions { margin-top: 0; }
 
 .share-row > div:first-child {
   min-width: 0;
@@ -1062,6 +1066,7 @@ body[data-theme="retro95"] .log-panel summary {
   letter-spacing: 0;
 }
 
-body[data-theme="retro95"] #launchRow {
+body[data-theme="retro95"] #launchRow,
+body[data-theme="retro95"] #testRow {
   border-top-color: #808080;
 }

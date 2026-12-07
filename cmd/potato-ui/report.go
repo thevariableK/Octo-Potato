@@ -188,6 +188,9 @@ func (s *PotatoService) fieldReport(now time.Time) string {
 	if st.Join.Quality != "" && st.Join.Phase == PhaseReady {
 		fmt.Fprintf(&b, "  connection: %s\n", red(st.Join.Quality))
 	}
+	if st.Join.TestResult != "" && st.Join.Phase == PhaseReady {
+		fmt.Fprintf(&b, "  test: %s\n", red(st.Join.TestResult))
+	}
 	if r := st.JoinRefusal; r != nil {
 		fmt.Fprintf(&b, "  refused: %s\n", red(r.Title+" ("+r.Code+")"))
 	}

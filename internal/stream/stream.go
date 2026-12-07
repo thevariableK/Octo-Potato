@@ -42,6 +42,7 @@ const (
 	TypeForwarding = "forwarding"
 	TypeLauncher   = "launcher"
 	TypeLaunch     = "launch"
+	TypeTest       = "test"
 	TypeQuality    = "quality"
 	TypePeers      = "peers"
 	TypeAck        = "ack"
@@ -390,6 +391,23 @@ type Launch struct {
 	Message string `json:"message,omitempty"`
 }
 
+// TestResult is the outcome of a join's built-in connection test (`potato
+// join -test`, or the `test` command). It names no addresses or file paths.
+type TestResult struct {
+	Type        string `json:"type"`
+	TCPOK       bool   `json:"tcpOk"`
+	TCPMs       int64  `json:"tcpMs,omitempty"`
+	TCPError    string `json:"tcpError,omitempty"`
+	UDPSent     int    `json:"udpSent"`
+	UDPReceived int    `json:"udpReceived"`
+	UDPBigOK    bool   `json:"udpBigOk"`
+	UDPAvgMs    int64  `json:"udpAvgMs,omitempty"`
+	UDPJitterMs int64  `json:"udpJitterMs,omitempty"`
+	UDPError    string `json:"udpError,omitempty"`
+	Summary     string `json:"summary"`
+	OK          bool   `json:"ok"`
+}
+
 // LocalPort is the port a join couldn't listen on, on this machine: Proto
 // "tcp" or "udp", Port, and Bind, the address it listens on.
 type LocalPort struct {
@@ -445,6 +463,8 @@ func Decode(line []byte) (any, error) {
 		ev = new(Launcher)
 	case TypeLaunch:
 		ev = new(Launch)
+	case TypeTest:
+		ev = new(TestResult)
 	case TypeQuality:
 		ev = new(Quality)
 	case TypePeers:

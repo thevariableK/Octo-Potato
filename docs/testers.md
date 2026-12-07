@@ -55,6 +55,7 @@ The host's invite (`potato://join/…`) works like a password: anyone who has it
 
 Follow your test in [field-test.md](field-test.md):
 
+- **Connection test** (quick check before any app): host presses **Test connection** (`.\potato.exe host -selftest`) and shares the invite; friend joins and presses **Run connection test** (`.\potato.exe join -test <invite>`) or opens the forwarded `http://127.0.0.1:<port>/` page to verify both TCP and UDP cross-network traffic without creating saved shares or friend approvals.
 - **Jellyfin**, in the potato window. This test is short, and you should do it first: it checks your setup before a long game session.
 - **Fika raid**, in a terminal.
 

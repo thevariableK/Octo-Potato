@@ -64,6 +64,15 @@ type TunnelState struct {
 	// couldn't open a tunnel flow.
 	Quality     string `json:"quality,omitempty"`
 	QualityWarn bool   `json:"qualityWarn,omitempty"`
+	// SelfTest says this run is an ephemeral connection test. For a host,
+	// TCP/UDP/Target carry the ephemeral test ports; for a join, TestResult
+	// and TestWarn hold the latest automated probe summary.
+	SelfTest   bool   `json:"selfTest,omitempty"`
+	TCP        string `json:"tcp,omitempty"`
+	UDP        string `json:"udp,omitempty"`
+	Target     string `json:"target,omitempty"`
+	TestResult string `json:"testResult,omitempty"`
+	TestWarn   bool   `json:"testWarn,omitempty"`
 }
 
 // InvitePreview is what joining some invite text would do. Error is set,
@@ -119,6 +128,10 @@ type UIState struct {
 	// screen shows it, the log doesn't.
 	LaunchBusy  bool   `json:"launchBusy"`
 	LaunchError string `json:"launchError,omitempty"`
+	// TestBusy says a connection-test probe is running on Join, and
+	// TestError why the last one failed to start or finish.
+	TestBusy  bool   `json:"testBusy"`
+	TestError string `json:"testError,omitempty"`
 	// LauncherServers counts potato's servers in the SPT launcher beside
 	// potato.exe, which the Join screen offers to remove; 0 hides the
 	// offer. LauncherBusy says they are being removed, LauncherMessage
@@ -291,6 +304,7 @@ type PotatoService struct {
 	joinAcks     map[string]chan *stream.Ack
 	joinGame     string
 	launchRun    int64
+	testRun      int64
 	// reportLog is the latest log lines, for a field-test report; reportMu
 	// guards it.
 	reportMu  sync.Mutex
@@ -302,10 +316,11 @@ type PotatoService struct {
 	// hostStopErr is the host run's stopped error, and hostRunShare and
 	// hostRunNew the share it started and the service it passed;
 	// hostRunCreate says it was creating that share.
-	hostStopErr   *stream.Error
-	hostRunShare  string
-	hostRunNew    HostOptions
-	hostRunCreate bool
+	hostStopErr     *stream.Error
+	hostRunShare    string
+	hostRunNew      HostOptions
+	hostRunCreate   bool
+	hostRunSelfTest bool
 	// hostNew is the service (HostOptions.service) Start hosting passes
 	// with HostShare: set for a share this window created, until potato
 	// has recorded it (a create run that ended early may have saved only
@@ -553,6 +568,22 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 	}
 	switch e := ev.(type) {
 	case *stream.Hosting:
+		if s.hostRunSelfTest {
+			if s.state.Host.Phase == PhaseStarting {
+				tcp, udp := endpointPorts(e.Ports)
+				s.state.Host = TunnelState{
+					Phase:    PhaseReady,
+					Run:      id,
+					SelfTest: true,
+					Message:  "connection test ready — send the invite to a friend",
+					Invite:   e.Invite,
+					TCP:      tcp,
+					UDP:      udp,
+					Target:   e.Target,
+				}
+			}
+			break
+		}
 		// Only select a newly requested identity once the CLI actually owns it.
 		s.state.HostShare, s.hostNew = s.hostRunShare, s.hostRunNew
 		s.state.Creating = ""
@@ -702,15 +733,21 @@ func (s *PotatoService) startHost(opts HostOptions, selected bool) error {
 		return errors.New("wait for the share change to finish")
 	}
 	s.state.Creating = ""
-	if opts.CreateOnly {
-		s.state.Creating = opts.Share
+	if opts.SelfTest {
+		s.hostRunShare, s.hostRunNew, s.hostRunCreate = "", HostOptions{}, false
 	} else {
-		s.state.HostShare, s.hostNew = opts.Share, opts.service()
+		if opts.CreateOnly {
+			s.state.Creating = opts.Share
+		} else {
+			s.state.HostShare, s.hostNew = opts.Share, opts.service()
+		}
+		s.selectCreated, s.selectNew = "", HostOptions{}
+		s.hostRunShare, s.hostRunNew, s.hostRunCreate = opts.Share, opts.service(), opts.CreateOnly
 	}
-	s.selectCreated, s.selectNew = "", HostOptions{}
+	s.hostRunSelfTest = opts.SelfTest
 	s.state.HostRefusal = nil
 	s.keepDigest, s.keepShare, s.keepNew = "", "", HostOptions{}
-	s.hostStopErr, s.hostRunShare, s.hostRunNew, s.hostRunCreate = nil, opts.Share, opts.service(), opts.CreateOnly
+	s.hostStopErr = nil
 	s.nextID++
 	id := s.nextID
 	ctx, cancel := context.WithCancel(context.Background())
@@ -721,7 +758,11 @@ func (s *PotatoService) startHost(opts HostOptions, selected bool) error {
 	s.hostPeers = map[string]stream.PeerTraffic{}
 	s.hostAsked, s.hostNotifyFailed = map[string]bool{}, false
 	s.hostCommands, s.hostAcks = 0, map[string]chan *stream.Ack{}
-	s.state.Host = TunnelState{Phase: PhaseStarting, Run: id, Message: "starting potato host"}
+	hostMsg := "starting potato host"
+	if opts.SelfTest {
+		hostMsg = "starting connection test"
+	}
+	s.state.Host = TunnelState{Phase: PhaseStarting, Run: id, SelfTest: opts.SelfTest, Message: hostMsg}
 	s.state.PendingFriends, s.state.Friends = []string{}, []FriendRow{}
 	state := s.snapshotLocked()
 	s.mu.Unlock()
@@ -762,6 +803,8 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 	s.hostID = 0
 	s.hostCancel = nil
 	s.hostProc = nil
+	wasSelfTest := s.hostRunSelfTest
+	s.hostRunSelfTest = false
 	close(s.hostDone)
 	s.state.PendingFriends, s.state.Friends = []string{}, []FriendRow{}
 	// A create run that never went online may still have saved the share
@@ -793,7 +836,9 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 	state := s.snapshotLocked()
 	s.mu.Unlock()
 	s.emit(state)
-	s.refreshSharesLater()
+	if !wasSelfTest {
+		s.refreshSharesLater()
+	}
 }
 
 // StopHost stops host run run, the one the window showed when Stop was
@@ -1077,10 +1122,15 @@ func (s *PotatoService) handleJoinEvent(id int64, plan joinplan.Plan, ev any) {
 		if j.Phase == PhaseReady {
 			j.AccessHelp = launcherHelp(e)
 		}
+	case *stream.TestResult:
+		if j.Phase == PhaseReady {
+			j.TestResult = e.Summary
+			j.TestWarn = !e.OK
+		}
 	case *stream.Forwarding:
 		if j.Phase == PhaseStarting {
 			a := plan.Access(joinBind)
-			*j = TunnelState{Phase: PhaseReady, Run: id, Message: cmp.Or(s.joinPath, "forwarding"), AccessLabel: a.Label, Access: a.Text, AccessHelp: a.Help}
+			*j = TunnelState{Phase: PhaseReady, Run: id, SelfTest: plan.IsSelfTest(), Message: cmp.Or(s.joinPath, "forwarding"), AccessLabel: a.Label, Access: a.Text, AccessHelp: a.Help}
 			if p := plan.Profile; p != nil && p.Action.Launch != nil && plan.Primary != 0 {
 				j.LaunchApp = p.Name
 			}
@@ -1185,6 +1235,7 @@ func (s *PotatoService) startJoin(inviteText string, retry bool) error {
 	s.joinCommands, s.joinAcks, s.joinGame = 0, map[string]chan *stream.Ack{}, ""
 	// A launch for an earlier join no longer marks this one.
 	s.launchRun, s.state.LaunchBusy, s.state.LaunchError = 0, false, ""
+	s.testRun, s.state.TestBusy, s.state.TestError = 0, false, ""
 	s.state.LauncherMessage, s.state.LauncherError = "", ""
 	s.state.JoinRefusal = nil
 	// Still "from a link" only if it is the clicked link's text.
@@ -1227,6 +1278,7 @@ func (s *PotatoService) finishJoin(id int64, stopped bool, err error) {
 	s.joinID = 0
 	s.joinCancel = nil
 	s.joinProc = nil
+	s.testRun, s.state.TestBusy, s.state.TestError = 0, false, ""
 	close(s.joinDone)
 	if failed(stopped, err, s.joinErr, s.joinEnded) {
 		// A coded error before forwarding is a refusal, with its own

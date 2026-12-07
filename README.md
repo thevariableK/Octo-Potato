@@ -380,7 +380,7 @@ approve/deny actions for pending friends, a Windows notification when a
 friend asks to join while the window isn't in front, a tray icon that keeps
 the window out of the taskbar while minimized with a share or join running,
 a friends list with kick, allow and rename, a host-console command box, a redacted field-test report to save
-from the log, and four themes (Ditherfield Sunset, Ember Glass, Dark Glass,
+from the log, a built-in **Test connection** / **Run connection test** probe, and four themes (Ditherfield Sunset, Ember Glass, Dark Glass,
 Retro 95).
 
 Build both executables into the same directory:
@@ -455,6 +455,14 @@ becomes tested once a cross-network field test passes.
 - `-launch` (join) starts the invite's app once the ports forward, with the
   program `potato launch set` gave it. With `-events json`, a program can ask
   for the same with the `launch` command (see below).
+- `-selftest` (host) starts an ephemeral HTTP test page and UDP echo server
+  on loopback (`app=selftest`, open to anyone holding the invite) without
+  saving a share or touching existing host keys or approved friends. Useful for
+  verifying TCP, UDP, and direct vs relayed connectivity before a real session.
+- `-test` (join) runs the automated HTTP `/ping` and 20-packet UDP echo check
+  as soon as a `-selftest` invite begins forwarding, then leaves the tunnel
+  open so you can also visit the browser test page or type `test` to re-run
+  (or send `test` over `-events json` stdin).
 - `-v` turns on tunnel logging.
 
 Only the shared ports are reachable through the tunnel: tailcat's packet filter

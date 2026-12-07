@@ -39,8 +39,11 @@ type Info struct {
 // doesn't exist yet, deciding under the share's lock.
 const CreateOnly = "create-only"
 
+// SelfTest is `potato host -selftest` and `potato join -test` / `test` command.
+const SelfTest = "selftest"
+
 // Features is what this build's CLI reports in Info.Features.
-var Features = []string{CreateOnly}
+var Features = []string{CreateOnly, SelfTest}
 
 // Has reports whether the CLI described by cli has feature.
 func (cli Info) Has(feature string) bool { return slices.Contains(cli.Features, feature) }

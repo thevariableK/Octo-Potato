@@ -19,6 +19,7 @@ const runtime = await import('/wails/runtime.js');
 const api = {
   State: (...args) => runtime.Call.ByName('main.PotatoService.State', ...args),
   StartHost: (...args) => runtime.Call.ByName('main.PotatoService.StartHost', ...args),
+  StartTestHost: (...args) => runtime.Call.ByName('main.PotatoService.StartTestHost', ...args),
   StopHost: (...args) => runtime.Call.ByName('main.PotatoService.StopHost', ...args),
   StartJoin: (...args) => runtime.Call.ByName('main.PotatoService.StartJoin', ...args),
   StopJoin: (...args) => runtime.Call.ByName('main.PotatoService.StopJoin', ...args),
@@ -38,6 +39,7 @@ const api = {
   RetryJoin: (...args) => runtime.Call.ByName('main.PotatoService.RetryJoin', ...args),
   LaunchGame: (...args) => runtime.Call.ByName('main.PotatoService.LaunchGame', ...args),
   ChooseProgram: (...args) => runtime.Call.ByName('main.PotatoService.ChooseProgram', ...args),
+  RunSelfTest: (...args) => runtime.Call.ByName('main.PotatoService.RunSelfTest', ...args),
   SaveFieldReport: (...args) => runtime.Call.ByName('main.PotatoService.SaveFieldReport', ...args),
   CheckLauncher: (...args) => runtime.Call.ByName('main.PotatoService.CheckLauncher', ...args),
   RemoveLauncherServers: (...args) => runtime.Call.ByName('main.PotatoService.RemoveLauncherServers', ...args),
@@ -66,6 +68,7 @@ const els = {
   hostPhase: $('hostPhase'),
   hostMessage: $('hostMessage'),
   startHost: $('startHost'),
+  startTestHost: $('startTestHost'),
   stopHost: $('stopHost'),
   hostShare: $('hostShare'),
   refusalPanel: $('refusalPanel'),
@@ -140,6 +143,10 @@ const els = {
   chooseProgram: $('chooseProgram'),
   launchNote: $('launchNote'),
   launchError: $('launchError'),
+  testRow: $('testRow'),
+  runSelfTest: $('runSelfTest'),
+  testResult: $('testResult'),
+  testError: $('testError'),
   launcherPanel: $('launcherPanel'),
   launcherNote: $('launcherNote'),
   removeLauncherServers: $('removeLauncherServers'),
@@ -297,6 +304,19 @@ function byteSize(n) {
     i++;
   }
   return `${v.toFixed(shown(v) < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+function renderSelfTest(state) {
+  const j = state.join || {};
+  els.testRow.hidden = !(j.phase === 'ready' && j.selfTest);
+  if (els.testRow.hidden) return;
+  els.runSelfTest.disabled = !!state.testBusy;
+  els.runSelfTest.textContent = state.testBusy ? 'Running test…' : 'Run connection test';
+  els.testResult.textContent = j.testResult || '';
+  els.testResult.classList.toggle('warning-text', !!j.testWarn);
+  els.testResult.hidden = !j.testResult;
+  els.testError.textContent = state.testError || '';
+  els.testError.hidden = !state.testError;
 }
 
 // renderLaunch offers to start the invite's game once the join forwards,
@@ -946,7 +966,15 @@ function renderShareMessages(state, shares, hostActive) {
     showCustomPorts();
   }
 
-  // While a new share is being created, the selected one isn't what runs.
+  // While a connection test runs, show its ephemeral ports rather than the
+  // saved share's; while a new share is being created, the selected one isn't
+  // what runs.
+  if (hostActive && state.host?.selfTest) {
+    els.hostTCP.textContent = state.host.tcp || '—';
+    els.hostUDP.textContent = state.host.udp || '—';
+    els.hostTarget.textContent = state.host.target || '—';
+    return;
+  }
   const current = state.creating ? null : shares.find((share) => share.name === (state.hostShare || ''));
   els.hostTCP.textContent = current?.tcp || '—';
   els.hostUDP.textContent = current?.udp || '—';
@@ -977,19 +1005,23 @@ function render(state) {
 
   const hostActive = activePhase(state.host?.phase);
   els.startHost.disabled = hostActive || !!state.sharesBusy;
+  els.startTestHost.disabled = hostActive || !!state.sharesBusy;
   els.stopHost.disabled = !hostActive;
   setSecret(els.hostInvite, state.host?.invite || '', 'Start hosting to generate an invite.');
   els.copyInvite.disabled = !state.host?.invite;
   els.sendHostCommand.disabled = !hostActive;
   renderPendingFriends(state.pendingFriends || [], state.host?.run || 0);
   renderFriends(state.friends || [], state.host?.phase === 'ready' ? state.host.run : 0);
+  const testingHost = hostActive && !!state.host?.selfTest;
   const unset = state.defaultUnset && !state.hostShare;
-  els.hostShare.hidden = !state.creating && !state.hostShare && !unset;
-  els.hostShare.textContent = state.creating
-    ? `Creating share "${state.creating}".`
-    : state.hostShare
-      ? `Start hosting starts saved share "${state.hostShare}".`
-      : unset ? 'Nothing is chosen to share yet: Start hosting asks what to share.' : '';
+  els.hostShare.hidden = !testingHost && !state.creating && !state.hostShare && !unset;
+  els.hostShare.textContent = testingHost
+    ? 'Connection test (ephemeral — nothing saved).'
+    : state.creating
+      ? `Creating share "${state.creating}".`
+      : state.hostShare
+        ? `Start hosting starts saved share "${state.hostShare}".`
+        : unset ? 'Nothing is chosen to share yet: Start hosting asks what to share.' : '';
   renderRefusal(state.hostRefusal);
   renderShares(state, hostActive);
   followCreate(state);
@@ -1016,6 +1048,7 @@ function render(state) {
   els.accessHelp.hidden = !state.join?.accessHelp;
   els.copyAccess.disabled = !state.join?.access;
   renderLaunch(state);
+  renderSelfTest(state);
   renderLauncherCleanup(state);
 
   const warnings = [state.settingsWarning, state.registrationWarning].filter(Boolean);
@@ -1061,6 +1094,9 @@ els.startHost.addEventListener('click', () => {
     return;
   }
   runAction(() => api.StartHost(), 'host');
+});
+els.startTestHost.addEventListener('click', () => {
+  runAction(() => api.StartTestHost(), 'host');
 });
 els.chooseShare.addEventListener('click', () => showNewShare('', true));
 els.stopHost.addEventListener('click', () => {
@@ -1158,6 +1194,9 @@ els.removeLauncherServers.addEventListener('click', async () => {
 });
 els.chooseProgram.addEventListener('click', () => {
   runAction(() => api.ChooseProgram(currentState?.join?.run || 0), 'join');
+});
+els.runSelfTest.addEventListener('click', () => {
+  runAction(() => api.RunSelfTest(currentState?.join?.run || 0), 'join');
 });
 els.dismissJoinRefusal.addEventListener('click', () => {
   runAction(() => api.DismissJoinRefusal(), 'join');

@@ -354,10 +354,11 @@ func (g *gameLaunch) fail(p apps.Profile, ce *codedError) answer {
 
 const joinHelp = `commands:
   launch    start the invite's app once the ports forward (` + "`potato launch`" + ` sets which program)
+  test      run the built-in TCP and UDP check on a connection-test invite
   help      show this`
 
 // command runs one join command line; ended and watch are as for start.
-func (g *gameLaunch) command(line string) (a answer, ended error, watch func()) {
+func (g *gameLaunch) command(line string, tester *joinTester) (a answer, ended error, watch func()) {
 	f := strings.Fields(line)
 	if len(f) == 0 {
 		return answer{}, nil, nil
@@ -365,6 +366,11 @@ func (g *gameLaunch) command(line string) (a answer, ended error, watch func()) 
 	switch strings.ToLower(f[0]) {
 	case "launch":
 		return g.start()
+	case "test":
+		if tester == nil {
+			return answer{err: errors.New("this invite isn't for a connection test"), code: codeTestUnavailable}, nil, nil
+		}
+		return tester.run(), nil, nil
 	case "help", "?":
 		return answer{text: joinHelp}, nil, nil
 	}
@@ -374,13 +380,13 @@ func (g *gameLaunch) command(line string) (a answer, ended error, watch func()) 
 // runJoinCommand runs one stdin line of `potato join -events json`. A
 // command with an ID is answered by an ack event; one without is
 // answered on w.
-func runJoinCommand(line string, g *gameLaunch, ev *events, w io.Writer) {
+func runJoinCommand(line string, g *gameLaunch, tester *joinTester, ev *events, w io.Writer) {
 	cmd, ok := parseCommand(line)
 	if !ok {
 		log.Printf("ignored a JSON line on stdin that isn't a command with an ID")
 		return
 	}
-	a, ended, watch := g.command(cmd.Line)
+	a, ended, watch := g.command(cmd.Line, tester)
 	if cmd.ID == "" {
 		if s := a.String(); s != "" {
 			fmt.Fprintln(w, s)

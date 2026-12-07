@@ -33,10 +33,12 @@ import (
 	"tailscale.com/types/key"
 
 	"github.com/thevariableK/Octo-Potato/internal/access"
+	"github.com/thevariableK/Octo-Potato/internal/apps"
 	_ "github.com/thevariableK/Octo-Potato/internal/dllsearch"
 	"github.com/thevariableK/Octo-Potato/internal/forward"
 	"github.com/thevariableK/Octo-Potato/internal/invite"
 	"github.com/thevariableK/Octo-Potato/internal/joinplan"
+	"github.com/thevariableK/Octo-Potato/internal/selftest"
 	"github.com/thevariableK/Octo-Potato/internal/session"
 	"github.com/thevariableK/Octo-Potato/internal/stream"
 )
@@ -111,7 +113,7 @@ func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   potato host [-app id] [-share name] [-tcp ports] [-udp ports] [-target 127.0.0.1]
             [-backend port] [-new|-restore] [-open] [-keep-guests[=digest]] [-copy=false]
-            [-events json]
+            [-selftest] [-events json]
   potato apps [-json]  list the apps -app knows, their ports and what friends get
   potato host -key-file path [-friends path] ...
                        scripted mode: you manage the identity and guest list
@@ -123,7 +125,7 @@ func usage() {
                        move the default identity (plain potato host's) into a
                        saved share, keeping its invite and friends
   potato join [-tcp ports] [-udp ports] [-bind 127.0.0.1 [-expose]] [-key-file path]
-            [-spt folder|off] [-launch] [-udp-stats] [-events json] <invite>
+            [-spt folder|off] [-launch] [-test] [-udp-stats] [-events json] <invite>
   potato launch [list [-json] | set <app> <program> | clear <app>]
                        which program join -launch starts for an app
   potato link <potato://invite>
@@ -225,6 +227,7 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	friendsFlag := fs.String("friends", "", "where to keep approved and blocked friends (default: next to -key-file)")
 	copyInvite := fs.Bool("copy", true, "copy the invite to the clipboard")
 	backendFlag := fs.Uint("backend", 0, "which shared TCP port is the game backend the launcher connects to (default: the first -tcp port)")
+	selftestFlag := fs.Bool("selftest", false, "run a temporary built-in HTTP and UDP test server instead of sharing a game")
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
 	eventsFlag := fs.String("events", "", "json: write events for programs to stdout, one per line, and everything else to stderr")
 	fs.Parse(args)
@@ -312,13 +315,26 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	case *restore:
 		mode = keysRestore
 	}
-	hs, err := prepareHost(hostOpts{
-		tcp: *tcpFlag, udp: *udpFlag, target: *targetFlag, backend: *backendFlag, set: set,
-		keyFile: *keyFile, friends: *friendsFlag, share: *shareFlag, app: *appFlag, createOnly: *createOnly,
-		open: *open, keepGuests: keepGuests.keep && keepGuests.digest == "", keepDigest: keepGuests.digest, mode: mode,
-	})
-	if err != nil {
-		return err
+	var (
+		hs      *hostSetup
+		stSrv   *selftest.Server
+		errPrep error
+	)
+	if *selftestFlag {
+		hs, stSrv, errPrep = prepareSelfTestHost(*open, set)
+		if errPrep != nil {
+			return errPrep
+		}
+		defer stSrv.Close()
+	} else {
+		hs, errPrep = prepareHost(hostOpts{
+			tcp: *tcpFlag, udp: *udpFlag, target: *targetFlag, backend: *backendFlag, set: set,
+			keyFile: *keyFile, friends: *friendsFlag, share: *shareFlag, app: *appFlag, createOnly: *createOnly,
+			open: *open, keepGuests: keepGuests.keep && keepGuests.digest == "", keepDigest: keepGuests.digest, mode: mode,
+		})
+		if errPrep != nil {
+			return errPrep
+		}
 	}
 	defer hs.Release()
 	tcpPorts, udpPorts := hs.rec.ports("tcp"), hs.rec.ports("udp")
@@ -369,6 +385,9 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		s.Key, s.PresharedKey = keys.Node, keys.PSK
 		s.Region = keys.Region
 	} else {
+		if keys.Region != nil {
+			s.Region = keys.Region
+		}
 		log.Printf("no key file; this invite only works until potato exits")
 	}
 	if err := s.StartContext(ctx); err != nil {
@@ -400,6 +419,8 @@ func runHost(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	}
 	if p := hs.profile; p != nil {
 		fmt.Fprintf(out, "\nSharing %s (%s).\nOn this side: %s\n", p.Name, p.Edition, p.Host)
+	} else if hs.tag == apps.SelfTest {
+		fmt.Fprintf(out, "\nRunning a built-in connection test (HTTP and UDP echo on 127.0.0.1; saved shares untouched).\n")
 	}
 	if ev == nil {
 		fmt.Fprintf(out, "\nHosting %s on %s%s.\nSend this to your friends:\n\n  %s\n\n",
@@ -593,6 +614,7 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	udpStats := fs.Bool("udp-stats", false, "log a UDP summary every minute, including healthy and idle ones (for field tests)")
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
 	launchFlag := fs.Bool("launch", false, "start the invite's app once the ports forward (`potato launch` sets which program); closing it ends the join")
+	testFlag := fs.Bool("test", false, "run the built-in TCP and UDP check once a connection-test invite forwards")
 	eventsFlag := fs.String("events", "", "json: write events for programs to stdout, one per line, and everything else to stderr; closing stdin stops")
 	fs.Parse(args)
 	jsonEvents, err := eventsMode(*eventsFlag)
@@ -630,6 +652,8 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 		}
 	}}
 	defer game.close()
+	tester := &joinTester{ev: ev}
+	defer tester.close()
 	if jsonEvents {
 		var stop context.CancelFunc
 		ctx, stop = context.WithCancel(ctx)
@@ -651,7 +675,7 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 			for sc.Scan() {
 				cmdMu.Lock()
 				if !ending {
-					runJoinCommand(sc.Text(), game, ev, out)
+					runJoinCommand(sc.Text(), game, tester, ev, out)
 				}
 				cmdMu.Unlock()
 			}
@@ -700,6 +724,10 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	// The app connects to its primary endpoint: without one, it can't.
 	if plan.Primary != 0 {
 		game.setApp(plan.Profile)
+	}
+	tester.setEnabled(plan.IsSelfTest())
+	if *testFlag && !plan.IsSelfTest() {
+		return &codedError{Code: codeTestUnavailable, Msg: "-test: this invite isn't for a connection test"}
 	}
 	if *launchFlag {
 		// Say so now, not after the host's approval.
@@ -886,9 +914,12 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	if show.IsUnspecified() {
 		show = netip.MustParseAddr("127.0.0.1")
 	}
-	// Ready before the forwarding event: a program may ask to launch as
-	// soon as it reads it.
+	// Ready before the forwarding event: a program may ask to launch or
+	// run the connection test as soon as it reads it.
 	game.setReady(netip.AddrPortFrom(show, plan.Primary))
+	if plan.IsSelfTest() {
+		tester.setReady(ctx, netip.AddrPortFrom(show, plan.TCP[0]), netip.AddrPortFrom(show, plan.UDP[0]))
+	}
 	ev.emit(newForwarding(show, tcpPorts, udpPorts))
 	// The launcher may be edited in the background, once it closes. That
 	// ends with join, and finishes before join reports stopped: no edit
@@ -906,6 +937,13 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	}
 	defer ocancel()
 	fmt.Fprintln(out)
+	if *testFlag {
+		if a := tester.run(); a.err != nil {
+			fmt.Fprintln(out, a.String())
+		} else if s := a.String(); s != "" {
+			fmt.Fprintln(out, s)
+		}
+	}
 	if *launchFlag {
 		// A program may have asked first, with the launch command.
 		a, _, watch := game.start()
