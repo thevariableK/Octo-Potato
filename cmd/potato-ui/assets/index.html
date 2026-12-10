@@ -35,9 +35,9 @@
 
     <div id="warningBar" class="warning-bar" hidden></div>
 
-    <nav class="tabs" aria-label="Mode">
-      <button id="hostTab" class="tab active" type="button" data-screen="host">Host</button>
-      <button id="joinTab" class="tab" type="button" data-screen="join">Join invite</button>
+    <nav class="tabs" role="tablist" aria-label="Mode">
+      <button id="hostTab" class="tab active" type="button" role="tab" aria-selected="true" data-screen="host">Host</button>
+      <button id="joinTab" class="tab" type="button" role="tab" aria-selected="false" data-screen="join">Join invite</button>
     </nav>
 
     <section id="hostScreen" class="screen active" aria-labelledby="hostTitle">
@@ -214,7 +214,10 @@
               <p id="testNote" class="microcopy">Checks HTTP /ping and 20 UDP packets (64B and 1000B) through the live tunnel.</p>
               <div id="testResult" class="test-result" aria-live="polite" hidden>
                 <span id="testBadge" class="test-badge"></span>
-                <span id="testSummary"></span>
+                <div class="test-result-body">
+                  <div id="testMetrics" class="test-metrics" hidden></div>
+                  <span id="testSummary"></span>
+                </div>
               </div>
               <p id="testError" class="microcopy warning-text" role="alert" hidden></p>
             </div>
@@ -225,7 +228,16 @@
             <div class="detail"><span>TCP</span><strong id="joinTCP">—</strong></div>
             <div class="detail"><span>UDP</span><strong id="joinUDP">—</strong></div>
             <div class="detail wide"><span>Status</span><strong id="joinMessage">waiting</strong></div>
-            <div id="joinQualityRow" class="detail wide" hidden><span>Connection</span><strong id="joinQuality"></strong></div>
+            <div id="joinQualityRow" class="detail wide" hidden>
+              <div class="quality-head">
+                <span>Connection</span>
+                <span id="joinPathBadge" class="path-badge" hidden></span>
+              </div>
+              <div class="quality-body">
+                <strong id="joinQuality"></strong>
+                <canvas id="latencySpark" class="latency-spark" width="96" height="20" aria-hidden="true" hidden></canvas>
+              </div>
+            </div>
           </div>
         </div>
       </div>

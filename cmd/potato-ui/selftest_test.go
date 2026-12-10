@@ -99,6 +99,16 @@ func TestRunSelfTestSendsCommandAndUpdatesReport(t *testing.T) {
 		t.Fatal("RunSelfTest succeeded with stale run ID")
 	}
 
+	r.joinEvent(&stream.Quality{
+		Type:      stream.TypeQuality,
+		State:     stream.StateDirect,
+		LatencyMs: 18,
+	})
+	st = s.State()
+	if st.Join.Path != stream.PathDirect || st.Join.LatencyMs != 18 {
+		t.Fatalf("expected direct/18ms quality telemetry, got %+v", st.Join)
+	}
+
 	r.answerJoin(func(line string) *stream.Ack {
 		if line != "test" {
 			return &stream.Ack{Error: &stream.Error{Code: "unknown-command", Message: line}}
@@ -110,6 +120,8 @@ func TestRunSelfTestSendsCommandAndUpdatesReport(t *testing.T) {
 			UDPSent:     20,
 			UDPReceived: 20,
 			UDPBigOK:    true,
+			UDPAvgMs:    15,
+			UDPJitterMs: 2,
 			OK:          true,
 			Summary:     "TCP 12 ms, UDP 20/20 pkts ok",
 		})
@@ -128,6 +140,9 @@ func TestRunSelfTestSendsCommandAndUpdatesReport(t *testing.T) {
 	}
 	if st.Join.TestResult != "TCP 12 ms, UDP 20/20 pkts ok" || st.Join.TestWarn {
 		t.Fatalf("join test state: %+v", st.Join)
+	}
+	if m := st.Join.TestMetrics; m == nil || !m.TCPOK || m.TCPMs != 12 || m.UDPSent != 20 || m.UDPReceived != 20 || !m.UDPBigOK || m.UDPAvgMs != 15 || m.UDPJitterMs != 2 {
+		t.Fatalf("join test metrics: %+v", m)
 	}
 
 	report := s.fieldReport(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))

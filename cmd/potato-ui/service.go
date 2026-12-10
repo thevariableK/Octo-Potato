@@ -65,14 +65,29 @@ type TunnelState struct {
 	Quality     string `json:"quality,omitempty"`
 	QualityWarn bool   `json:"qualityWarn,omitempty"`
 	// SelfTest says this run is an ephemeral connection test. For a host,
-	// TCP/UDP/Target carry the ephemeral test ports; for a join, TestResult
-	// and TestWarn hold the latest automated probe summary.
-	SelfTest   bool   `json:"selfTest,omitempty"`
-	TCP        string `json:"tcp,omitempty"`
-	UDP        string `json:"udp,omitempty"`
-	Target     string `json:"target,omitempty"`
-	TestResult string `json:"testResult,omitempty"`
-	TestWarn   bool   `json:"testWarn,omitempty"`
+	// TCP/UDP/Target carry the ephemeral test ports; for a join, TestResult,
+	// TestWarn, and TestMetrics hold the latest automated probe summary.
+	SelfTest    bool             `json:"selfTest,omitempty"`
+	TCP         string           `json:"tcp,omitempty"`
+	UDP         string           `json:"udp,omitempty"`
+	Target      string           `json:"target,omitempty"`
+	Path        string           `json:"path,omitempty"`
+	LatencyMs   int64            `json:"latencyMs,omitempty"`
+	TestResult  string           `json:"testResult,omitempty"`
+	TestWarn    bool             `json:"testWarn,omitempty"`
+	TestMetrics *SelfTestMetrics `json:"testMetrics,omitempty"`
+}
+
+// SelfTestMetrics holds structured TCP/UDP measurements from stream.TestResult
+// so the companion UI can render metric chips without parsing summary text.
+type SelfTestMetrics struct {
+	TCPOK       bool  `json:"tcpOk"`
+	TCPMs       int64 `json:"tcpMs"`
+	UDPSent     int   `json:"udpSent"`
+	UDPReceived int   `json:"udpReceived"`
+	UDPBigOK    bool  `json:"udpBigOk"`
+	UDPAvgMs    int64 `json:"udpAvgMs"`
+	UDPJitterMs int64 `json:"udpJitterMs"`
 }
 
 // InvitePreview is what joining some invite text would do. Error is set,
@@ -288,8 +303,9 @@ type PotatoService struct {
 	// launcherMu runs one look at the SPT launcher at a time.
 	launcherMu sync.Mutex
 	// joinPath is what the join's latest direct or relayed report says,
-	// for when forwarding starts.
-	joinPath string
+	// for when forwarding starts, and joinPathKind its normalized path ("direct"/"relayed").
+	joinPath     string
+	joinPathKind string
 	// joinStopErr is the join run's stopped error; joinPlan and
 	// joinRunInvite are the plan and invite text it started with.
 	joinStopErr   *stream.Error
@@ -407,6 +423,10 @@ func (s *PotatoService) snapshotLocked() UIState {
 	out.Themes = append([]ThemeOption(nil), s.state.Themes...)
 	out.PendingFriends = append([]string(nil), s.state.PendingFriends...)
 	out.Friends = append([]FriendRow(nil), s.state.Friends...)
+	if s.state.Join.TestMetrics != nil {
+		tm := *s.state.Join.TestMetrics
+		out.Join.TestMetrics = &tm
+	}
 	return out
 }
 
@@ -1095,17 +1115,34 @@ func (s *PotatoService) handleJoinEvent(id int64, plan joinplan.Plan, ev any) {
 			// The path can be known before the ports are: keep it for
 			// the forwarding message.
 			s.joinPath = connectionMessage(e)
+			if e.State == stream.StateDirect {
+				s.joinPathKind = stream.PathDirect
+			} else {
+				s.joinPathKind = stream.PathRelayed
+			}
 		case j.Phase == PhaseReady:
 			j.Message = connectionMessage(e)
-			if e.State == stream.StateLost || e.State == stream.StateConnecting {
+			switch e.State {
+			case stream.StateDirect:
+				j.Path = stream.PathDirect
+			case stream.StateRelayed:
+				j.Path = stream.PathRelayed
+			case stream.StateLost, stream.StateConnecting:
 				// The last report is about a link that's gone; the
 				// next says how the new one does.
-				j.Quality, j.QualityWarn = "", false
+				j.Quality, j.QualityWarn, j.Path, j.LatencyMs = "", false, "", 0
 			}
 		}
 	case *stream.Quality:
 		if j.Phase == PhaseReady {
 			j.Quality, j.QualityWarn = qualitySummary(e)
+			switch e.State {
+			case stream.StateDirect:
+				j.Path = stream.PathDirect
+			case stream.StateRelayed:
+				j.Path = stream.PathRelayed
+			}
+			j.LatencyMs = e.LatencyMs
 		}
 	case *stream.Launch:
 		s.joinGame = e.State
@@ -1129,11 +1166,20 @@ func (s *PotatoService) handleJoinEvent(id int64, plan joinplan.Plan, ev any) {
 		if j.Phase == PhaseReady {
 			j.TestResult = e.Summary
 			j.TestWarn = !e.OK
+			j.TestMetrics = &SelfTestMetrics{
+				TCPOK:       e.TCPOK,
+				TCPMs:       e.TCPMs,
+				UDPSent:     e.UDPSent,
+				UDPReceived: e.UDPReceived,
+				UDPBigOK:    e.UDPBigOK,
+				UDPAvgMs:    e.UDPAvgMs,
+				UDPJitterMs: e.UDPJitterMs,
+			}
 		}
 	case *stream.Forwarding:
 		if j.Phase == PhaseStarting {
 			a := plan.Access(joinBind)
-			*j = TunnelState{Phase: PhaseReady, Run: id, SelfTest: plan.IsSelfTest(), Message: cmp.Or(s.joinPath, "forwarding"), AccessLabel: a.Label, Access: a.Text, AccessHelp: a.Help}
+			*j = TunnelState{Phase: PhaseReady, Run: id, SelfTest: plan.IsSelfTest(), Path: s.joinPathKind, Message: cmp.Or(s.joinPath, "forwarding"), AccessLabel: a.Label, Access: a.Text, AccessHelp: a.Help}
 			if p := plan.Profile; p != nil && p.Action.Launch != nil && plan.Primary != 0 {
 				j.LaunchApp = p.Name
 			}
@@ -1233,7 +1279,7 @@ func (s *PotatoService) startJoin(inviteText string, retry bool) error {
 	s.joinCancel = cancel
 	s.joinID = id
 	s.joinDone = make(chan struct{})
-	s.joinLast, s.joinErr, s.joinEnded, s.joinPath = "", "", false, ""
+	s.joinLast, s.joinErr, s.joinEnded, s.joinPath, s.joinPathKind = "", "", false, "", ""
 	s.joinStopErr, s.joinPlan, s.joinRunInvite = nil, plan, inviteText
 	s.joinCommands, s.joinAcks, s.joinGame = 0, map[string]chan *stream.Ack{}, ""
 	// A launch for an earlier join no longer marks this one.
