@@ -360,10 +360,10 @@ func main() {
 
 	window = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:                      "Potato",
-		Width:                      760,
-		Height:                     800,
+		Width:                      960,
+		Height:                     700,
 		MinWidth:                   560,
-		MinHeight:                  680,
+		MinHeight:                  620,
 		URL:                        "/",
 		DefaultContextMenuDisabled: true,
 		BackgroundColour:           application.NewRGB(10, 7, 10),

@@ -41,192 +41,204 @@
     </nav>
 
     <section id="hostScreen" class="screen active" aria-labelledby="hostTitle">
-      <div class="panel hero-panel">
-        <div class="eyebrow"><span id="hostDot" class="status-dot"></span><span id="hostPhase">idle</span><span id="hostTestBadge" class="link-badge" hidden>ephemeral test</span></div>
-        <h2 id="hostTitle">Host a server</h2>
-        <p id="hostCopy" class="copy">Share a game or app server through a private tailcat tunnel. Each share has its own invite and guest list, and its invite stays the same across restarts.</p>
-        <p id="hostShare" class="microcopy" hidden></p>
-        <div class="actions">
-          <button id="startHost" class="primary" type="button">Start hosting</button>
-          <button id="startTestHost" type="button" title="Start an ephemeral loopback HTTP + UDP test target without saving a share">Test connection</button>
-          <button id="stopHost" type="button" disabled>Stop</button>
-        </div>
-      </div>
-
-      <div id="refusalPanel" class="panel refusal-panel" role="alert" hidden>
-        <div id="refusalTitle" class="panel-label">potato refused to start</div>
-        <p id="refusalMessage" class="copy"></p>
-        <p id="refusalAdvice" class="copy" hidden></p>
-        <div id="refusalAudience" hidden>
-          <dl class="refusal-change">
-            <dt>Identity</dt><dd id="audienceShare"></dd>
-            <dt>Shared before</dt><dd id="audienceRecorded"></dd>
-            <dt>This start</dt><dd id="audienceRequested"></dd>
-          </dl>
-          <p id="audienceWho" class="copy"></p>
-          <div id="audienceFriends" class="friend-list"></div>
-          <p id="audienceBlocked" class="microcopy" hidden></p>
-        </div>
-        <div class="actions">
-          <button id="keepAccess" class="primary" type="button" hidden>Keep access and start</button>
-          <button id="separateShare" type="button" hidden>Create a separate share</button>
-          <button id="chooseShare" class="primary" type="button" hidden>Choose what to share</button>
-          <button id="startAdopted" class="primary" type="button" hidden>Start share</button>
-          <button id="dismissRefusal" type="button">Dismiss</button>
-        </div>
-      </div>
-
-      <div id="sharesPanel" class="panel shares-panel">
-        <div class="panel-label">Shares</div>
-        <div id="shareList" class="friend-list"></div>
-        <p id="sharesLoading" class="microcopy">Reading the saved shares…</p>
-        <p id="sharesError" class="microcopy warning-text" hidden></p>
-        <p id="sharesMessage" class="microcopy" hidden></p>
-        <p id="sharesNote" class="microcopy" hidden></p>
-        <button id="resumeAdoption" class="small" type="button" hidden>Finish the move</button>
-        <div class="actions">
-          <button id="refreshShares" class="small" type="button">Refresh</button>
-          <button id="newShareToggle" class="small" type="button">New share…</button>
-        </div>
-        <form id="newShareForm" class="new-share" hidden>
-          <p id="newShareNote" class="microcopy" hidden>Choose what to share first: an app from the catalog, or your server's own ports. Start hosting starts this share from then on.</p>
-          <label class="invite-input-label" for="newShareName">Name</label>
-          <input id="newShareName" type="text" maxlength="32" spellcheck="false" autocomplete="off" placeholder="lowercase letters, digits, - or _">
-          <label class="invite-input-label" for="newShareApp">App</label>
-          <select id="newShareApp"></select>
-          <div id="customPorts" class="new-share" hidden>
-            <label class="invite-input-label" for="newShareTCP">TCP ports</label>
-            <input id="newShareTCP" type="text" maxlength="200" spellcheck="false" autocomplete="off" placeholder="for example 7777, 7778">
-            <label class="invite-input-label" for="newShareUDP">UDP ports</label>
-            <input id="newShareUDP" type="text" maxlength="200" spellcheck="false" autocomplete="off" placeholder="leave empty to share none">
-            <label class="invite-input-label" for="newShareTarget">Server address</label>
-            <input id="newShareTarget" type="text" maxlength="64" spellcheck="false" autocomplete="off" placeholder="127.0.0.1 (this PC)">
-            <p class="microcopy">Friends get plain addresses for these ports. Give the server's LAN address only if it runs on another machine.</p>
+      <div class="screen-grid">
+        <div class="col col-main">
+          <div class="panel hero-panel">
+            <div class="eyebrow"><span id="hostDot" class="status-dot"></span><span id="hostPhase">idle</span><span id="hostTestBadge" class="link-badge" hidden>ephemeral test</span></div>
+            <h2 id="hostTitle">Host a server</h2>
+            <p id="hostCopy" class="copy">Share a game or app server through a private tailcat tunnel. Each share has its own invite and guest list, and its invite stays the same across restarts.</p>
+            <p id="hostShare" class="microcopy" hidden></p>
+            <div class="actions">
+              <button id="startHost" class="primary" type="button">Start hosting</button>
+              <button id="startTestHost" type="button" title="Start an ephemeral loopback HTTP + UDP test target without saving a share">Test connection</button>
+              <button id="stopHost" type="button" disabled>Stop</button>
+            </div>
           </div>
-          <p class="microcopy">A new share gets its own invite and guest list: nobody who has access to another share reaches it.</p>
-          <div class="actions">
-            <button id="createShare" class="primary small" type="submit">Create and start</button>
-            <button id="cancelNewShare" class="small" type="button">Cancel</button>
+
+          <div id="refusalPanel" class="panel refusal-panel" role="alert" hidden>
+            <div id="refusalTitle" class="panel-label">potato refused to start</div>
+            <p id="refusalMessage" class="copy"></p>
+            <p id="refusalAdvice" class="copy" hidden></p>
+            <div id="refusalAudience" hidden>
+              <dl class="refusal-change">
+                <dt>Identity</dt><dd id="audienceShare"></dd>
+                <dt>Shared before</dt><dd id="audienceRecorded"></dd>
+                <dt>This start</dt><dd id="audienceRequested"></dd>
+              </dl>
+              <p id="audienceWho" class="copy"></p>
+              <div id="audienceFriends" class="friend-list"></div>
+              <p id="audienceBlocked" class="microcopy" hidden></p>
+            </div>
+            <div class="actions">
+              <button id="keepAccess" class="primary" type="button" hidden>Keep access and start</button>
+              <button id="separateShare" type="button" hidden>Create a separate share</button>
+              <button id="chooseShare" class="primary" type="button" hidden>Choose what to share</button>
+              <button id="startAdopted" class="primary" type="button" hidden>Start share</button>
+              <button id="dismissRefusal" type="button">Dismiss</button>
+            </div>
           </div>
-        </form>
-      </div>
 
-      <div class="panel invite-panel">
-        <div class="panel-label">Invite link · bearer secret</div>
-        <code id="hostInvite" class="secret empty">Start hosting to generate an invite.</code>
-        <div class="actions split">
-          <button id="copyInvite" type="button" disabled>Copy invite</button>
-          <span id="copyInviteStatus" class="microcopy"></span>
+          <div id="sharesPanel" class="panel shares-panel">
+            <div class="panel-label">Shares</div>
+            <div id="shareList" class="friend-list"></div>
+            <p id="sharesLoading" class="microcopy">Reading the saved shares…</p>
+            <p id="sharesError" class="microcopy warning-text" hidden></p>
+            <p id="sharesMessage" class="microcopy" hidden></p>
+            <p id="sharesNote" class="microcopy" hidden></p>
+            <button id="resumeAdoption" class="small" type="button" hidden>Finish the move</button>
+            <div class="actions">
+              <button id="refreshShares" class="small" type="button">Refresh</button>
+              <button id="newShareToggle" class="small" type="button">New share…</button>
+            </div>
+            <form id="newShareForm" class="new-share" hidden>
+              <p id="newShareNote" class="microcopy" hidden>Choose what to share first: an app from the catalog, or your server's own ports. Start hosting starts this share from then on.</p>
+              <label class="invite-input-label" for="newShareName">Name</label>
+              <input id="newShareName" type="text" maxlength="32" spellcheck="false" autocomplete="off" placeholder="lowercase letters, digits, - or _">
+              <label class="invite-input-label" for="newShareApp">App</label>
+              <select id="newShareApp"></select>
+              <div id="customPorts" class="new-share" hidden>
+                <label class="invite-input-label" for="newShareTCP">TCP ports</label>
+                <input id="newShareTCP" type="text" maxlength="200" spellcheck="false" autocomplete="off" placeholder="for example 7777, 7778">
+                <label class="invite-input-label" for="newShareUDP">UDP ports</label>
+                <input id="newShareUDP" type="text" maxlength="200" spellcheck="false" autocomplete="off" placeholder="leave empty to share none">
+                <label class="invite-input-label" for="newShareTarget">Server address</label>
+                <input id="newShareTarget" type="text" maxlength="64" spellcheck="false" autocomplete="off" placeholder="127.0.0.1 (this PC)">
+                <p class="microcopy">Friends get plain addresses for these ports. Give the server's LAN address only if it runs on another machine.</p>
+              </div>
+              <p class="microcopy">A new share gets its own invite and guest list: nobody who has access to another share reaches it.</p>
+              <div class="actions">
+                <button id="createShare" class="primary small" type="submit">Create and start</button>
+                <button id="cancelNewShare" class="small" type="button">Cancel</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="panel command-panel">
+            <label class="invite-input-label" for="hostCommand">Host console command</label>
+            <div class="command-row">
+              <input id="hostCommand" type="text" maxlength="512" spellcheck="false" placeholder="list · allow <id> [name] · kick <id>">
+              <button id="sendHostCommand" type="button" disabled>Send</button>
+            </div>
+          </div>
         </div>
-      </div>
 
-      <div class="detail-grid">
-        <div class="detail"><span>TCP</span><strong id="hostTCP">—</strong></div>
-        <div class="detail"><span>UDP</span><strong id="hostUDP">—</strong></div>
-        <div class="detail"><span>Target</span><strong id="hostTarget">—</strong></div>
-        <div class="detail wide"><span>Status</span><strong id="hostMessage">waiting</strong></div>
-      </div>
+        <div class="col col-side">
+          <div class="panel invite-panel">
+            <div class="panel-label">Invite link · bearer secret</div>
+            <code id="hostInvite" class="secret empty">Start hosting to generate an invite.</code>
+            <div class="actions split">
+              <button id="copyInvite" type="button" disabled>Copy invite</button>
+              <span id="copyInviteStatus" class="microcopy"></span>
+            </div>
+          </div>
 
-      <div id="pendingPanel" class="panel pending-panel" hidden>
-        <div class="panel-label">Friend approvals</div>
-        <div id="pendingFriends" class="friend-list"></div>
-      </div>
+          <div class="detail-grid">
+            <div class="detail"><span>TCP</span><strong id="hostTCP">—</strong></div>
+            <div class="detail"><span>UDP</span><strong id="hostUDP">—</strong></div>
+            <div class="detail"><span>Target</span><strong id="hostTarget">—</strong></div>
+            <div class="detail wide"><span>Status</span><strong id="hostMessage">waiting</strong></div>
+          </div>
 
-      <div id="friendsPanel" class="panel friends-panel" hidden>
-        <div id="friendsPanelLabel" class="panel-label">Friends of this share</div>
-        <p id="friendsPanelNote" class="microcopy">Kick disconnects a friend and blocks them; Allow lets them back in. Names are yours: potato keeps them with the approval.</p>
-        <div id="friendsList" class="friend-list"></div>
-      </div>
+          <div id="pendingPanel" class="panel pending-panel" hidden>
+            <div class="panel-label">Friend approvals</div>
+            <div id="pendingFriends" class="friend-list"></div>
+          </div>
 
-      <div class="panel command-panel">
-        <label class="invite-input-label" for="hostCommand">Host console command</label>
-        <div class="command-row">
-          <input id="hostCommand" type="text" maxlength="512" spellcheck="false" placeholder="list · allow <id> [name] · kick <id>">
-          <button id="sendHostCommand" type="button" disabled>Send</button>
+          <div id="friendsPanel" class="panel friends-panel" hidden>
+            <div id="friendsPanelLabel" class="panel-label">Friends of this share</div>
+            <p id="friendsPanelNote" class="microcopy">Kick disconnects a friend and blocks them; Allow lets them back in. Names are yours: potato keeps them with the approval.</p>
+            <div id="friendsList" class="friend-list"></div>
+          </div>
         </div>
       </div>
     </section>
 
     <section id="joinScreen" class="screen" aria-labelledby="joinTitle">
-      <div class="panel hero-panel">
-        <div class="eyebrow"><span id="joinDot" class="status-dot"></span><span id="joinPhase">idle</span><span id="linkBadge" class="link-badge" hidden>link received</span></div>
-        <h2 id="joinTitle">Confirm invite</h2>
-        <p class="copy">Review the exact invite before connecting. Anyone who possesses this link can use it while the host accepts it, so only join invites from people you trust.</p>
-        <label class="invite-input-label" for="inviteInput">Invite link or pasted message</label>
-        <textarea id="inviteInput" spellcheck="false" placeholder="potato://join/tc…"></textarea>
-        <div id="invitePreview" class="invite-preview microcopy" hidden></div>
-        <div class="actions">
-          <button id="startJoin" class="primary" type="button">Join server</button>
-          <button id="stopJoin" type="button" disabled>Stop</button>
-        </div>
-      </div>
-
-      <div id="joinRefusalPanel" class="panel refusal-panel" role="alert" hidden>
-        <div id="joinRefusalTitle" class="panel-label">potato couldn't join</div>
-        <p id="joinRefusalMessage" class="copy"></p>
-        <p id="joinRefusalAdvice" class="copy" hidden></p>
-        <div class="actions">
-          <button id="retryJoin" class="primary" type="button" hidden>Try again</button>
-          <button id="dismissJoinRefusal" type="button">Dismiss</button>
-        </div>
-      </div>
-
-      <div class="panel invite-panel">
-        <div id="accessLabel" class="panel-label">Address</div>
-        <code id="accessAddress" class="secret empty">Not connected.</code>
-        <p id="accessHelp" class="access-help microcopy" hidden></p>
-        <div class="actions split">
-          <button id="copyAccess" type="button" disabled>Copy address</button>
-          <span id="copyAccessStatus" class="microcopy"></span>
-        </div>
-        <div id="launchRow" hidden>
-          <div class="actions">
-            <button id="launchGame" class="primary" type="button">Launch</button>
-            <button id="chooseProgram" type="button">Change program…</button>
+      <div class="screen-grid">
+        <div class="col col-main">
+          <div class="panel hero-panel">
+            <div class="eyebrow"><span id="joinDot" class="status-dot"></span><span id="joinPhase">idle</span><span id="linkBadge" class="link-badge" hidden>link received</span></div>
+            <h2 id="joinTitle">Confirm invite</h2>
+            <p class="copy">Review the exact invite before connecting. Anyone who possesses this link can use it while the host accepts it, so only join invites from people you trust.</p>
+            <label class="invite-input-label" for="inviteInput">Invite link or pasted message</label>
+            <textarea id="inviteInput" spellcheck="false" placeholder="potato://join/tc…"></textarea>
+            <div id="invitePreview" class="invite-preview microcopy" hidden></div>
+            <div class="actions">
+              <button id="startJoin" class="primary" type="button">Join server</button>
+              <button id="stopJoin" type="button" disabled>Stop</button>
+            </div>
           </div>
-          <p id="launchNote" class="microcopy"></p>
-          <p id="launchError" class="microcopy warning-text" hidden></p>
-        </div>
-        <div id="testRow" hidden>
-          <div class="actions">
-            <button id="runSelfTest" class="primary" type="button">Run connection test</button>
-          </div>
-          <p id="testNote" class="microcopy">Checks HTTP /ping and 20 UDP packets (64B and 1000B) through the live tunnel.</p>
-          <div id="testResult" class="test-result" aria-live="polite" hidden>
-            <span id="testBadge" class="test-badge"></span>
-            <span id="testSummary"></span>
-          </div>
-          <p id="testError" class="microcopy warning-text" role="alert" hidden></p>
-        </div>
-      </div>
 
-      <div class="detail-grid">
-        <div class="detail"><span>Bind</span><strong>127.0.0.1</strong></div>
-        <div class="detail"><span>TCP</span><strong id="joinTCP">—</strong></div>
-        <div class="detail"><span>UDP</span><strong id="joinUDP">—</strong></div>
-        <div class="detail wide"><span>Status</span><strong id="joinMessage">waiting</strong></div>
-        <div id="joinQualityRow" class="detail wide" hidden><span>Connection</span><strong id="joinQuality"></strong></div>
-      </div>
+          <div id="joinRefusalPanel" class="panel refusal-panel" role="alert" hidden>
+            <div id="joinRefusalTitle" class="panel-label">potato couldn't join</div>
+            <p id="joinRefusalMessage" class="copy"></p>
+            <p id="joinRefusalAdvice" class="copy" hidden></p>
+            <div class="actions">
+              <button id="retryJoin" class="primary" type="button" hidden>Try again</button>
+              <button id="dismissJoinRefusal" type="button">Dismiss</button>
+            </div>
+          </div>
 
-      <div id="launcherPanel" class="panel launcher-panel" hidden>
-        <div class="panel-label">SPT launcher</div>
-        <p id="launcherNote" class="microcopy"></p>
-        <div class="actions">
-          <button id="removeLauncherServers" type="button">Remove potato's servers</button>
+          <div id="launcherPanel" class="panel launcher-panel" hidden>
+            <div class="panel-label">SPT launcher</div>
+            <p id="launcherNote" class="microcopy"></p>
+            <div class="actions">
+              <button id="removeLauncherServers" type="button">Remove potato's servers</button>
+            </div>
+            <p id="launcherMessage" class="microcopy" hidden></p>
+            <p id="launcherError" class="microcopy warning-text" role="alert" hidden></p>
+          </div>
         </div>
-        <p id="launcherMessage" class="microcopy" hidden></p>
-        <p id="launcherError" class="microcopy warning-text" role="alert" hidden></p>
+
+        <div class="col col-side">
+          <div class="panel invite-panel">
+            <div id="accessLabel" class="panel-label">Address</div>
+            <code id="accessAddress" class="secret empty">Not connected.</code>
+            <p id="accessHelp" class="access-help microcopy" hidden></p>
+            <div class="actions split">
+              <button id="copyAccess" type="button" disabled>Copy address</button>
+              <span id="copyAccessStatus" class="microcopy"></span>
+            </div>
+            <div id="launchRow" hidden>
+              <div class="actions">
+                <button id="launchGame" class="primary" type="button">Launch</button>
+                <button id="chooseProgram" type="button">Change program…</button>
+              </div>
+              <p id="launchNote" class="microcopy"></p>
+              <p id="launchError" class="microcopy warning-text" hidden></p>
+            </div>
+            <div id="testRow" hidden>
+              <div class="actions">
+                <button id="runSelfTest" class="primary" type="button">Run connection test</button>
+              </div>
+              <p id="testNote" class="microcopy">Checks HTTP /ping and 20 UDP packets (64B and 1000B) through the live tunnel.</p>
+              <div id="testResult" class="test-result" aria-live="polite" hidden>
+                <span id="testBadge" class="test-badge"></span>
+                <span id="testSummary"></span>
+              </div>
+              <p id="testError" class="microcopy warning-text" role="alert" hidden></p>
+            </div>
+          </div>
+
+          <div class="detail-grid">
+            <div class="detail"><span>Bind</span><strong>127.0.0.1</strong></div>
+            <div class="detail"><span>TCP</span><strong id="joinTCP">—</strong></div>
+            <div class="detail"><span>UDP</span><strong id="joinUDP">—</strong></div>
+            <div class="detail wide"><span>Status</span><strong id="joinMessage">waiting</strong></div>
+            <div id="joinQualityRow" class="detail wide" hidden><span>Connection</span><strong id="joinQuality"></strong></div>
+          </div>
+        </div>
       </div>
     </section>
 
     <section class="panel system-panel" aria-label="Windows invite integration">
-      <div>
+      <div class="system-info">
         <div class="panel-label">One-click invites</div>
         <p id="protocolStatus" class="microcopy">Checking registration…</p>
       </div>
       <div class="actions">
-        <button id="registerProtocol" type="button">Enable</button>
-        <button id="unregisterProtocol" type="button">Disable</button>
+        <button id="registerProtocol" class="small" type="button">Enable</button>
+        <button id="unregisterProtocol" class="small" type="button">Disable</button>
       </div>
     </section>
 
