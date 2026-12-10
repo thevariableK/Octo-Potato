@@ -54,72 +54,6 @@
               <button id="stopHost" type="button" disabled>Stop</button>
             </div>
           </div>
-
-          <div id="refusalPanel" class="panel refusal-panel" role="alert" hidden>
-            <div id="refusalTitle" class="panel-label">potato refused to start</div>
-            <p id="refusalMessage" class="copy"></p>
-            <p id="refusalAdvice" class="copy" hidden></p>
-            <div id="refusalAudience" hidden>
-              <dl class="refusal-change">
-                <dt>Identity</dt><dd id="audienceShare"></dd>
-                <dt>Shared before</dt><dd id="audienceRecorded"></dd>
-                <dt>This start</dt><dd id="audienceRequested"></dd>
-              </dl>
-              <p id="audienceWho" class="copy"></p>
-              <div id="audienceFriends" class="friend-list"></div>
-              <p id="audienceBlocked" class="microcopy" hidden></p>
-            </div>
-            <div class="actions">
-              <button id="keepAccess" class="primary" type="button" hidden>Keep access and start</button>
-              <button id="separateShare" type="button" hidden>Create a separate share</button>
-              <button id="chooseShare" class="primary" type="button" hidden>Choose what to share</button>
-              <button id="startAdopted" class="primary" type="button" hidden>Start share</button>
-              <button id="dismissRefusal" type="button">Dismiss</button>
-            </div>
-          </div>
-
-          <div id="sharesPanel" class="panel shares-panel">
-            <div class="panel-label">Shares</div>
-            <div id="shareList" class="friend-list"></div>
-            <p id="sharesLoading" class="microcopy">Reading the saved shares…</p>
-            <p id="sharesError" class="microcopy warning-text" hidden></p>
-            <p id="sharesMessage" class="microcopy" hidden></p>
-            <p id="sharesNote" class="microcopy" hidden></p>
-            <button id="resumeAdoption" class="small" type="button" hidden>Finish the move</button>
-            <div class="actions">
-              <button id="refreshShares" class="small" type="button">Refresh</button>
-              <button id="newShareToggle" class="small" type="button">New share…</button>
-            </div>
-            <form id="newShareForm" class="new-share" hidden>
-              <p id="newShareNote" class="microcopy" hidden>Choose what to share first: an app from the catalog, or your server's own ports. Start hosting starts this share from then on.</p>
-              <label class="invite-input-label" for="newShareName">Name</label>
-              <input id="newShareName" type="text" maxlength="32" spellcheck="false" autocomplete="off" placeholder="lowercase letters, digits, - or _">
-              <label class="invite-input-label" for="newShareApp">App</label>
-              <select id="newShareApp"></select>
-              <div id="customPorts" class="new-share" hidden>
-                <label class="invite-input-label" for="newShareTCP">TCP ports</label>
-                <input id="newShareTCP" type="text" maxlength="200" spellcheck="false" autocomplete="off" placeholder="for example 7777, 7778">
-                <label class="invite-input-label" for="newShareUDP">UDP ports</label>
-                <input id="newShareUDP" type="text" maxlength="200" spellcheck="false" autocomplete="off" placeholder="leave empty to share none">
-                <label class="invite-input-label" for="newShareTarget">Server address</label>
-                <input id="newShareTarget" type="text" maxlength="64" spellcheck="false" autocomplete="off" placeholder="127.0.0.1 (this PC)">
-                <p class="microcopy">Friends get plain addresses for these ports. Give the server's LAN address only if it runs on another machine.</p>
-              </div>
-              <p class="microcopy">A new share gets its own invite and guest list: nobody who has access to another share reaches it.</p>
-              <div class="actions">
-                <button id="createShare" class="primary small" type="submit">Create and start</button>
-                <button id="cancelNewShare" class="small" type="button">Cancel</button>
-              </div>
-            </form>
-          </div>
-
-          <div class="panel command-panel">
-            <label class="invite-input-label" for="hostCommand">Host console command</label>
-            <div class="command-row">
-              <input id="hostCommand" type="text" maxlength="512" spellcheck="false" placeholder="list · allow <id> [name] · kick <id>">
-              <button id="sendHostCommand" type="button" disabled>Send</button>
-            </div>
-          </div>
         </div>
 
         <div class="col col-side">
@@ -138,17 +72,83 @@
             <div class="detail"><span>Target</span><strong id="hostTarget">—</strong></div>
             <div class="detail wide"><span>Status</span><strong id="hostMessage">waiting</strong></div>
           </div>
+        </div>
+      </div>
 
-          <div id="pendingPanel" class="panel pending-panel" hidden>
-            <div class="panel-label">Friend approvals</div>
-            <div id="pendingFriends" class="friend-list"></div>
-          </div>
+      <div id="refusalPanel" class="panel refusal-panel" role="alert" hidden>
+        <div id="refusalTitle" class="panel-label">potato refused to start</div>
+        <p id="refusalMessage" class="copy"></p>
+        <p id="refusalAdvice" class="copy" hidden></p>
+        <div id="refusalAudience" hidden>
+          <dl class="refusal-change">
+            <dt>Identity</dt><dd id="audienceShare"></dd>
+            <dt>Shared before</dt><dd id="audienceRecorded"></dd>
+            <dt>This start</dt><dd id="audienceRequested"></dd>
+          </dl>
+          <p id="audienceWho" class="copy"></p>
+          <div id="audienceFriends" class="friend-list"></div>
+          <p id="audienceBlocked" class="microcopy" hidden></p>
+        </div>
+        <div class="actions">
+          <button id="keepAccess" class="primary" type="button" hidden>Keep access and start</button>
+          <button id="separateShare" type="button" hidden>Create a separate share</button>
+          <button id="chooseShare" class="primary" type="button" hidden>Choose what to share</button>
+          <button id="startAdopted" class="primary" type="button" hidden>Start share</button>
+          <button id="dismissRefusal" type="button">Dismiss</button>
+        </div>
+      </div>
 
-          <div id="friendsPanel" class="panel friends-panel" hidden>
-            <div id="friendsPanelLabel" class="panel-label">Friends of this share</div>
-            <p id="friendsPanelNote" class="microcopy">Kick disconnects a friend and blocks them; Allow lets them back in. Names are yours: potato keeps them with the approval.</p>
-            <div id="friendsList" class="friend-list"></div>
+      <div id="sharesPanel" class="panel shares-panel">
+        <div class="panel-label">Shares</div>
+        <div id="shareList" class="friend-list"></div>
+        <p id="sharesLoading" class="microcopy">Reading the saved shares…</p>
+        <p id="sharesError" class="microcopy warning-text" hidden></p>
+        <p id="sharesMessage" class="microcopy" hidden></p>
+        <p id="sharesNote" class="microcopy" hidden></p>
+        <button id="resumeAdoption" class="small" type="button" hidden>Finish the move</button>
+        <div class="actions">
+          <button id="refreshShares" class="small" type="button">Refresh</button>
+          <button id="newShareToggle" class="small" type="button">New share…</button>
+        </div>
+        <form id="newShareForm" class="new-share" hidden>
+          <p id="newShareNote" class="microcopy" hidden>Choose what to share first: an app from the catalog, or your server's own ports. Start hosting starts this share from then on.</p>
+          <label class="invite-input-label" for="newShareName">Name</label>
+          <input id="newShareName" type="text" maxlength="32" spellcheck="false" autocomplete="off" placeholder="lowercase letters, digits, - or _">
+          <label class="invite-input-label" for="newShareApp">App</label>
+          <select id="newShareApp"></select>
+          <div id="customPorts" class="new-share" hidden>
+            <label class="invite-input-label" for="newShareTCP">TCP ports</label>
+            <input id="newShareTCP" type="text" maxlength="200" spellcheck="false" autocomplete="off" placeholder="for example 7777, 7778">
+            <label class="invite-input-label" for="newShareUDP">UDP ports</label>
+            <input id="newShareUDP" type="text" maxlength="200" spellcheck="false" autocomplete="off" placeholder="leave empty to share none">
+            <label class="invite-input-label" for="newShareTarget">Server address</label>
+            <input id="newShareTarget" type="text" maxlength="64" spellcheck="false" autocomplete="off" placeholder="127.0.0.1 (this PC)">
+            <p class="microcopy">Friends get plain addresses for these ports. Give the server's LAN address only if it runs on another machine.</p>
           </div>
+          <p class="microcopy">A new share gets its own invite and guest list: nobody who has access to another share reaches it.</p>
+          <div class="actions">
+            <button id="createShare" class="primary small" type="submit">Create and start</button>
+            <button id="cancelNewShare" class="small" type="button">Cancel</button>
+          </div>
+        </form>
+      </div>
+
+      <div id="pendingPanel" class="panel pending-panel" hidden>
+        <div class="panel-label">Friend approvals</div>
+        <div id="pendingFriends" class="friend-list"></div>
+      </div>
+
+      <div id="friendsPanel" class="panel friends-panel" hidden>
+        <div id="friendsPanelLabel" class="panel-label">Friends of this share</div>
+        <p id="friendsPanelNote" class="microcopy">Kick disconnects a friend and blocks them; Allow lets them back in. Names are yours: potato keeps them with the approval.</p>
+        <div id="friendsList" class="friend-list"></div>
+      </div>
+
+      <div class="panel command-panel">
+        <div class="command-row">
+          <label class="command-label" for="hostCommand">Host console</label>
+          <input id="hostCommand" type="text" maxlength="512" spellcheck="false" placeholder="list · allow <id> [name] · kick <id>">
+          <button id="sendHostCommand" class="small" type="button" disabled>Send</button>
         </div>
       </div>
     </section>
