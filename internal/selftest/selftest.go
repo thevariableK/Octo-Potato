@@ -68,12 +68,9 @@ type Server struct {
 	udpConn *net.UDPConn
 	httpSrv *http.Server
 
-	// OnActivity, if set, is called when a friend hits HTTP, TCP/HTTP, or UDP.
-	// Calls for the same kind are rate-limited to at most once every 5 seconds.
-	OnActivity func(kind string)
-
-	notifyMu sync.Mutex
-	lastNote map[string]time.Time
+	notifyMu   sync.Mutex
+	onActivity func(kind string)
+	lastNote   map[string]time.Time
 
 	wg        sync.WaitGroup
 	closeOnce sync.Once
@@ -155,13 +152,22 @@ func (s *Server) UDPPort() uint16 {
 	return uint16(s.udpConn.LocalAddr().(*net.UDPAddr).Port)
 }
 
+// SetOnActivity registers a callback invoked when a friend hits HTTP, TCP/HTTP,
+// or UDP. Calls for the same kind are rate-limited to at most once every 5 seconds.
+func (s *Server) SetOnActivity(fn func(kind string)) {
+	s.notifyMu.Lock()
+	s.onActivity = fn
+	s.notifyMu.Unlock()
+}
+
 func (s *Server) notify(kind string) {
-	cb := s.OnActivity
-	if cb == nil {
-		return
-	}
 	now := time.Now()
 	s.notifyMu.Lock()
+	cb := s.onActivity
+	if cb == nil {
+		s.notifyMu.Unlock()
+		return
+	}
 	last := s.lastNote[kind]
 	if !last.IsZero() && now.Sub(last) < notifyEvery {
 		s.notifyMu.Unlock()

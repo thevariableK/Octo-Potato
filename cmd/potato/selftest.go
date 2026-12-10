@@ -42,9 +42,9 @@ func prepareSelfTestHost(open bool, set map[string]bool) (*hostSetup, *selftest.
 	if err != nil {
 		return nil, nil, err
 	}
-	srv.OnActivity = func(kind string) {
+	srv.SetOnActivity(func(kind string) {
 		log.Printf("connection test: received %s check from a friend", kind)
-	}
+	})
 	store, err := access.Load("", open, nil)
 	if err != nil {
 		srv.Close()

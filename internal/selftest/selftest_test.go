@@ -23,11 +23,11 @@ func TestStartServerAndRunProbe(t *testing.T) {
 		mu   sync.Mutex
 		seen []string
 	)
-	srv.OnActivity = func(kind string) {
+	srv.SetOnActivity(func(kind string) {
 		mu.Lock()
 		seen = append(seen, kind)
 		mu.Unlock()
-	}
+	})
 
 	tcpAddr := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), srv.TCPPort())
 	udpAddr := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), srv.UDPPort())
