@@ -66,11 +66,15 @@ const els = {
   joinScreen: $('joinScreen'),
   hostDot: $('hostDot'),
   hostPhase: $('hostPhase'),
+  hostTestBadge: $('hostTestBadge'),
+  hostTitle: $('hostTitle'),
+  hostCopy: $('hostCopy'),
   hostMessage: $('hostMessage'),
   startHost: $('startHost'),
   startTestHost: $('startTestHost'),
   stopHost: $('stopHost'),
   hostShare: $('hostShare'),
+  sharesPanel: $('sharesPanel'),
   refusalPanel: $('refusalPanel'),
   refusalTitle: $('refusalTitle'),
   refusalMessage: $('refusalMessage'),
@@ -114,6 +118,8 @@ const els = {
   pendingPanel: $('pendingPanel'),
   pendingFriends: $('pendingFriends'),
   friendsPanel: $('friendsPanel'),
+  friendsPanelLabel: $('friendsPanelLabel'),
+  friendsPanelNote: $('friendsPanelNote'),
   friendsList: $('friendsList'),
   hostCommand: $('hostCommand'),
   sendHostCommand: $('sendHostCommand'),
@@ -145,7 +151,10 @@ const els = {
   launchError: $('launchError'),
   testRow: $('testRow'),
   runSelfTest: $('runSelfTest'),
+  testNote: $('testNote'),
   testResult: $('testResult'),
+  testBadge: $('testBadge'),
+  testSummary: $('testSummary'),
   testError: $('testError'),
   launcherPanel: $('launcherPanel'),
   launcherNote: $('launcherNote'),
@@ -311,10 +320,17 @@ function renderSelfTest(state) {
   els.testRow.hidden = !(j.phase === 'ready' && j.selfTest);
   if (els.testRow.hidden) return;
   els.runSelfTest.disabled = !!state.testBusy;
-  els.runSelfTest.textContent = state.testBusy ? 'Running test…' : 'Run connection test';
-  els.testResult.textContent = j.testResult || '';
-  els.testResult.classList.toggle('warning-text', !!j.testWarn);
-  els.testResult.hidden = !j.testResult;
+  els.runSelfTest.textContent = state.testBusy
+    ? 'Running test…'
+    : (j.testResult ? 'Run test again' : 'Run connection test');
+  const hasResult = !!j.testResult;
+  const warn = !!j.testWarn;
+  els.testResult.classList.toggle('ok', hasResult && !warn);
+  els.testResult.classList.toggle('warn', hasResult && warn);
+  els.testResult.classList.toggle('busy', !!state.testBusy);
+  els.testBadge.textContent = warn ? 'Check' : 'Pass';
+  els.testSummary.textContent = j.testResult || '';
+  els.testResult.hidden = !hasResult;
   els.testError.textContent = state.testError || '';
   els.testError.hidden = !state.testError;
 }
@@ -402,8 +418,8 @@ function renderInvitePreview() {
     els.invitePreview.append(line);
   }
   els.invitePreview.hidden = rows.length === 0;
-  els.joinTCP.textContent = preview?.tcp || '-';
-  els.joinUDP.textContent = preview?.udp || '-';
+  els.joinTCP.textContent = preview?.tcp || '—';
+  els.joinUDP.textContent = preview?.udp || '—';
   updateJoinControls();
 }
 
@@ -1004,19 +1020,32 @@ function render(state) {
   renderQuality(state.join || {});
 
   const hostActive = activePhase(state.host?.phase);
+  const testingHost = hostActive && !!state.host?.selfTest;
   els.startHost.disabled = hostActive || !!state.sharesBusy;
   els.startTestHost.disabled = hostActive || !!state.sharesBusy;
   els.stopHost.disabled = !hostActive;
-  setSecret(els.hostInvite, state.host?.invite || '', 'Start hosting to generate an invite.');
+  els.hostTestBadge.hidden = !testingHost;
+  els.hostTitle.textContent = testingHost ? 'Connection test' : 'Host a server';
+  els.hostCopy.textContent = testingHost
+    ? 'Ephemeral loopback HTTP + UDP target. Anyone with this invite can run the check while it stays open; nothing is saved.'
+    : 'Share a game or app server through a private tailcat tunnel. Each share has its own invite and guest list, and its invite stays the same across restarts.';
+  els.sharesPanel.hidden = testingHost;
+  els.friendsPanelLabel.textContent = testingHost ? 'Connected testers' : 'Friends of this share';
+  els.friendsPanelNote.textContent = testingHost
+    ? 'Anyone with this invite can connect while the test runs. Path and traffic update every 30 seconds; nothing is saved when you stop.'
+    : 'Kick disconnects a friend and blocks them; Allow lets them back in. Names are yours: potato keeps them with the approval.';
+  const invitePlaceholder = state.host?.phase === 'starting'
+    ? (testingHost ? 'Starting connection test…' : 'Starting host…')
+    : 'Start hosting to generate an invite.';
+  setSecret(els.hostInvite, state.host?.invite || '', invitePlaceholder);
   els.copyInvite.disabled = !state.host?.invite;
   els.sendHostCommand.disabled = !hostActive;
   renderPendingFriends(state.pendingFriends || [], state.host?.run || 0);
   renderFriends(state.friends || [], state.host?.phase === 'ready' ? state.host.run : 0);
-  const testingHost = hostActive && !!state.host?.selfTest;
   const unset = state.defaultUnset && !state.hostShare;
-  els.hostShare.hidden = !testingHost && !state.creating && !state.hostShare && !unset;
+  els.hostShare.hidden = testingHost || (!state.creating && !state.hostShare && !unset);
   els.hostShare.textContent = testingHost
-    ? 'Connection test (ephemeral — nothing saved).'
+    ? ''
     : state.creating
       ? `Creating share "${state.creating}".`
       : state.hostShare

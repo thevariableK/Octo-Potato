@@ -55,6 +55,17 @@ func TestStartTestHostPreservesShareAndPopulatesPorts(t *testing.T) {
 		t.Fatalf("selftest saved settings %d times; want 0", store.saves)
 	}
 
+	// Port status checks during a selftest keep its connection-test ready message
+	// instead of reverting to generic "tunnel ready".
+	r.hostEvent(&stream.Port{Type: stream.TypePort, Address: "127.0.0.1:45000", Accepting: true})
+	if got := s.State().Host.Message; got != "connection test ready — send the invite to a friend" {
+		t.Fatalf("host message after Accepting port event: %q", got)
+	}
+	report := s.fieldReport(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
+	if !strings.Contains(report, "Hosting: ready") || !strings.Contains(report, "; app selftest\n") {
+		t.Fatalf("host selftest missing in report:\n%s", report)
+	}
+
 	s.StopHost(st.Host.Run)
 	proc.waitCh <- nil
 	waitFor(t, "test host to become idle", func() bool {
@@ -120,6 +131,9 @@ func TestRunSelfTestSendsCommandAndUpdatesReport(t *testing.T) {
 	}
 
 	report := s.fieldReport(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
+	if !strings.Contains(report, "; app selftest\n") {
+		t.Fatalf("report missing join app selftest:\n%s", report)
+	}
 	if !strings.Contains(report, "  test: TCP 12 ms, UDP 20/20 pkts ok\n") {
 		t.Fatalf("report missing test line:\n%s", report)
 	}

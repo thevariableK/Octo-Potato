@@ -168,7 +168,11 @@ func (s *PotatoService) fieldReport(now time.Time) string {
 	}
 	b.WriteString("\n")
 
-	fmt.Fprintf(&b, "Hosting: %s\n", red(tunnelSummary(st.Host)))
+	host := tunnelSummary(st.Host)
+	if st.Host.SelfTest && st.Host.Run != 0 && st.Host.Phase != PhaseIdle {
+		host += "; app selftest"
+	}
+	fmt.Fprintf(&b, "Hosting: %s\n", red(host))
 	if r := st.HostRefusal; r != nil {
 		fmt.Fprintf(&b, "  refused: %s\n", red(r.Title+" ("+r.Code+")"))
 	}
@@ -176,8 +180,13 @@ func (s *PotatoService) fieldReport(now time.Time) string {
 		fmt.Fprintf(&b, "  friends connected: %s\n", paths)
 	}
 	join := tunnelSummary(st.Join)
-	if p := plan.Profile; p != nil && st.Join.Run != 0 && st.Join.Phase != PhaseIdle {
-		join += "; app " + p.ID
+	if st.Join.Run != 0 && st.Join.Phase != PhaseIdle {
+		switch {
+		case plan.Profile != nil:
+			join += "; app " + plan.Profile.ID
+		case plan.IsSelfTest():
+			join += "; app selftest"
+		}
 	}
 	fmt.Fprintf(&b, "Joining: %s\n", red(join))
 	if st.Join.LaunchApp != "" {

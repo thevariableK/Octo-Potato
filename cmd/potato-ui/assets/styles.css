@@ -542,7 +542,7 @@ textarea:focus {
 #hostShare,
 #launchNote,
 #launchError,
-#testResult,
+#testNote,
 #testError,
 #launcherNote,
 #launcherMessage,
@@ -562,6 +562,49 @@ textarea:focus {
 
 #launchRow .actions,
 #testRow .actions { margin-top: 0; }
+
+.test-result {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  background: var(--panel-strong);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.test-result.ok {
+  border-color: color-mix(in srgb, var(--success) 52%, transparent);
+  background: color-mix(in srgb, var(--success) 9%, var(--panel-strong));
+}
+
+.test-result.warn {
+  border-color: color-mix(in srgb, var(--warning) 62%, transparent);
+  background: color-mix(in srgb, var(--warning) 10%, var(--panel-strong));
+  color: var(--warning);
+}
+
+.test-result.busy {
+  opacity: 0.55;
+}
+
+.test-badge {
+  flex: 0 0 auto;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border: 1px solid currentColor;
+}
+
+.test-result.ok .test-badge { color: var(--success); }
+.test-result.warn .test-badge { color: var(--warning); }
 
 .share-row > div:first-child {
   min-width: 0;
@@ -1069,4 +1112,39 @@ body[data-theme="retro95"] .log-panel summary {
 body[data-theme="retro95"] #launchRow,
 body[data-theme="retro95"] #testRow {
   border-top-color: #808080;
+}
+
+body[data-theme="retro95"] .test-result {
+  border-radius: 0;
+  font-size: 10px;
+  background: #dfdfdf;
+  color: #000000;
+  border-top: 1px solid #808080;
+  border-left: 1px solid #808080;
+  border-right: 1px solid #ffffff;
+  border-bottom: 1px solid #ffffff;
+}
+
+body[data-theme="retro95"] .test-result.ok {
+  background: #e6f4e6;
+  border: 1px solid #008000;
+  color: #000000;
+}
+
+body[data-theme="retro95"] .test-result.ok .test-badge {
+  color: #008000;
+}
+
+body[data-theme="retro95"] .test-result.warn {
+  background: #ffffe1;
+  border: 1px solid #800000;
+  color: #800000;
+}
+
+body[data-theme="retro95"] .test-result.warn .test-badge {
+  color: #800000;
+}
+
+body[data-theme="retro95"] .test-badge {
+  letter-spacing: 0;
 }

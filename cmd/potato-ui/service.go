@@ -547,6 +547,9 @@ func (s *PotatoService) hostMessageLocked() string {
 	for _, addr := range sortedKeys(s.hostDown) {
 		return fmt.Sprintf("nothing answers on %s yet (%s); friends can't use it until your server is running there", addr, s.hostDown[addr])
 	}
+	if s.hostRunSelfTest {
+		return "connection test ready — send the invite to a friend"
+	}
 	return "tunnel ready"
 }
 
@@ -575,7 +578,7 @@ func (s *PotatoService) handleHostEvent(id int64, ev any) {
 					Phase:    PhaseReady,
 					Run:      id,
 					SelfTest: true,
-					Message:  "connection test ready — send the invite to a friend",
+					Message:  s.hostMessageLocked(),
 					Invite:   e.Invite,
 					TCP:      tcp,
 					UDP:      udp,

@@ -242,7 +242,7 @@ func (p Plan) Access(bind netip.Addr) Access {
 		return Access{
 			Label: "Test page (browser)",
 			Text:  fmt.Sprintf("http://%s/", netip.AddrPortFrom(bind, p.Primary)),
-			Help:  "Press Run connection test to check TCP and UDP, or open this address in your browser.",
+			Help:  "Open in any browser to verify HTTP forwarding, or run the automated TCP + UDP check below.",
 		}
 	}
 	if p.Profile != nil {
