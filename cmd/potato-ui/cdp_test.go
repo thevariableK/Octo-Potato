@@ -113,6 +113,10 @@ type cdpWireMessage struct {
 	} `json:"error"`
 }
 
+// browserStartTimeout is generous: a busy CI runner can take a while to
+// start a browser it hasn't run before.
+const browserStartTimeout = time.Minute
+
 func startCDPBrowser(t *testing.T) *cdpBrowser {
 	t.Helper()
 	exe := findBrowser()
@@ -190,11 +194,21 @@ func startCDPBrowser(t *testing.T) *cdpBrowser {
 	b.startWaiter()
 
 	portCh := make(chan string, 1)
+	var said struct {
+		sync.Mutex
+		lines []string // the last few, to explain a failed start
+	}
 	go func() {
 		sc := bufio.NewScanner(stderr)
 		sc.Buffer(make([]byte, 4096), 64*1024)
 		for sc.Scan() {
 			line := sc.Text()
+			said.Lock()
+			said.lines = append(said.lines, line)
+			if len(said.lines) > 40 {
+				said.lines = said.lines[1:]
+			}
+			said.Unlock()
 			if i := strings.Index(line, "DevTools listening on ws://"); i >= 0 {
 				raw := strings.TrimSpace(line[i+len("DevTools listening on "):])
 				if u, uerr := url.Parse(raw); uerr == nil && u.Port() != "" {
@@ -207,15 +221,21 @@ func startCDPBrowser(t *testing.T) *cdpBrowser {
 		}
 	}()
 
+	browserSaid := func() string {
+		said.Lock()
+		defer said.Unlock()
+		return strings.Join(said.lines, "\n")
+	}
+
 	var port string
 	select {
 	case port = <-portCh:
 	case err := <-b.waitCh:
 		_ = os.RemoveAll(userDataDir)
-		t.Fatalf("browser exited before DevTools became ready: %v", err)
-	case <-time.After(15 * time.Second):
+		t.Fatalf("browser exited before DevTools became ready: %v\n%s", err, browserSaid())
+	case <-time.After(browserStartTimeout):
 		b.close()
-		t.Fatal("timed out waiting for DevTools listening port")
+		t.Fatalf("timed out waiting for DevTools listening port; the browser said:\n%s", browserSaid())
 	}
 
 	wsURL, err := discoverPageWS(port)
