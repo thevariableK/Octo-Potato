@@ -205,19 +205,6 @@ function setHidden(el, hidden) {
   if (el.hidden !== next) el.hidden = next;
 }
 
-let pendingState = null;
-let renderFrame = 0;
-function scheduleRender(state) {
-  pendingState = state;
-  if (renderFrame) return;
-  renderFrame = window.requestAnimationFrame(() => {
-    renderFrame = 0;
-    const next = pendingState;
-    pendingState = null;
-    if (next) render(next);
-  });
-}
-
 function activePhase(phase) {
   return phase === 'starting' || phase === 'ready' || phase === 'stopping';
 }
@@ -235,16 +222,27 @@ function setScreen(name) {
 els.hostTab.addEventListener('click', () => setScreen('host'));
 els.joinTab.addEventListener('click', () => setScreen('join'));
 window.addEventListener('keydown', (event) => {
+  // The digit row only: Alt with the numeric keypad types characters.
   if (event.altKey && !event.ctrlKey && !event.metaKey) {
-    if (event.key === '1') {
+    if (event.code === 'Digit1') {
       event.preventDefault();
       setScreen('host');
-    } else if (event.key === '2') {
+    } else if (event.code === 'Digit2') {
       event.preventDefault();
       setScreen('join');
     }
   }
 });
+for (const [tab, other] of [[els.hostTab, els.joinTab], [els.joinTab, els.hostTab]]) {
+  tab.addEventListener('keydown', (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      other.focus();
+      other.click();
+    }
+  });
+}
 
 // appendLog adds a line to the log. run is the session that logged it:
 // each host or join process the window starts has its own, so lines from
@@ -506,7 +504,8 @@ function renderSelfTest(state) {
     }
   }
   setHidden(els.testMetrics, !m);
-  setHidden(els.testSummary, Boolean(m) || !hasResult);
+  // The chips say it all for a pass; a failure's reason is in the text.
+  setHidden(els.testSummary, !hasResult || (Boolean(m) && !warn));
   setText(els.testSummary, j.testResult || '');
   setHidden(els.testResult, !hasResult);
   setText(els.testError, state.testError || '');
@@ -651,12 +650,28 @@ function requestPreview(immediate = false) {
 // whose answer is on its way, so rebuilt rows don't send it twice.
 let pendingShown = '';
 const answering = new Set();
+// A request can arrive, or move up the list, under a pointer that is on
+// its way to another button. Its answers wait pendingSettleMs first, so
+// that click doesn't let a stranger in. pendingRows is the requests by
+// position, and pendingSince when each got to where it is.
+const pendingSettleMs = 1000;
+let pendingRows = [];
+const pendingSince = new Map();
 
 function renderPendingFriends(ids, run) {
   els.pendingPanel.hidden = !ids || ids.length === 0;
   const shown = JSON.stringify([run, ids || []]);
   if (shown === pendingShown) return;
   pendingShown = shown;
+  const now = performance.now();
+  const keys = (ids || []).map((id) => `${run}:${id}`);
+  keys.forEach((key, i) => {
+    if (pendingRows[i] !== key) pendingSince.set(key, now);
+  });
+  for (const key of [...pendingSince.keys()]) {
+    if (!keys.includes(key)) pendingSince.delete(key);
+  }
+  pendingRows = keys;
   els.pendingFriends.textContent = '';
   for (const id of ids || []) {
     const row = document.createElement('div');
@@ -693,7 +708,11 @@ function renderPendingFriends(ids, run) {
     deny.className = 'small';
     deny.textContent = 'Deny';
     deny.addEventListener('click', answer(() => api.DenyFriend(run, id)));
-    allow.disabled = deny.disabled = answering.has(key);
+    const settle = pendingSince.get(key) + pendingSettleMs - now;
+    allow.disabled = deny.disabled = answering.has(key) || settle > 0;
+    if (settle > 0) {
+      window.setTimeout(() => { allow.disabled = deny.disabled = answering.has(key); }, settle);
+    }
     actions.append(allow, deny);
     row.append(label, actions);
     els.pendingFriends.append(row);
@@ -1205,12 +1224,12 @@ function render(state) {
   els.hostTestBadge.hidden = !testingHost;
   els.hostTitle.textContent = testingHost ? 'Connection test' : 'Host a server';
   els.hostCopy.textContent = testingHost
-    ? 'Ephemeral loopback HTTP + UDP target. Anyone with this invite can run the check while it stays open; nothing is saved.'
+    ? 'A temporary test page and UDP echo. Friends you approve can check the connection while it stays open; nothing is saved.'
     : 'Share a game or app server through a private tailcat tunnel. Each share has its own invite and guest list, and its invite stays the same across restarts.';
   els.sharesPanel.hidden = testingHost;
   els.friendsPanelLabel.textContent = testingHost ? 'Connected testers' : 'Friends of this share';
   els.friendsPanelNote.textContent = testingHost
-    ? 'Anyone with this invite can connect while the test runs. Path and traffic update every 30 seconds; nothing is saved when you stop.'
+    ? 'Path and traffic update every 30 seconds. Approvals end when you stop the test.'
     : 'Kick disconnects a friend and blocks them; Allow lets them back in. Names are yours: potato keeps them with the approval.';
   const invitePlaceholder = state.host?.phase === 'starting'
     ? (testingHost ? 'Starting connection test…' : 'Starting host…')
@@ -1377,15 +1396,9 @@ els.startJoin.addEventListener('click', () => {
 els.stopJoin.addEventListener('click', () => {
   runAction(() => api.StopJoin(currentState?.join?.run || 0), 'join');
 });
-els.inviteInput.addEventListener('input', () => {
-  requestPreview();
+els.inviteInput.addEventListener('input', (event) => {
+  requestPreview(event.inputType === 'insertFromPaste');
   renderJoinRefusal();
-});
-els.inviteInput.addEventListener('paste', () => {
-  queueMicrotask(() => {
-    requestPreview(true);
-    renderJoinRefusal();
-  });
 });
 els.retryJoin.addEventListener('click', async () => {
   els.retryJoin.disabled = true;
@@ -1440,6 +1453,7 @@ els.copyAccess.addEventListener('click', () => {
 
 const commandHistory = [];
 let commandHistoryIdx = 0;
+let commandDraft = ''; // what was being typed before Up
 
 els.sendHostCommand.addEventListener('click', () => {
   const command = els.hostCommand.value;
@@ -1448,23 +1462,24 @@ els.sendHostCommand.addEventListener('click', () => {
     if (commandHistory.length > 25) commandHistory.shift();
   }
   commandHistoryIdx = commandHistory.length;
+  commandDraft = '';
   els.hostCommand.value = '';
   runAction(() => api.SendHostCommand(currentState?.host?.run || 0, command), 'host');
 });
 els.hostCommand.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !event.isComposing && !els.sendHostCommand.disabled) {
+  if (event.isComposing) return;
+  if (event.key === 'Enter' && !els.sendHostCommand.disabled) {
     els.sendHostCommand.click();
     return;
   }
-  if (event.key === 'ArrowUp' && commandHistory.length > 0) {
-    event.preventDefault();
-    commandHistoryIdx = Math.max(0, commandHistoryIdx - 1);
-    els.hostCommand.value = commandHistory[commandHistoryIdx] || '';
-  } else if (event.key === 'ArrowDown' && commandHistory.length > 0) {
-    event.preventDefault();
-    commandHistoryIdx = Math.min(commandHistory.length, commandHistoryIdx + 1);
-    els.hostCommand.value = commandHistory[commandHistoryIdx] || '';
-  }
+  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+  const step = event.key === 'ArrowUp' ? -1 : 1;
+  const to = Math.max(0, Math.min(commandHistory.length, commandHistoryIdx + step));
+  if (to === commandHistoryIdx) return;
+  event.preventDefault();
+  if (commandHistoryIdx === commandHistory.length) commandDraft = els.hostCommand.value;
+  commandHistoryIdx = to;
+  els.hostCommand.value = to === commandHistory.length ? commandDraft : commandHistory[to];
 });
 
 els.registerProtocol.addEventListener('click', () => {
@@ -1753,7 +1768,7 @@ window.addEventListener('resize', () => {
 });
 
 runtime.Events.On('potato:state', (event) => {
-  if (newer(event.data)) scheduleRender(event.data);
+  if (newer(event.data)) render(event.data);
 });
 
 els.saveReport.addEventListener('click', async () => {

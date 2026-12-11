@@ -19,11 +19,11 @@ body {
 body {
   padding: 12px;
   --bg: #09070a;
-  --panel: rgba(22, 13, 27, 0.60);
+  --panel: rgba(22, 13, 27, 0.72);
   --panel-strong: rgba(11, 6, 15, 0.50);
   --text: #fff0f2;
   --muted: #d8bac6;
-  --dim: #bf9dae;
+  --dim: #c6a5b6;
   --accent: #ff7198;
   --accent-strong: #ff9d7a;
   --accent-soft: rgba(255, 113, 152, 0.16);
@@ -319,18 +319,9 @@ select:focus-visible {
 .status-dot.ready,
 .status-dot.running {
   background: var(--success);
+  /* No pulse: animating it costs a share of a CPU core, for as long as
+     people play. */
   box-shadow: 0 0 10px color-mix(in srgb, var(--success) 55%, transparent);
-  animation: status-pulse 2.4s ease-in-out infinite;
-}
-
-@keyframes status-pulse {
-  0%, 100% { box-shadow: 0 0 6px color-mix(in srgb, var(--success) 40%, transparent); }
-  50% { box-shadow: 0 0 14px color-mix(in srgb, var(--success) 82%, transparent); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .status-dot.ready,
-  .status-dot.running { animation: none; }
 }
 
 .status-dot.starting,
@@ -690,7 +681,7 @@ textarea:focus {
 }
 
 #friendsList {
-  max-height: 135px;
+  max-height: max(135px, 30vh);
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
@@ -1153,7 +1144,7 @@ body[data-theme="retro95"] .tab.active {
 
 body[data-theme="retro95"] .screen-grid {
   gap: 8px;
-  padding: 8px 8px 0;
+  padding: 0 8px;
   margin-top: 0;
 }
 

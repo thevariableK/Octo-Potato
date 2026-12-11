@@ -36,11 +36,11 @@
     <div id="warningBar" class="warning-bar" hidden></div>
 
     <nav class="tabs" role="tablist" aria-label="Mode">
-      <button id="hostTab" class="tab active" type="button" role="tab" aria-selected="true" data-screen="host">Host</button>
-      <button id="joinTab" class="tab" type="button" role="tab" aria-selected="false" data-screen="join">Join invite</button>
+      <button id="hostTab" class="tab active" type="button" role="tab" aria-selected="true" aria-controls="hostScreen" data-screen="host">Host</button>
+      <button id="joinTab" class="tab" type="button" role="tab" aria-selected="false" aria-controls="joinScreen" data-screen="join">Join invite</button>
     </nav>
 
-    <section id="hostScreen" class="screen active" aria-labelledby="hostTitle">
+    <section id="hostScreen" class="screen active" role="tabpanel" aria-labelledby="hostTab">
       <div class="screen-grid">
         <div class="col col-main">
           <div class="panel hero-panel">
@@ -153,7 +153,7 @@
       </div>
     </section>
 
-    <section id="joinScreen" class="screen" aria-labelledby="joinTitle">
+    <section id="joinScreen" class="screen" role="tabpanel" aria-labelledby="joinTab">
       <div class="screen-grid">
         <div class="col col-main">
           <div class="panel hero-panel">
