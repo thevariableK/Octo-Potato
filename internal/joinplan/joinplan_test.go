@@ -158,6 +158,7 @@ func TestAccess(t *testing.T) {
 	}{
 		"fika":         {testInvite(t, "fika", []uint16{6969}, []uint16{25565}), "SPT launcher address", "127.0.0.1:6969"},
 		"jellyfin":     {testInvite(t, "jellyfin", []uint16{8096}, nil), "Browser address", "http://127.0.0.1:8096/"},
+		"selftest":     {testInvite(t, "selftest", []uint16{50101}, []uint16{50102}), "Test page (browser)", "http://127.0.0.1:50101/"},
 		"factorio":     {testInvite(t, "factorio", nil, []uint16{34197}), "Factorio address", "127.0.0.1:34197"},
 		"custom":       {testInvite(t, "custom", []uint16{7777}, []uint16{7778}), "Addresses", "TCP 127.0.0.1:7777, UDP 127.0.0.1:7778"},
 		"custom one":   {testInvite(t, "custom", []uint16{7777}, nil), "TCP address", "127.0.0.1:7777"},
@@ -173,5 +174,25 @@ func TestAccess(t *testing.T) {
 		if tc.inv.App != "" && a.Help == "" {
 			t.Errorf("%s: no directions", name)
 		}
+	}
+}
+
+func TestSelfTestPlan(t *testing.T) {
+	lo := netip.MustParseAddr("127.0.0.1")
+	p := resolve(t, testInvite(t, "selftest", []uint16{50101}, []uint16{50102}))
+	if !p.IsSelfTest() || p.Primary != 50101 || p.AppLabel() != "Connection test" {
+		t.Fatalf("unexpected selftest plan: %+v", p)
+	}
+	if !strings.Contains(p.Then(lo), "http://127.0.0.1:50101/") {
+		t.Errorf("Then = %q", p.Then(lo))
+	}
+
+	// Mismatched port shape falls back to plain addresses with a note.
+	bad := resolve(t, testInvite(t, "selftest", []uint16{50101}, nil))
+	if bad.IsSelfTest() || bad.Primary != 0 || bad.Note == "" {
+		t.Fatalf("mismatched selftest plan: %+v", bad)
+	}
+	if a := bad.Access(lo); a.Label != "TCP address" {
+		t.Errorf("mismatched access = %+v", a)
 	}
 }

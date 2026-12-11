@@ -59,6 +59,9 @@ type HostOptions struct {
 	// KeepGuests, if set, is the digest of the audience change this start
 	// confirms (-keep-guests=<digest>).
 	KeepGuests string
+	// SelfTest starts an ephemeral connection-test share (-selftest) without
+	// saving a share or touching saved access state.
+	SelfTest bool
 }
 
 // service is the part of o that says what a new share serves: what Start
@@ -337,6 +340,9 @@ func startCLI(ctx context.Context, path string, args []string, out Output) (*cli
 // StartHost starts `potato host -events json`. Clipboard copying is left
 // to the UI so the invite is copied only when the user presses Copy Invite.
 func (r *CLIProcessRunner) StartHost(ctx context.Context, opts HostOptions, out Output) (HostProcess, error) {
+	if opts.SelfTest {
+		return r.startNeeding(ctx, hostArgs(opts), out, compat.SelfTest, "run a connection test")
+	}
 	if opts.CreateOnly {
 		// A CLI from before -create-only would stop at the flag, with
 		// only its usage to show for it.
@@ -347,6 +353,9 @@ func (r *CLIProcessRunner) StartHost(ctx context.Context, opts HostOptions, out 
 
 func hostArgs(opts HostOptions) []string {
 	args := []string{"host", "-events", "json", "-copy=false"}
+	if opts.SelfTest {
+		return append(args, "-selftest")
+	}
 	if opts.Share != "" {
 		args = append(args, "-share", opts.Share)
 	}

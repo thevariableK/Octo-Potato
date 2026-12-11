@@ -88,6 +88,13 @@ func actionLabel(kind string) string {
 func offer(ctx context.Context, out io.Writer, ev *events, p joinplan.Plan, show netip.Addr, sptSpec string, sptSet bool) (wait <-chan struct{}) {
 	explicitSPT := sptSet && sptSpec != "off" && sptSpec != "auto"
 	switch {
+	case p.IsSelfTest():
+		addr := netip.AddrPortFrom(show, p.Primary)
+		fmt.Fprintf(out, "Connection test ready. Open http://%s/ in your browser, or run with -test (or press Run connection test in the window).\n", addr)
+		if explicitSPT {
+			log.Printf("-spt ignored: this invite is for a connection test, not SPT")
+		}
+		return nil
 	case p.Profile != nil:
 		addr := netip.AddrPortFrom(show, p.Primary)
 		switch p.Profile.Action.Kind {

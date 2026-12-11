@@ -247,6 +247,11 @@ func (s *PotatoService) sendJoinCommand(run int64, command string) error {
 		return fmt.Errorf("potato didn't answer within %v", commandWait)
 	}
 	if ack.Error != nil {
+		if ack.Error.Code == "unknown-command" {
+			// A join runs on an older potato.exe, which then doesn't
+			// know every command this window has.
+			return errors.New("potato.exe is too old for this. Install it and this window from the same release")
+		}
 		return errors.New(ack.Error.Message)
 	}
 	if line := strings.TrimSpace(ack.Message); line != "" {

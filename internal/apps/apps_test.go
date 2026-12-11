@@ -27,6 +27,9 @@ func TestCatalogIsValid(t *testing.T) {
 	if _, ok := Lookup(Custom); ok {
 		t.Error("custom has a profile")
 	}
+	if _, ok := Lookup(SelfTest); ok {
+		t.Error("selftest has a profile")
+	}
 }
 
 // The README's compatibility table lists every profile, so the catalog
@@ -126,6 +129,7 @@ func TestValidation(t *testing.T) {
 		"unknown field":   strings.Replace(good, `"status"`, `"extra":1,"status"`, 1),
 		"bad id":          strings.Replace(good, `"id":"demo"`, `"id":"Demo"`, 1),
 		"custom id":       strings.Replace(good, `"id":"demo"`, `"id":"custom"`, 1),
+		"selftest id":     strings.Replace(good, `"id":"demo"`, `"id":"selftest"`, 1),
 		"no endpoints":    strings.Replace(good, `[{"name":"web","proto":"tcp","port":80}]`, `[]`, 1),
 		"bad proto":       strings.Replace(good, `"proto":"tcp"`, `"proto":"sctp"`, 1),
 		"port too big":    strings.Replace(good, `"port":80`, `"port":70000`, 1),

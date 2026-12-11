@@ -19,6 +19,7 @@ const runtime = await import('/wails/runtime.js');
 const api = {
   State: (...args) => runtime.Call.ByName('main.PotatoService.State', ...args),
   StartHost: (...args) => runtime.Call.ByName('main.PotatoService.StartHost', ...args),
+  StartTestHost: (...args) => runtime.Call.ByName('main.PotatoService.StartTestHost', ...args),
   StopHost: (...args) => runtime.Call.ByName('main.PotatoService.StopHost', ...args),
   StartJoin: (...args) => runtime.Call.ByName('main.PotatoService.StartJoin', ...args),
   StopJoin: (...args) => runtime.Call.ByName('main.PotatoService.StopJoin', ...args),
@@ -38,6 +39,7 @@ const api = {
   RetryJoin: (...args) => runtime.Call.ByName('main.PotatoService.RetryJoin', ...args),
   LaunchGame: (...args) => runtime.Call.ByName('main.PotatoService.LaunchGame', ...args),
   ChooseProgram: (...args) => runtime.Call.ByName('main.PotatoService.ChooseProgram', ...args),
+  RunSelfTest: (...args) => runtime.Call.ByName('main.PotatoService.RunSelfTest', ...args),
   SaveFieldReport: (...args) => runtime.Call.ByName('main.PotatoService.SaveFieldReport', ...args),
   CheckLauncher: (...args) => runtime.Call.ByName('main.PotatoService.CheckLauncher', ...args),
   RemoveLauncherServers: (...args) => runtime.Call.ByName('main.PotatoService.RemoveLauncherServers', ...args),
@@ -64,10 +66,15 @@ const els = {
   joinScreen: $('joinScreen'),
   hostDot: $('hostDot'),
   hostPhase: $('hostPhase'),
+  hostTestBadge: $('hostTestBadge'),
+  hostTitle: $('hostTitle'),
+  hostCopy: $('hostCopy'),
   hostMessage: $('hostMessage'),
   startHost: $('startHost'),
+  startTestHost: $('startTestHost'),
   stopHost: $('stopHost'),
   hostShare: $('hostShare'),
+  sharesPanel: $('sharesPanel'),
   refusalPanel: $('refusalPanel'),
   refusalTitle: $('refusalTitle'),
   refusalMessage: $('refusalMessage'),
@@ -111,6 +118,8 @@ const els = {
   pendingPanel: $('pendingPanel'),
   pendingFriends: $('pendingFriends'),
   friendsPanel: $('friendsPanel'),
+  friendsPanelLabel: $('friendsPanelLabel'),
+  friendsPanelNote: $('friendsPanelNote'),
   friendsList: $('friendsList'),
   hostCommand: $('hostCommand'),
   sendHostCommand: $('sendHostCommand'),
@@ -118,7 +127,9 @@ const els = {
   joinPhase: $('joinPhase'),
   joinMessage: $('joinMessage'),
   joinQualityRow: $('joinQualityRow'),
+  joinPathBadge: $('joinPathBadge'),
   joinQuality: $('joinQuality'),
+  latencySpark: $('latencySpark'),
   joinRefusalPanel: $('joinRefusalPanel'),
   joinRefusalTitle: $('joinRefusalTitle'),
   joinRefusalMessage: $('joinRefusalMessage'),
@@ -140,6 +151,14 @@ const els = {
   chooseProgram: $('chooseProgram'),
   launchNote: $('launchNote'),
   launchError: $('launchError'),
+  testRow: $('testRow'),
+  runSelfTest: $('runSelfTest'),
+  testNote: $('testNote'),
+  testResult: $('testResult'),
+  testBadge: $('testBadge'),
+  testMetrics: $('testMetrics'),
+  testSummary: $('testSummary'),
+  testError: $('testError'),
   launcherPanel: $('launcherPanel'),
   launcherNote: $('launcherNote'),
   removeLauncherServers: $('removeLauncherServers'),
@@ -176,6 +195,16 @@ const joinSettling = () => performance.now() - inviteArrivedAt < joinSettleMs;
 let paintedTheme = '';
 let logCount = 0;
 
+function setText(el, value) {
+  const next = value ?? '';
+  if (el.textContent !== next) el.textContent = next;
+}
+
+function setHidden(el, hidden) {
+  const next = Boolean(hidden);
+  if (el.hidden !== next) el.hidden = next;
+}
+
 function activePhase(phase) {
   return phase === 'starting' || phase === 'ready' || phase === 'stopping';
 }
@@ -186,10 +215,34 @@ function setScreen(name) {
   els.joinScreen.classList.toggle('active', !host);
   els.hostTab.classList.toggle('active', host);
   els.joinTab.classList.toggle('active', !host);
+  els.hostTab.setAttribute('aria-selected', String(host));
+  els.joinTab.setAttribute('aria-selected', String(!host));
 }
 
 els.hostTab.addEventListener('click', () => setScreen('host'));
 els.joinTab.addEventListener('click', () => setScreen('join'));
+window.addEventListener('keydown', (event) => {
+  // The digit row only: Alt with the numeric keypad types characters.
+  if (event.altKey && !event.ctrlKey && !event.metaKey) {
+    if (event.code === 'Digit1') {
+      event.preventDefault();
+      setScreen('host');
+    } else if (event.code === 'Digit2') {
+      event.preventDefault();
+      setScreen('join');
+    }
+  }
+});
+for (const [tab, other] of [[els.hostTab, els.joinTab], [els.joinTab, els.hostTab]]) {
+  tab.addEventListener('keydown', (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      other.focus();
+      other.click();
+    }
+  });
+}
 
 // appendLog adds a line to the log. run is the session that logged it:
 // each host or join process the window starts has its own, so lines from
@@ -277,11 +330,118 @@ function currentPreview() {
 // renderQuality shows the join's latest connection report: path, ping
 // and each UDP port's packets, with a warning colour when packets were
 // dropped.
+let latencyRun = 0;
+let latencyHistory = [];
+let lastQualitySampleKey = '';
+let lastSparkPaintKey = '';
+
+function paintLatencySpark(history, warn) {
+  const canvas = els.latencySpark;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = 96;
+  const h = 20;
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  if (history.length < 2) return;
+
+  const styles = getComputedStyle(document.body);
+  const stroke = styles.getPropertyValue(warn ? '--warning' : '--success').trim() || '#8ce8a2';
+  let min = Math.min(...history);
+  let max = Math.max(...history);
+  if (max - min < 6) {
+    const mid = (max + min) / 2;
+    min = Math.max(0, mid - 3);
+    max = mid + 3;
+  }
+  const padX = 2;
+  const padY = 3;
+  const spanX = w - padX * 2;
+  const spanY = h - padY * 2;
+  const pts = history.map((v, i) => [
+    padX + (i / (history.length - 1)) * spanX,
+    padY + (1 - (v - min) / (max - min)) * spanY,
+  ]);
+
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], h);
+  for (const [x, y] of pts) ctx.lineTo(x, y);
+  ctx.lineTo(pts[pts.length - 1][0], h);
+  ctx.closePath();
+  ctx.globalAlpha = 0.16;
+  ctx.fillStyle = stroke;
+  ctx.fill();
+
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = 1.5;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  const [lx, ly] = pts[pts.length - 1];
+  ctx.beginPath();
+  ctx.arc(lx, ly, 2.1, 0, Math.PI * 2);
+  ctx.fillStyle = stroke;
+  ctx.fill();
+}
+
 function renderQuality(join) {
   const shown = join.phase === 'ready' && !!join.quality;
-  els.joinQualityRow.hidden = !shown;
-  els.joinQuality.textContent = shown ? join.quality : '';
-  els.joinQuality.classList.toggle('warning-text', shown && !!join.qualityWarn);
+  setHidden(els.joinQualityRow, !shown);
+  if (!shown) {
+    setText(els.joinQuality, '');
+    setHidden(els.joinPathBadge, true);
+    setHidden(els.latencySpark, true);
+    if (!activePhase(join.phase)) {
+      latencyRun = 0;
+      latencyHistory = [];
+      lastQualitySampleKey = '';
+      lastSparkPaintKey = '';
+    }
+    return;
+  }
+  setText(els.joinQuality, join.quality);
+  els.joinQuality.classList.toggle('warning-text', !!join.qualityWarn);
+
+  const path = join.path || '';
+  const hasPath = path === 'direct' || path === 'relayed';
+  setHidden(els.joinPathBadge, !hasPath);
+  if (hasPath) {
+    setText(els.joinPathBadge, path);
+    els.joinPathBadge.classList.toggle('direct', path === 'direct');
+    els.joinPathBadge.classList.toggle('relayed', path === 'relayed');
+  }
+
+  const run = join.run || 0;
+  if (run !== latencyRun) {
+    latencyRun = run;
+    latencyHistory = [];
+    lastQualitySampleKey = '';
+    lastSparkPaintKey = '';
+  }
+  const sampleKey = `${run}:${join.quality}`;
+  if ((join.latencyMs || 0) > 0 && sampleKey !== lastQualitySampleKey) {
+    lastQualitySampleKey = sampleKey;
+    latencyHistory.push(join.latencyMs);
+    if (latencyHistory.length > 24) latencyHistory.shift();
+  }
+  const showSpark = latencyHistory.length >= 2 && document.body.dataset.theme !== 'retro95';
+  setHidden(els.latencySpark, !showSpark);
+  if (showSpark) {
+    const paintKey = `${document.body.dataset.theme || 'ditherfield'}:${latencyHistory.join(',')}:${!!join.qualityWarn}`;
+    if (paintKey !== lastSparkPaintKey) {
+      lastSparkPaintKey = paintKey;
+      paintLatencySpark(latencyHistory, !!join.qualityWarn);
+    }
+  }
 }
 
 // byteSize says n bytes for people: 1.2 MB. The unit is picked after
@@ -297,6 +457,59 @@ function byteSize(n) {
     i++;
   }
   return `${v.toFixed(shown(v) < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+function metricChip(label, tone = '') {
+  const chip = document.createElement('span');
+  chip.className = tone ? `metric-chip ${tone}` : 'metric-chip';
+  chip.textContent = label;
+  return chip;
+}
+
+let lastTestMetricsKey = '';
+
+function renderSelfTest(state) {
+  const j = state.join || {};
+  setHidden(els.testRow, !(j.phase === 'ready' && j.selfTest));
+  if (els.testRow.hidden) return;
+  els.runSelfTest.disabled = !!state.testBusy;
+  setText(
+    els.runSelfTest,
+    state.testBusy ? 'Running test…' : (j.testResult ? 'Run test again' : 'Run connection test'),
+  );
+  const hasResult = !!j.testResult;
+  const warn = !!j.testWarn;
+  els.testResult.classList.toggle('ok', hasResult && !warn);
+  els.testResult.classList.toggle('warn', hasResult && warn);
+  els.testResult.classList.toggle('busy', !!state.testBusy);
+  setText(els.testBadge, warn ? 'Check' : 'Pass');
+
+  const m = j.testMetrics;
+  const mKey = m ? JSON.stringify(m) : '';
+  if (mKey !== lastTestMetricsKey) {
+    lastTestMetricsKey = mKey;
+    els.testMetrics.textContent = '';
+    if (m) {
+      els.testMetrics.append(
+        metricChip(m.tcpOk ? `TCP ${m.tcpMs} ms` : 'TCP FAIL', m.tcpOk ? 'ok' : 'warn'),
+        metricChip(`UDP ${m.udpReceived}/${m.udpSent}`, m.udpSent > 0 && m.udpReceived === m.udpSent ? 'ok' : 'warn'),
+      );
+      if (m.udpReceived > 0) {
+        els.testMetrics.append(
+          metricChip(`AVG ${m.udpAvgMs} ms`, 'ok'),
+          metricChip(`JITTER ${m.udpJitterMs} ms`, 'ok'),
+          metricChip(m.udpBigOk ? '1000B OK' : '1000B DROP', m.udpBigOk ? 'ok' : 'warn'),
+        );
+      }
+    }
+  }
+  setHidden(els.testMetrics, !m);
+  // The chips say it all for a pass; a failure's reason is in the text.
+  setHidden(els.testSummary, !hasResult || (Boolean(m) && !warn));
+  setText(els.testSummary, j.testResult || '');
+  setHidden(els.testResult, !hasResult);
+  setText(els.testError, state.testError || '');
+  setHidden(els.testError, !state.testError);
 }
 
 // renderLaunch offers to start the invite's game once the join forwards,
@@ -382,8 +595,8 @@ function renderInvitePreview() {
     els.invitePreview.append(line);
   }
   els.invitePreview.hidden = rows.length === 0;
-  els.joinTCP.textContent = preview?.tcp || '-';
-  els.joinUDP.textContent = preview?.udp || '-';
+  els.joinTCP.textContent = preview?.tcp || '—';
+  els.joinUDP.textContent = preview?.udp || '—';
   updateJoinControls();
 }
 
@@ -391,7 +604,7 @@ function renderInvitePreview() {
 // typing stops. It is called on every state update too, so it only starts
 // a request when the text changed: frequent updates must not keep putting
 // one off. Answers for older text are dropped.
-function requestPreview() {
+function requestPreview(immediate = false) {
   renderInvitePreview();
   const text = els.inviteInput.value;
   const shown = currentPreview();
@@ -404,7 +617,7 @@ function requestPreview() {
     previewSeq++;
     return;
   }
-  if (text === pendingText) return;
+  if (text === pendingText && !immediate) return;
   window.clearTimeout(previewTimer);
   pendingText = text;
   previewTimer = window.setTimeout(async () => {
@@ -425,7 +638,7 @@ function requestPreview() {
     if (seq !== previewSeq || text !== els.inviteInput.value) return;
     invitePreview = preview;
     renderInvitePreview();
-  }, 150);
+  }, immediate ? 0 : 150);
 }
 
 // renderPendingFriends shows host session run's pending requests. Their
@@ -437,12 +650,28 @@ function requestPreview() {
 // whose answer is on its way, so rebuilt rows don't send it twice.
 let pendingShown = '';
 const answering = new Set();
+// A request can arrive, or move up the list, under a pointer that is on
+// its way to another button. Its answers wait pendingSettleMs first, so
+// that click doesn't let a stranger in. pendingRows is the requests by
+// position, and pendingSince when each got to where it is.
+const pendingSettleMs = 1000;
+let pendingRows = [];
+const pendingSince = new Map();
 
 function renderPendingFriends(ids, run) {
   els.pendingPanel.hidden = !ids || ids.length === 0;
   const shown = JSON.stringify([run, ids || []]);
   if (shown === pendingShown) return;
   pendingShown = shown;
+  const now = performance.now();
+  const keys = (ids || []).map((id) => `${run}:${id}`);
+  keys.forEach((key, i) => {
+    if (pendingRows[i] !== key) pendingSince.set(key, now);
+  });
+  for (const key of [...pendingSince.keys()]) {
+    if (!keys.includes(key)) pendingSince.delete(key);
+  }
+  pendingRows = keys;
   els.pendingFriends.textContent = '';
   for (const id of ids || []) {
     const row = document.createElement('div');
@@ -479,7 +708,11 @@ function renderPendingFriends(ids, run) {
     deny.className = 'small';
     deny.textContent = 'Deny';
     deny.addEventListener('click', answer(() => api.DenyFriend(run, id)));
-    allow.disabled = deny.disabled = answering.has(key);
+    const settle = pendingSince.get(key) + pendingSettleMs - now;
+    allow.disabled = deny.disabled = answering.has(key) || settle > 0;
+    if (settle > 0) {
+      window.setTimeout(() => { allow.disabled = deny.disabled = answering.has(key); }, settle);
+    }
     actions.append(allow, deny);
     row.append(label, actions);
     els.pendingFriends.append(row);
@@ -946,7 +1179,15 @@ function renderShareMessages(state, shares, hostActive) {
     showCustomPorts();
   }
 
-  // While a new share is being created, the selected one isn't what runs.
+  // While a connection test runs, show its ephemeral ports rather than the
+  // saved share's; while a new share is being created, the selected one isn't
+  // what runs.
+  if (hostActive && state.host?.selfTest) {
+    els.hostTCP.textContent = state.host.tcp || '—';
+    els.hostUDP.textContent = state.host.udp || '—';
+    els.hostTarget.textContent = state.host.target || '—';
+    return;
+  }
   const current = state.creating ? null : shares.find((share) => share.name === (state.hostShare || ''));
   els.hostTCP.textContent = current?.tcp || '—';
   els.hostUDP.textContent = current?.udp || '—';
@@ -976,20 +1217,37 @@ function render(state) {
   renderQuality(state.join || {});
 
   const hostActive = activePhase(state.host?.phase);
+  const testingHost = hostActive && !!state.host?.selfTest;
   els.startHost.disabled = hostActive || !!state.sharesBusy;
+  els.startTestHost.disabled = hostActive || !!state.sharesBusy;
   els.stopHost.disabled = !hostActive;
-  setSecret(els.hostInvite, state.host?.invite || '', 'Start hosting to generate an invite.');
+  els.hostTestBadge.hidden = !testingHost;
+  els.hostTitle.textContent = testingHost ? 'Connection test' : 'Host a server';
+  els.hostCopy.textContent = testingHost
+    ? 'A temporary test page and UDP echo. Friends you approve can check the connection while it stays open; nothing is saved.'
+    : 'Share a game or app server through a private tailcat tunnel. Each share has its own invite and guest list, and its invite stays the same across restarts.';
+  els.sharesPanel.hidden = testingHost;
+  els.friendsPanelLabel.textContent = testingHost ? 'Connected testers' : 'Friends of this share';
+  els.friendsPanelNote.textContent = testingHost
+    ? 'Path and traffic update every 30 seconds. Approvals end when you stop the test.'
+    : 'Kick disconnects a friend and blocks them; Allow lets them back in. Names are yours: potato keeps them with the approval.';
+  const invitePlaceholder = state.host?.phase === 'starting'
+    ? (testingHost ? 'Starting connection test…' : 'Starting host…')
+    : 'Start hosting to generate an invite.';
+  setSecret(els.hostInvite, state.host?.invite || '', invitePlaceholder);
   els.copyInvite.disabled = !state.host?.invite;
   els.sendHostCommand.disabled = !hostActive;
   renderPendingFriends(state.pendingFriends || [], state.host?.run || 0);
   renderFriends(state.friends || [], state.host?.phase === 'ready' ? state.host.run : 0);
   const unset = state.defaultUnset && !state.hostShare;
-  els.hostShare.hidden = !state.creating && !state.hostShare && !unset;
-  els.hostShare.textContent = state.creating
-    ? `Creating share "${state.creating}".`
-    : state.hostShare
-      ? `Start hosting starts saved share "${state.hostShare}".`
-      : unset ? 'Nothing is chosen to share yet: Start hosting asks what to share.' : '';
+  els.hostShare.hidden = testingHost || (!state.creating && !state.hostShare && !unset);
+  els.hostShare.textContent = testingHost
+    ? ''
+    : state.creating
+      ? `Creating share "${state.creating}".`
+      : state.hostShare
+        ? `Start hosting starts saved share "${state.hostShare}".`
+        : unset ? 'Nothing is chosen to share yet: Start hosting asks what to share.' : '';
   renderRefusal(state.hostRefusal);
   renderShares(state, hostActive);
   followCreate(state);
@@ -1016,6 +1274,7 @@ function render(state) {
   els.accessHelp.hidden = !state.join?.accessHelp;
   els.copyAccess.disabled = !state.join?.access;
   renderLaunch(state);
+  renderSelfTest(state);
   renderLauncherCleanup(state);
 
   const warnings = [state.settingsWarning, state.registrationWarning].filter(Boolean);
@@ -1061,6 +1320,9 @@ els.startHost.addEventListener('click', () => {
     return;
   }
   runAction(() => api.StartHost(), 'host');
+});
+els.startTestHost.addEventListener('click', () => {
+  runAction(() => api.StartTestHost(), 'host');
 });
 els.chooseShare.addEventListener('click', () => showNewShare('', true));
 els.stopHost.addEventListener('click', () => {
@@ -1134,8 +1396,8 @@ els.startJoin.addEventListener('click', () => {
 els.stopJoin.addEventListener('click', () => {
   runAction(() => api.StopJoin(currentState?.join?.run || 0), 'join');
 });
-els.inviteInput.addEventListener('input', () => {
-  requestPreview();
+els.inviteInput.addEventListener('input', (event) => {
+  requestPreview(event.inputType === 'insertFromPaste');
   renderJoinRefusal();
 });
 els.retryJoin.addEventListener('click', async () => {
@@ -1159,14 +1421,27 @@ els.removeLauncherServers.addEventListener('click', async () => {
 els.chooseProgram.addEventListener('click', () => {
   runAction(() => api.ChooseProgram(currentState?.join?.run || 0), 'join');
 });
+els.runSelfTest.addEventListener('click', () => {
+  runAction(() => api.RunSelfTest(currentState?.join?.run || 0), 'join');
+});
 els.dismissJoinRefusal.addEventListener('click', () => {
   runAction(() => api.DismissJoinRefusal(), 'join');
 });
 
+const copyTimers = new WeakMap();
+
 async function copyWithFeedback(text, method, feedbackEl, label) {
   const ok = await method(text);
   feedbackEl.textContent = ok ? `${label} copied` : 'copy failed';
-  window.setTimeout(() => { feedbackEl.textContent = ''; }, 1800);
+  const prev = copyTimers.get(feedbackEl);
+  if (prev) window.clearTimeout(prev);
+  copyTimers.set(
+    feedbackEl,
+    window.setTimeout(() => {
+      feedbackEl.textContent = '';
+      copyTimers.delete(feedbackEl);
+    }, 1800),
+  );
 }
 
 els.copyInvite.addEventListener('click', () => {
@@ -1175,15 +1450,36 @@ els.copyInvite.addEventListener('click', () => {
 els.copyAccess.addEventListener('click', () => {
   runAction(() => copyWithFeedback(currentState?.join?.access || '', api.CopyText, els.copyAccessStatus, 'address'), 'clipboard');
 });
+
+const commandHistory = [];
+let commandHistoryIdx = 0;
+let commandDraft = ''; // what was being typed before Up
+
 els.sendHostCommand.addEventListener('click', () => {
   const command = els.hostCommand.value;
+  if (command.trim() && commandHistory[commandHistory.length - 1] !== command) {
+    commandHistory.push(command);
+    if (commandHistory.length > 25) commandHistory.shift();
+  }
+  commandHistoryIdx = commandHistory.length;
+  commandDraft = '';
   els.hostCommand.value = '';
   runAction(() => api.SendHostCommand(currentState?.host?.run || 0, command), 'host');
 });
 els.hostCommand.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !event.isComposing && !els.sendHostCommand.disabled) {
+  if (event.isComposing) return;
+  if (event.key === 'Enter' && !els.sendHostCommand.disabled) {
     els.sendHostCommand.click();
+    return;
   }
+  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+  const step = event.key === 'ArrowUp' ? -1 : 1;
+  const to = Math.max(0, Math.min(commandHistory.length, commandHistoryIdx + step));
+  if (to === commandHistoryIdx) return;
+  event.preventDefault();
+  if (commandHistoryIdx === commandHistory.length) commandDraft = els.hostCommand.value;
+  commandHistoryIdx = to;
+  els.hostCommand.value = to === commandHistory.length ? commandDraft : commandHistory[to];
 });
 
 els.registerProtocol.addEventListener('click', () => {
@@ -1235,114 +1531,203 @@ function ridgeHeight(x, layer) {
   return bases[layer] + ridgeNoise(x * freqs[layer] + layer * 31) * amps[layer];
 }
 
-function paintDitherfield(ctx, w, h) {
+const littleEndian = (() => {
+  const b = new ArrayBuffer(4);
+  new DataView(b).setUint32(0, 0x0a0b0c0d, true);
+  return new Uint8Array(b)[0] === 0x0d;
+})();
+
+function packRGBA(r, g, b, a = 255) {
+  return littleEndian
+    ? (((a & 255) << 24) | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>> 0
+    : (((r & 255) << 24) | ((g & 255) << 16) | ((b & 255) << 8) | (a & 255)) >>> 0;
+}
+
+const bayer8 = new Uint8Array([
+  0, 32, 8, 40, 2, 34, 10, 42,
+  48, 16, 56, 24, 50, 18, 58, 26,
+  12, 44, 4, 36, 14, 46, 6, 38,
+  60, 28, 52, 20, 62, 30, 54, 22,
+  3, 35, 11, 43, 1, 33, 9, 41,
+  51, 19, 59, 27, 49, 17, 57, 25,
+  15, 47, 7, 39, 13, 45, 5, 37,
+  63, 31, 55, 23, 61, 29, 53, 21,
+]);
+
+function buildStopLUT(stops) {
+  const lut = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const [r, g, b] = sampleStops(stops, i / 255);
+    lut[i] = packRGBA(Math.round(r), Math.round(g), Math.round(b));
+  }
+  return lut;
+}
+
+const ditherLUT = buildStopLUT([
+  { at: 0.00, c: hexColor('07070d') },
+  { at: 0.24, c: hexColor('25102d') },
+  { at: 0.48, c: hexColor('84255f') },
+  { at: 0.72, c: hexColor('f04f83') },
+  { at: 1.00, c: hexColor('ffc07a') },
+]);
+
+const emberLUT = buildStopLUT([
+  { at: 0.00, c: hexColor('090504') },
+  { at: 0.28, c: hexColor('281108') },
+  { at: 0.58, c: hexColor('7a2b10') },
+  { at: 0.84, c: hexColor('e86e25') },
+  { at: 1.00, c: hexColor('ffd08a') },
+]);
+
+const darkLUT = buildStopLUT([
+  { at: 0.00, c: hexColor('04080f') },
+  { at: 0.28, c: hexColor('0b1a2b') },
+  { at: 0.58, c: hexColor('144052') },
+  { at: 0.84, c: hexColor('39b8a5') },
+  { at: 1.00, c: hexColor('9bf7ff') },
+]);
+
+function ridgeColumnsFrom(w, layers, baseStart, baseStep, ampStart, ampScale) {
+  const cols = [];
+  for (let l = 0; l < layers; l++) {
+    const col = new Float32Array(w);
+    const base = baseStart + l * baseStep;
+    const amp = ampStart * Math.pow(ampScale, l);
+    const freq = 1.0 + l * 0.82;
+    const shift = l * 31;
+    for (let x = 0; x < w; x++) {
+      col[x] = base + ridgeNoise((x / w) * freq + shift) * amp;
+    }
+    cols.push(col);
+  }
+  return cols;
+}
+
+function renderDitherfieldImage(ctx, w, h) {
   const image = ctx.createImageData(w, h);
-  const data = image.data;
-  const bayer = [
-    0, 32, 8, 40, 2, 34, 10, 42,
-    48, 16, 56, 24, 50, 18, 58, 26,
-    12, 44, 4, 36, 14, 46, 6, 38,
-    60, 28, 52, 20, 62, 30, 54, 22,
-    3, 35, 11, 43, 1, 33, 9, 41,
-    51, 19, 59, 27, 49, 17, 57, 25,
-    15, 47, 7, 39, 13, 45, 5, 37,
-    63, 31, 55, 23, 61, 29, 53, 21,
-  ];
-  const stops = [
-    { at: 0.00, c: hexColor('07070d') },
-    { at: 0.24, c: hexColor('25102d') },
-    { at: 0.48, c: hexColor('84255f') },
-    { at: 0.72, c: hexColor('f04f83') },
-    { at: 1.00, c: hexColor('ffc07a') },
-  ];
+  const pixels = new Uint32Array(image.data.buffer);
+  const ridges = [];
+  for (let l = 0; l < 4; l++) {
+    const col = new Float32Array(w);
+    for (let x = 0; x < w; x++) col[x] = ridgeHeight(x / w, l);
+    ridges.push(col);
+  }
   const sunX = w * 0.53;
   const sunY = h * 0.34;
   const sunR = Math.max(7, w * 0.095);
+  const steps = 7;
 
   for (let y = 0; y < h; y++) {
+    const ny = y / h;
+    const dy = (y - sunY) / h;
+    const sky = Math.max(0, 1 - ny * 1.25) * 0.24;
+    const rowOff = y * w;
+    const bayerRow = (y & 7) << 3;
+    const sunBand = y % 7 === 0 && y > sunY - sunR * 0.1;
+
     for (let x = 0; x < w; x++) {
-      const ny = y / h;
       const dx = (x - sunX) / w;
-      const dy = (y - sunY) / h;
       const dist = Math.sqrt(dx * dx * 1.35 + dy * dy * 2.25);
       const glow = Math.max(0, 1 - dist * 2.2);
-      let intensity = 0.06 + Math.max(0, 1 - ny * 1.25) * 0.24 + glow * 0.66;
+      let shade = 0.06 + sky + glow * 0.66;
 
-      const sunDist = Math.sqrt((x - sunX) ** 2 + (y - sunY) ** 2);
-      if (sunDist < sunR && !(y % 7 === 0 && y > sunY - sunR * 0.1)) {
-        intensity = Math.max(intensity, 0.78 + (1 - sunDist / sunR) * 0.2);
+      if (!sunBand) {
+        const sunDist = Math.hypot(x - sunX, y - sunY);
+        if (sunDist < sunR) {
+          shade = Math.max(shade, 0.78 + (1 - sunDist / sunR) * 0.2);
+        }
       }
 
-      let shade = intensity;
-      let ridgeLayer = -1;
       for (let layer = 0; layer < 4; layer++) {
-        if (ny > ridgeHeight(x / w, layer)) {
-          ridgeLayer = layer;
+        if (ny > ridges[layer][x]) {
+          shade = 0.025 + layer * 0.025;
           break;
         }
       }
-      if (ridgeLayer >= 0) {
-        shade = 0.025 + ridgeLayer * 0.025;
-      }
 
-      const threshold = (bayer[(y % 8) * 8 + (x % 8)] + 0.5) / 64;
-      const steps = 7;
-      const quantized = Math.max(0, Math.min(1, Math.floor(shade * steps + threshold) / steps));
-      const color = sampleStops(stops, quantized);
-      const i = (y * w + x) * 4;
-      data[i] = color[0];
-      data[i + 1] = color[1];
-      data[i + 2] = color[2];
-      data[i + 3] = 255;
+      const threshold = (bayer8[bayerRow + (x & 7)] + 0.5) / 64;
+      const q = Math.max(0, Math.min(255, Math.round((Math.floor(shade * steps + threshold) / steps) * 255)));
+      pixels[rowOff + x] = ditherLUT[q];
     }
   }
-  ctx.putImageData(image, 0, 0);
+  return image;
 }
 
-function paintNoiseField(ctx, w, h, palette) {
+function renderEmberImage(ctx, w, h) {
   const image = ctx.createImageData(w, h);
-  const data = image.data;
-  const top = hexColor(palette.top);
-  const bottom = hexColor(palette.bottom);
-  const accent = hexColor(palette.accent);
-  const cream = hexColor(palette.cream);
+  const pixels = new Uint32Array(image.data.buffer);
+  const ridges = ridgeColumnsFrom(w, 3, 0.64, 0.10, 0.065, 0.75);
+  const steps = 8;
 
   for (let y = 0; y < h; y++) {
+    const ny = y / h;
+    const horizon = Math.max(0, 1 - Math.abs(ny - 0.54) * 2.15) * 0.52;
+    const rowOff = y * w;
+    const bayerRow = (y & 7) << 3;
+
     for (let x = 0; x < w; x++) {
-      const t = y / Math.max(1, h - 1);
-      const vignetteX = Math.abs(x / w - 0.5) * 0.28;
-      const shade = Math.min(1, t + vignetteX);
-      let r = mix(top[0], bottom[0], shade);
-      let g = mix(top[1], bottom[1], shade);
-      let b = mix(top[2], bottom[2], shade);
-      const n = hashPixel(x, y, palette.seed);
-      const n2 = hashPixel(x + 91, y + 37, palette.seed);
-      if (n > 0.965) {
-        const c = n2 > 0.58 ? accent : cream;
-        const amount = n2 > 0.58 ? 0.32 : 0.12;
-        r = mix(r, c[0], amount);
-        g = mix(g, c[1], amount);
-        b = mix(b, c[2], amount);
+      const nx = x / w;
+      const vignette = 1 - Math.abs(nx - 0.5) * 0.42;
+      let shade = 0.05 + horizon * vignette + Math.max(0, 1 - ny * 1.5) * 0.12;
+      if (ny < 0.72 && hashPixel(x, y, 19) > 0.986) {
+        shade = Math.min(1, shade + 0.34);
       }
-      if ((x + y * 3) % 17 === 0) {
-        r = mix(r, accent[0], 0.055);
-        g = mix(g, accent[1], 0.055);
-        b = mix(b, accent[2], 0.055);
+      for (let layer = 0; layer < 3; layer++) {
+        if (ny > ridges[layer][x]) {
+          shade = 0.03 + layer * 0.028;
+          break;
+        }
       }
-      const i = (y * w + x) * 4;
-      data[i] = r;
-      data[i + 1] = g;
-      data[i + 2] = b;
-      data[i + 3] = 255;
+      const threshold = (bayer8[bayerRow + (x & 7)] + 0.5) / 64;
+      const q = Math.max(0, Math.min(255, Math.round((Math.floor(shade * steps + threshold) / steps) * 255)));
+      pixels[rowOff + x] = emberLUT[q];
     }
   }
-  ctx.putImageData(image, 0, 0);
+  return image;
 }
+
+function renderAuroraImage(ctx, w, h) {
+  const image = ctx.createImageData(w, h);
+  const pixels = new Uint32Array(image.data.buffer);
+  const ridges = ridgeColumnsFrom(w, 3, 0.66, 0.095, 0.062, 0.74);
+  const steps = 8;
+
+  for (let y = 0; y < h; y++) {
+    const ny = y / h;
+    const rowOff = y * w;
+    const bayerRow = (y & 7) << 3;
+
+    for (let x = 0; x < w; x++) {
+      const nx = x / w;
+      const wave = 0.28 + Math.sin(nx * 6.2 + 0.7) * 0.07 + Math.sin(nx * 13.0) * 0.03;
+      const band = Math.max(0, 1 - Math.abs(ny - wave) * 4.5);
+      const shimmer = 0.7 + 0.3 * Math.sin(nx * 24 + ny * 9);
+      let shade = 0.05 + band * shimmer * 0.66 + Math.max(0, 1 - ny * 1.4) * 0.14;
+
+      if (ny < 0.65 && hashPixel(x, y, 47) > 0.992) {
+        shade = Math.min(1, shade + 0.32);
+      }
+      for (let layer = 0; layer < 3; layer++) {
+        if (ny > ridges[layer][x]) {
+          shade = 0.03 + layer * 0.025;
+          break;
+        }
+      }
+      const threshold = (bayer8[bayerRow + (x & 7)] + 0.5) / 64;
+      const q = Math.max(0, Math.min(255, Math.round((Math.floor(shade * steps + threshold) / steps) * 255)));
+      pixels[rowOff + x] = darkLUT[q];
+    }
+  }
+  return image;
+}
+
+const backdropCache = new Map();
 
 function sizeBackdrop() {
   const ratio = window.innerHeight / Math.max(1, window.innerWidth);
   els.backdrop.width = 192;
   els.backdrop.height = Math.max(108, Math.min(180, Math.round(192 * ratio)));
+  backdropCache.clear();
   paintedTheme = '';
 }
 
@@ -1353,20 +1738,24 @@ function paintBackdrop(theme) {
   const ctx = canvas.getContext('2d', { alpha: false });
   const w = canvas.width;
   const h = canvas.height;
-  if (theme === 'ditherfield') {
-    paintDitherfield(ctx, w, h);
-  } else if (theme === 'ember') {
-    paintNoiseField(ctx, w, h, {
-      top: '130d09', bottom: '070505', accent: 'ff8a3d', cream: 'f7ede4', seed: 19,
-    });
-  } else if (theme === 'dark') {
-    paintNoiseField(ctx, w, h, {
-      top: '08101c', bottom: '03060b', accent: '5de4c7', cream: 'e8f4ff', seed: 47,
-    });
-  } else {
+  if (theme === 'retro95') {
     ctx.fillStyle = '#008080';
     ctx.fillRect(0, 0, w, h);
+    return;
   }
+  const key = `${theme}:${w}x${h}`;
+  let image = backdropCache.get(key);
+  if (!image) {
+    if (theme === 'ditherfield') {
+      image = renderDitherfieldImage(ctx, w, h);
+    } else if (theme === 'ember') {
+      image = renderEmberImage(ctx, w, h);
+    } else {
+      image = renderAuroraImage(ctx, w, h);
+    }
+    backdropCache.set(key, image);
+  }
+  ctx.putImageData(image, 0, 0);
 }
 
 let resizeTimer = 0;

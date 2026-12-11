@@ -31,6 +31,12 @@ type Plan struct {
 	Note string
 }
 
+// IsSelfTest reports whether the resolved plan is for potato's built-in
+// connection test with one TCP port and one UDP port.
+func (p Plan) IsSelfTest() bool {
+	return p.Invite.App == apps.SelfTest && len(p.TCP) == 1 && len(p.UDP) == 1
+}
+
 // ErrDamaged is a tagged invite whose ports were lost.
 var ErrDamaged = errors.New("damaged invite")
 
@@ -81,6 +87,14 @@ func Resolve(inv invite.Invite, tcpFlag, udpFlag string, set map[string]bool) (P
 		return p, fmt.Errorf("%w: this invite shares no ports. Ask the host for a fresh invite", ErrNoPorts)
 	}
 	if inv.App == "" || inv.App == apps.Custom {
+		return p, nil
+	}
+	if inv.App == apps.SelfTest {
+		if len(p.TCP) != 1 || len(p.UDP) != 1 {
+			p.Note = "these ports don't match a connection test's, so potato shows plain addresses"
+			return p, nil
+		}
+		p.Primary = p.TCP[0]
 		return p, nil
 	}
 	prof, ok := apps.Lookup(inv.App)
@@ -142,6 +156,8 @@ func (p Plan) AppLabel() string {
 		return p.Profile.Name
 	case p.Invite.App == apps.Custom:
 		return "custom ports"
+	case p.Invite.App == apps.SelfTest:
+		return "Connection test"
 	case p.Invite.App != "":
 		return p.Invite.App
 	case p.Invite.Tagged:
@@ -152,6 +168,9 @@ func (p Plan) AppLabel() string {
 
 // Then says what potato does once connected; "" for an untagged invite.
 func (p Plan) Then(bind netip.Addr) string {
+	if p.IsSelfTest() {
+		return fmt.Sprintf("run the built-in TCP/UDP check, or open http://%s/ in your browser", netip.AddrPortFrom(bind, p.Primary))
+	}
 	if p.Profile == nil {
 		if p.Invite.Tagged {
 			return "potato prints the addresses to point your app at"
@@ -219,6 +238,13 @@ type Access struct {
 // Access describes the friend's way in once the ports forward on bind. It
 // is empty when nothing is forwarded.
 func (p Plan) Access(bind netip.Addr) Access {
+	if p.IsSelfTest() {
+		return Access{
+			Label: "Test page (browser)",
+			Text:  fmt.Sprintf("http://%s/", netip.AddrPortFrom(bind, p.Primary)),
+			Help:  "Open in any browser to verify HTTP forwarding, or run the automated TCP + UDP check below.",
+		}
+	}
 	if p.Profile != nil {
 		addr := netip.AddrPortFrom(bind, p.Primary)
 		switch p.Profile.Action.Kind {

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -121,6 +122,31 @@ const scenarios = {
     apps,
     pendingFriends: [],
     friends: [],
+  },
+};
+
+scenarios['host-test'] = {
+  ...scenarios['host-rich'],
+  seq: 4,
+  hostRefusal: null,
+  host: { ...scenarios['host-rich'].host, message: 'connection test ready', selfTest: true, tcp: '23456', udp: '23456', target: '127.0.0.1' },
+};
+scenarios['join-test'] = {
+  ...scenarios['join-rich'],
+  seq: 5,
+  joinRefusal: null,
+  launchError: '',
+  join: {
+    ...scenarios['join-rich'].join,
+    launchApp: '',
+    selfTest: true,
+    accessLabel: 'Test page (browser)',
+    access: 'http://127.0.0.1:23456/',
+    path: 'relayed',
+    latencyMs: 87,
+    testResult: 'TCP/HTTP failed (timed out) · UDP 0/20 received',
+    testWarn: true,
+    testMetrics: { tcpOk: false, tcpMs: 0, udpSent: 20, udpReceived: 0, udpBigOk: false, udpAvgMs: 0, udpJitterMs: 0 },
   },
 };
 
@@ -539,7 +565,8 @@ func TestCompanionUIBrowser(t *testing.T) {
 
 	t.Run("LayoutAndThemes", func(t *testing.T) {
 		themes := []string{"ditherfield", "ember", "dark", "retro95"}
-		viewports := []struct{ w, h int }{{760, 800}, {560, 680}}
+		// The size the window opens at, a narrow tall one, and its smallest.
+		viewports := []struct{ w, h int }{{960, 700}, {760, 800}, {560, 620}}
 
 		for _, theme := range themes {
 			for _, vp := range viewports {
@@ -598,6 +625,29 @@ func TestCompanionUIBrowser(t *testing.T) {
 					assertNoReportIssues(t, name+"/join-rich", rep)
 					if errs := b.takeErrors(); len(errs) > 0 {
 						t.Errorf("%s/join-rich runtime errors: %v", name, errs)
+					}
+
+					// 4. The connection test: hosting one, and joining one that failed.
+					for _, sc := range []struct {
+						name string
+						show []string
+					}{
+						{"host-test", []string{"#hostTestBadge", "#friendsList .friend-row", "#pendingFriends .friend-row"}},
+						{"join-test", []string{"#runSelfTest", "#testBadge", "#testMetrics .metric-chip", "#testSummary", "#joinPathBadge"}},
+					} {
+						b.navigate(t, fmt.Sprintf("%s/?theme=%s&scenario=%s", srv.URL, theme, sc.name))
+						if sc.name == "join-test" {
+							// Not hidden behind the preview's 150 ms.
+							b.eval(t, `new Promise((r) => setTimeout(r, 220))`, nil)
+						}
+						label := name + "/" + sc.name
+						mustShow(t, b, label, theme, sc.show...)
+						rep = uiAuditReport{}
+						b.eval(t, uiAuditExpr, &rep)
+						assertNoReportIssues(t, label, rep)
+						if errs := b.takeErrors(); len(errs) > 0 {
+							t.Errorf("%s runtime errors: %v", label, errs)
+						}
 					}
 				})
 			}
@@ -734,7 +784,8 @@ func TestCompanionUIBrowser(t *testing.T) {
 		t.Run("PendingFriendsPreservesFocusAcrossTicks", func(t *testing.T) {
 			b.navigate(t, fmt.Sprintf("%s/?theme=ditherfield&scenario=host-rich", srv.URL))
 			var sameNode bool
-			b.eval(t, `(() => {
+			b.eval(t, `(async () => {
+				await new Promise((r) => setTimeout(r, 1200)); // new requests take no clicks at first
 				const btn = document.querySelector('#pendingFriends button');
 				if (!btn) throw new Error('missing pending friend button');
 				btn.focus();
@@ -751,6 +802,60 @@ func TestCompanionUIBrowser(t *testing.T) {
 			}
 			if errs := b.takeErrors(); len(errs) > 0 {
 				t.Errorf("runtime errors: %v", errs)
+			}
+		})
+
+		// A request that appears where another button was doesn't take a
+		// click meant for that button; one already there still does.
+		t.Run("NewRequestWaitsBeforeItCanBeAllowed", func(t *testing.T) {
+			b.navigate(t, fmt.Sprintf("%s/?theme=ditherfield&scenario=host-rich", srv.URL))
+			var res struct {
+				OldReady   bool `json:"oldReady"`
+				OldStays   bool `json:"oldStays"`
+				NewWaits   bool `json:"newWaits"`
+				MovedWaits bool `json:"movedWaits"`
+				LaterReady bool `json:"laterReady"`
+				Approved   int  `json:"approved"`
+			}
+			b.eval(t, `(async () => {
+				const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+				const allow = (i) => document.querySelectorAll('#pendingFriends .friend-row')[i].querySelector('button');
+				const pend = (ids) => {
+					const st = window.__test.getState();
+					window.__test.emitState({ ...st, seq: st.seq + 1, pendingFriends: ids });
+				};
+				const before = window.__test.getState().pendingFriends;
+				await wait(1200);
+				const oldReady = !allow(0).disabled;
+				pend([...before, 'ffffffffff']);
+				const oldStays = !allow(0).disabled;
+				const newWaits = allow(2).disabled;
+				allow(2).click();
+				pend([...before.slice(1), 'ffffffffff']);
+				const movedWaits = allow(0).disabled;
+				allow(0).click();
+				await wait(1200);
+				const laterReady = !allow(0).disabled && !allow(1).disabled;
+				const approved = window.__test.calls.filter((c) => c.method === 'ApproveFriend').length;
+				return { oldReady, oldStays, newWaits, movedWaits, laterReady, approved };
+			})()`, &res)
+			if !res.OldReady || !res.OldStays || !res.NewWaits || !res.MovedWaits || !res.LaterReady || res.Approved != 0 {
+				t.Fatalf("new requests: %+v", res)
+			}
+		})
+
+		t.Run("HostConsoleHistoryKeepsTheDraft", func(t *testing.T) {
+			b.navigate(t, fmt.Sprintf("%s/?theme=ditherfield&scenario=host-rich", srv.URL))
+			var got []string
+			b.eval(t, `(() => {
+				const box = document.getElementById('hostCommand');
+				const key = (k, o = {}) => { box.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...o })); return box.value; };
+				for (const c of ['list', 'help']) { box.value = c; key('Enter'); }
+				box.value = 'kick al';
+				return [key('ArrowUp', { isComposing: true }), key('ArrowUp'), key('ArrowUp'), key('ArrowUp'), key('ArrowDown'), key('ArrowDown')];
+			})()`, &got)
+			if want := []string{"kick al", "help", "list", "list", "help", "kick al"}; !slices.Equal(got, want) {
+				t.Errorf("console showed %q, want %q", got, want)
 			}
 		})
 	})

@@ -33,6 +33,9 @@ var catalogFS embed.FS
 // profile: friends see the concrete addresses.
 const Custom = "custom"
 
+// SelfTest is the reserved app ID for potato's built-in connection test.
+const SelfTest = "selftest"
+
 // Action kinds: what a friend's potato does once the tunnel is ready.
 const (
 	// ActionSPT adds the host to the SPT launcher's server list.
@@ -336,8 +339,8 @@ func (p Profile) validate() error {
 	switch {
 	case !ValidID(p.ID):
 		return fmt.Errorf("invalid id %q", p.ID)
-	case p.ID == Custom:
-		return fmt.Errorf("id %q is reserved for hand-picked ports", Custom)
+	case p.ID == Custom || p.ID == SelfTest:
+		return fmt.Errorf("id %q is reserved", p.ID)
 	case strings.TrimSpace(p.Name) == "" || strings.TrimSpace(p.Edition) == "":
 		return errors.New("name and edition are required")
 	case strings.TrimSpace(p.Host) == "" || strings.TrimSpace(p.Friend) == "":
