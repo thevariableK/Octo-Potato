@@ -14,9 +14,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -79,14 +81,9 @@ type Server struct {
 // StartServer binds loopback TCP and UDP listeners on ephemeral ports and starts
 // serving the connection test endpoints.
 func StartServer() (*Server, error) {
-	tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	tcpLn, udpConn, err := listen()
 	if err != nil {
-		return nil, fmt.Errorf("selftest tcp listen: %w", err)
-	}
-	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		tcpLn.Close()
-		return nil, fmt.Errorf("selftest udp listen: %w", err)
+		return nil, err
 	}
 
 	s := &Server{
@@ -126,6 +123,7 @@ func StartServer() (*Server, error) {
 	s.httpSrv = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    4096,
 	}
@@ -140,6 +138,40 @@ func StartServer() (*Server, error) {
 		s.serveUDP()
 	}()
 	return s, nil
+}
+
+// The ports a test prefers. A friend's potato must be able to open the same
+// numbers, so they stay below the ranges Windows (49152 up) and Linux (32768
+// up) hand out to other programs and Windows reserves blocks of.
+const (
+	portBase  = 20000
+	portCount = 10000
+	portTries = 20
+)
+
+// listen opens the server's TCP and UDP sockets on one port number from the
+// preferred range, or on any ports if none it tries is free.
+func listen() (net.Listener, *net.UDPConn, error) {
+	var lastErr error
+	for try := range portTries + 1 {
+		port := 0
+		if try < portTries {
+			port = portBase + rand.IntN(portCount)
+		}
+		tcpLn, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			lastErr = fmt.Errorf("selftest tcp listen: %w", err)
+			continue
+		}
+		udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+		if err != nil {
+			tcpLn.Close()
+			lastErr = fmt.Errorf("selftest udp listen: %w", err)
+			continue
+		}
+		return tcpLn, udpConn, nil
+	}
+	return nil, nil, lastErr
 }
 
 // TCPPort returns the loopback TCP port the HTTP server listens on.
@@ -184,8 +216,14 @@ func (s *Server) serveUDP() {
 	count := 0
 	for {
 		n, src, err := s.udpConn.ReadFromUDPAddrPort(buf)
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return
+		}
+		if err != nil {
+			// Windows reports a datagram too big for buf, or a friend's
+			// flow that went away, as an error: the socket still works.
+			time.Sleep(time.Millisecond)
+			continue
 		}
 		now := time.Now()
 		if now.Sub(windowStart) >= time.Second {
@@ -238,10 +276,10 @@ type Result struct {
 	UDPError    string
 }
 
-// OK reports whether TCP/HTTP succeeded and all UDP packets (including 1000B
-// payloads) came back intact.
+// OK reports whether TCP/HTTP succeeded and the whole UDP burst (including
+// 1000B payloads) was sent and came back intact.
 func (r Result) OK() bool {
-	return r.TCPOK && r.UDPSent > 0 && r.UDPReceived == r.UDPSent && r.UDPBigOK
+	return r.TCPOK && r.UDPSent == totalBurst && r.UDPReceived == r.UDPSent && r.UDPBigOK
 }
 
 // Summary formats r as a single-line human-readable check result.
@@ -290,9 +328,14 @@ func probeTCP(ctx context.Context, addr netip.AddrPort) (ok bool, ms int64, errT
 	client := &http.Client{
 		Timeout: 4 * time.Second,
 		Transport: &http.Transport{
-			Proxy:             nil,
-			DisableKeepAlives: true,
+			Proxy:                  nil,
+			DisableKeepAlives:      true,
+			MaxResponseHeaderBytes: 16 << 10,
 		},
+		// The answer comes from whoever sent the invite. Following a
+		// redirect would let them have this PC fetch any address it can
+		// reach, such as its router.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr.String()+"/ping", nil)
 	if err != nil {
@@ -319,7 +362,9 @@ func probeUDP(ctx context.Context, addr netip.AddrPort) (sent, received int, big
 	if !addr.IsValid() {
 		return 0, 0, false, 0, 0, "invalid UDP address"
 	}
-	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	// Connected, so it sends from whichever address reaches addr and hears
+	// nobody else.
+	conn, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(addr))
 	if err != nil {
 		return 0, 0, false, 0, 0, conciseErr(err)
 	}
@@ -328,14 +373,20 @@ func probeUDP(ctx context.Context, addr netip.AddrPort) (sent, received int, big
 	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopClose()
 
-	wantLen := make([]int, totalBurst)
+	packets := make([][]byte, totalBurst)
 	sentAt := make([]time.Time, totalBurst)
 	for i := range totalBurst {
-		if i < smallCount {
-			wantLen[i] = smallSize
-		} else {
-			wantLen[i] = bigSize
+		size := smallSize
+		if i >= smallCount {
+			size = bigSize
 		}
+		pkt := make([]byte, size)
+		copy(pkt, udpMagic)
+		binary.BigEndian.PutUint32(pkt[len(udpMagic):], uint32(i))
+		for j := len(udpMagic) + 4; j < len(pkt); j++ {
+			pkt[j] = byte(j ^ i)
+		}
+		packets[i] = pkt
 	}
 
 	var (
@@ -351,24 +402,28 @@ func probeUDP(ctx context.Context, addr netip.AddrPort) (sent, received int, big
 		defer close(doneRecv)
 		buf := make([]byte, 2048)
 		for {
-			n, _, rerr := conn.ReadFromUDPAddrPort(buf)
+			n, rerr := conn.Read(buf)
 			if rerr != nil {
+				var ne net.Error
+				if errors.Is(rerr, net.ErrClosed) || errors.As(rerr, &ne) && ne.Timeout() {
+					return
+				}
+				// A packet nothing took can come back as an error
+				// (refused); later ones may still be answered.
 				mu.Lock()
-				if readErr == "" && !errors.Is(rerr, net.ErrClosed) {
-					var ne net.Error
-					if !errors.As(rerr, &ne) || !ne.Timeout() {
-						readErr = conciseErr(rerr)
-					}
+				if readErr == "" {
+					readErr = conciseErr(rerr)
 				}
 				mu.Unlock()
-				return
+				time.Sleep(time.Millisecond)
+				continue
 			}
 			now := time.Now()
 			if n < len(udpMagic)+4 || string(buf[:len(udpMagic)]) != udpMagic {
 				continue
 			}
-			seq := int(binary.BigEndian.Uint32(buf[len(udpMagic) : len(udpMagic)+4]))
-			if seq < 0 || seq >= totalBurst || n != wantLen[seq] {
+			seq := binary.BigEndian.Uint32(buf[len(udpMagic):])
+			if seq >= totalBurst || !bytes.Equal(buf[:n], packets[seq]) {
 				continue
 			}
 			mu.Lock()
@@ -376,7 +431,7 @@ func probeUDP(ctx context.Context, addr netip.AddrPort) (sent, received int, big
 				seen[seq] = true
 				rtts = append(rtts, now.Sub(sentAt[seq]))
 				received++
-				if wantLen[seq] == bigSize {
+				if n == bigSize {
 					bigOK = true
 				}
 				if received == totalBurst {
@@ -393,18 +448,11 @@ func probeUDP(ctx context.Context, addr netip.AddrPort) (sent, received int, big
 		if ctx.Err() != nil {
 			break
 		}
-		pkt := make([]byte, wantLen[i])
-		copy(pkt, udpMagic)
-		binary.BigEndian.PutUint32(pkt[len(udpMagic):len(udpMagic)+4], uint32(i))
-		for j := len(udpMagic) + 4; j < len(pkt); j++ {
-			pkt[j] = byte(j ^ i)
-		}
-
 		mu.Lock()
 		sentAt[i] = time.Now()
 		mu.Unlock()
 		sent++
-		if _, werr := conn.WriteToUDPAddrPort(pkt, addr); werr != nil && writeErr == "" {
+		if _, werr := conn.Write(packets[i]); werr != nil && writeErr == "" {
 			writeErr = conciseErr(werr)
 		}
 		if i+1 < totalBurst {
@@ -459,10 +507,19 @@ func probeUDP(ctx context.Context, addr netip.AddrPort) (sent, received int, big
 	return sent, received, bigOK, avgMs, jitterMs, errText
 }
 
+// conciseErr is err without the addresses and URLs net and net/http add:
+// results name none.
 func conciseErr(err error) string {
 	var oe *net.OpError
 	if errors.As(err, &oe) && oe.Err != nil {
 		return strings.TrimSpace(oe.Err.Error())
 	}
-	return strings.TrimSpace(bytes.NewBufferString(err.Error()).String())
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		if ue.Timeout() {
+			return "timed out"
+		}
+		err = ue.Err
+	}
+	return strings.TrimSpace(err.Error())
 }

@@ -268,7 +268,10 @@ running it) or empty (no such friend, a name in use, an approval that couldn't
 be saved). A command potato has read is answered before `stopped`; one
 written once potato is stopping may get no answer, and a JSON line without an
 `id` is ignored. A plain line still runs as typed, answered on stderr. `potato
-join -events json` takes one command the same way, `launch`, which starts the
+join -events json` takes two commands the same way. `test` runs `-test`'s check
+on a `-selftest` invite: a `test` event with the result comes before the `ack`,
+whose error codes are `test-unavailable` (another kind of invite),
+`test-running` and `not-ready`. `launch` starts the
 invite's app once the ports forward (see **Starting the game for you**). Its
 `ack` error codes are `launch-unset` (no program set), `launch-unavailable`
 (not an app potato can start), `not-ready` (before `forwarding`),
@@ -379,9 +382,10 @@ handling, invite/address copy buttons, a visible signal log, clickable
 approve/deny actions for pending friends, a Windows notification when a
 friend asks to join while the window isn't in front, a tray icon that keeps
 the window out of the taskbar while minimized with a share or join running,
-a friends list with kick, allow and rename, a host-console command box, a redacted field-test report to save
-from the log, a built-in **Test connection** / **Run connection test** probe, and four themes (Ditherfield Sunset, Ember Glass, Dark Glass,
-Retro 95).
+a friends list with kick, allow and rename, a host-console command box, a
+redacted field-test report to save from the log, a connection test (**Test
+connection** on the host's side, **Run connection test** on the friend's), and
+four themes (Ditherfield Sunset, Ember Glass, Dark Glass, Retro 95).
 
 Build both executables into the same directory:
 
@@ -455,14 +459,14 @@ becomes tested once a cross-network field test passes.
 - `-launch` (join) starts the invite's app once the ports forward, with the
   program `potato launch set` gave it. With `-events json`, a program can ask
   for the same with the `launch` command (see below).
-- `-selftest` (host) starts an ephemeral HTTP test page and UDP echo server
-  on loopback (`app=selftest`, open to anyone holding the invite) without
-  saving a share or touching existing host keys or approved friends. Useful for
-  verifying TCP, UDP, and direct vs relayed connectivity before a real session.
-- `-test` (join) runs the automated HTTP `/ping` and 20-packet UDP echo check
-  as soon as a `-selftest` invite begins forwarding, then leaves the tunnel
-  open so you can also visit the browser test page or type `test` to re-run
-  (or send `test` over `-events json` stdin).
+- `-selftest` (host) shares a built-in test page and UDP echo server instead
+  of a game, to check TCP, UDP and whether the path is direct or relayed
+  before a real session. Its invite works only until potato exits, and it
+  saves nothing: your shares, invites and approved friends stay as they are.
+  You approve each friend as usual (`-open` skips that).
+- `-test` (join) checks a `-selftest` invite once its ports forward: one HTTP
+  request and 20 UDP packets there and back. The tunnel then stays open, so
+  you can also open the test page in a browser.
 - `-v` turns on tunnel logging.
 
 Only the shared ports are reachable through the tunnel: tailcat's packet filter

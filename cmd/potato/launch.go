@@ -377,6 +377,13 @@ func (g *gameLaunch) command(line string, tester *joinTester) (a answer, ended e
 	return answer{err: fmt.Errorf("unknown command %q; type help", f[0]), code: codeUnknownCommand}, nil, nil
 }
 
+// isTestCommand reports whether a stdin line asks for the connection test.
+func isTestCommand(line string) bool {
+	cmd, ok := parseCommand(line)
+	f := strings.Fields(cmd.Line)
+	return ok && len(f) > 0 && strings.EqualFold(f[0], "test")
+}
+
 // runJoinCommand runs one stdin line of `potato join -events json`. A
 // command with an ID is answered by an ack event; one without is
 // answered on w.

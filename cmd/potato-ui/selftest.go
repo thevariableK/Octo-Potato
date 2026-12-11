@@ -49,6 +49,8 @@ func (s *PotatoService) RunSelfTest(run int64) error {
 	s.testRun = run
 	s.state.TestBusy = true
 	s.state.TestError = ""
+	// The last result isn't this run's, which may fail without one.
+	s.state.Join.TestResult, s.state.Join.TestWarn, s.state.Join.TestMetrics = "", false, nil
 	state := s.snapshotLocked()
 	s.mu.Unlock()
 	s.emit(state)

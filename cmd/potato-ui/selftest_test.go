@@ -192,10 +192,28 @@ func TestRunSelfTestErrorsAndNonSelfTestInvite(t *testing.T) {
 	r.answerJoin(func(line string) *stream.Ack {
 		return &stream.Ack{Error: &stream.Error{Code: "test-running", Message: "a connection test is already running"}}
 	})
+	r.joinEvent(&stream.TestResult{Type: stream.TypeTest, Summary: "earlier pass", OK: true})
 	if err := s.RunSelfTest(run); err == nil {
 		t.Fatal("expected ack error")
 	}
+	// The earlier pass isn't this run's result.
+	if j := s.State().Join; j.TestResult != "" || j.TestMetrics != nil {
+		t.Errorf("a test that failed to run still shows %+v", j)
+	}
 	if st := s.State(); st.TestBusy || st.TestError != "a connection test is already running" {
 		t.Fatalf("unexpected error state: busy=%v err=%q", st.TestBusy, st.TestError)
+	}
+	// A potato.exe from before connection tests can still join one.
+	r.answerJoin(func(line string) *stream.Ack {
+		return &stream.Ack{Error: &stream.Error{Code: "unknown-command", Message: `unknown command "test"; type help`}}
+	})
+	if err := s.RunSelfTest(run); err == nil || !strings.Contains(err.Error(), "too old") {
+		t.Errorf("an older potato.exe: %v", err)
+	}
+	// A lost connection's result says nothing about the next one.
+	r.joinEvent(&stream.TestResult{Type: stream.TypeTest, Summary: "earlier pass", OK: true})
+	r.joinEvent(&stream.Connection{Type: stream.TypeConnection, State: stream.StateLost})
+	if j := s.State().Join; j.TestResult != "" {
+		t.Errorf("a lost connection still shows %q", j.TestResult)
 	}
 }

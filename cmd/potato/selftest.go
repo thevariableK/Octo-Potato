@@ -28,7 +28,8 @@ var testRelayRegion *tailcfg.DERPRegion
 
 // prepareSelfTestHost starts potato's built-in loopback HTTP + UDP test target
 // and returns an ephemeral, lock-free hostSetup for it. Nothing is written to
-// the host's config folder.
+// the host's config folder. Friends need approving as on any share, unless
+// open says otherwise; approvals last until potato exits.
 func prepareSelfTestHost(open bool, set map[string]bool) (*hostSetup, *selftest.Server, error) {
 	for _, conflict := range []string{
 		"share", "app", "tcp", "udp", "target", "backend",
@@ -133,9 +134,12 @@ func (t *joinTester) run() answer {
 	pctx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
 	res := selftest.RunProbe(pctx, tcpAddr, udpAddr)
 	cancel()
+	if baseCtx.Err() != nil {
+		// Cut short by join ending: that says nothing about the tunnel.
+		return answer{err: errors.New("potato is stopping"), code: codeStopping}
+	}
 
 	summary := res.Summary()
-	log.Printf("connection test: %s", summary)
 	t.ev.emit(stream.TestResult{
 		Type:        stream.TypeTest,
 		TCPOK:       res.TCPOK,
@@ -150,5 +154,5 @@ func (t *joinTester) run() answer {
 		Summary:     summary,
 		OK:          res.OK(),
 	})
-	return answer{text: summary}
+	return answer{text: "connection test: " + summary}
 }

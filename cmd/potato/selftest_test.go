@@ -21,7 +21,10 @@ import (
 
 func TestSelfTestHostFlagConflicts(t *testing.T) {
 	useConfigDir(t)
-	for _, flagName := range []string{"share", "app", "tcp", "udp", "target", "key-file", "create-only"} {
+	for _, flagName := range []string{
+		"share", "app", "tcp", "udp", "target", "backend",
+		"key-file", "friends", "new", "restore", "keep-guests", "create-only",
+	} {
 		_, _, err := prepareSelfTestHost(false, map[string]bool{flagName: true})
 		if err == nil || !strings.Contains(err.Error(), "-"+flagName) {
 			t.Errorf("flag %s: err = %v", flagName, err)
@@ -63,9 +66,10 @@ func TestSelfTestEndToEnd(t *testing.T) {
 	testRelayRegion = dm.Regions[1]
 	t.Cleanup(func() { testRelayRegion = prev })
 
-	host := startEvents(t, runHost, "-selftest")
+	host := startEvents(t, runHost, "-selftest", "-copy=false")
 	hosting := host.next(t, "hosting", nil)
-	if hosting["app"] != apps.SelfTest || hosting["share"] != "" || hosting["lasting"] != false {
+	// Friends need approving, as on any share.
+	if hosting["app"] != apps.SelfTest || hosting["share"] != "" || hosting["lasting"] != false || hosting["open"] != false {
 		t.Fatalf("hosting = %v", hosting)
 	}
 	link, _ := hosting["invite"].(string)
@@ -125,19 +129,30 @@ func TestSelfTestEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected status page: code=%d cache=%q body=%q", resp.StatusCode, resp.Header.Get("Cache-Control"), string(body))
 	}
 
-	// Clean shutdown of both sides.
+	// Stopping doesn't wait for a running test: the companion kills a
+	// potato that takes more than 3 seconds. The host is gone, so the test
+	// would run until it times out.
+	host.stdin.Close()
+	if err := <-host.done; err != nil {
+		t.Fatalf("host exit: %v", err)
+	}
+	fmt.Fprintln(join.stdin, `{"id":"t2","line":"test"}`)
+	time.Sleep(300 * time.Millisecond)
+	closed := time.Now()
 	join.stdin.Close()
 	if err := <-join.done; err != nil {
 		t.Fatalf("join exit: %v", err)
+	}
+	if took := time.Since(closed); took > 2500*time.Millisecond {
+		t.Errorf("join took %v to stop during a test", took)
 	}
 	joinRest := join.rest(t)
 	if !slices.ContainsFunc(joinRest, func(m map[string]any) bool { return m["type"] == "stopped" && m["error"] == nil }) {
 		t.Errorf("join didn't stop cleanly: %v", joinRest)
 	}
 
-	host.stdin.Close()
-	if err := <-host.done; err != nil {
-		t.Fatalf("host exit: %v", err)
+	if slices.ContainsFunc(joinRest, func(m map[string]any) bool { return m["type"] == "test" }) {
+		t.Errorf("a test cut short by stopping reported a result: %v", joinRest)
 	}
 	hostRest := host.rest(t)
 	if !slices.ContainsFunc(hostRest, func(m map[string]any) bool { return m["type"] == "stopped" && m["error"] == nil }) {

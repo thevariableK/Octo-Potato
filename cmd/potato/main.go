@@ -614,7 +614,7 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	udpStats := fs.Bool("udp-stats", false, "log a UDP summary every minute, including healthy and idle ones (for field tests)")
 	verbose := fs.Bool("v", false, "verbose tunnel logging")
 	launchFlag := fs.Bool("launch", false, "start the invite's app once the ports forward (`potato launch` sets which program); closing it ends the join")
-	testFlag := fs.Bool("test", false, "run the built-in TCP and UDP check once a connection-test invite forwards")
+	testFlag := fs.Bool("test", false, "run the built-in TCP and UDP check once a connection-test invite (`potato host -selftest`) forwards")
 	eventsFlag := fs.String("events", "", "json: write events for programs to stdout, one per line, and everything else to stderr; closing stdin stops")
 	fs.Parse(args)
 	jsonEvents, err := eventsMode(*eventsFlag)
@@ -663,19 +663,30 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 		// Commands run one at a time, and none once join is ending: an
 		// answer must not follow the stopped event. Join waits here for
 		// a command that is running.
-		var cmdMu sync.Mutex
+		// A connection test takes seconds, so it runs beside the reader,
+		// which must notice stdin closing; join cancels it on the way out.
+		var (
+			cmdMu sync.Mutex
+			tests sync.WaitGroup
+		)
 		ending := false
 		defer func() {
 			cmdMu.Lock()
 			ending = true
 			cmdMu.Unlock()
+			stop()
+			tests.Wait()
 		}()
 		go func() {
 			sc := bufio.NewScanner(in)
 			for sc.Scan() {
 				cmdMu.Lock()
-				if !ending {
-					runJoinCommand(sc.Text(), game, tester, ev, out)
+				switch line := sc.Text(); {
+				case ending:
+				case isTestCommand(line):
+					tests.Go(func() { runJoinCommand(line, game, tester, ev, out) })
+				default:
+					runJoinCommand(line, game, tester, ev, out)
 				}
 				cmdMu.Unlock()
 			}
@@ -848,8 +859,9 @@ func runJoinIO(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	// and only then close the tunnel, so nothing swaps in a new client
 	// after the close.
 	defer func() {
-		// No launch once the ports start closing.
+		// No launch or test once the ports start closing.
 		game.close()
+		tester.close()
 		cancel()
 		wg.Wait()
 		sess.Close()

@@ -826,7 +826,6 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 	s.hostID = 0
 	s.hostCancel = nil
 	s.hostProc = nil
-	wasSelfTest := s.hostRunSelfTest
 	s.hostRunSelfTest = false
 	close(s.hostDone)
 	s.state.PendingFriends, s.state.Friends = []string{}, []FriendRow{}
@@ -859,9 +858,9 @@ func (s *PotatoService) finishHost(id int64, stopped bool, err error) {
 	state := s.snapshotLocked()
 	s.mu.Unlock()
 	s.emit(state)
-	if !wasSelfTest {
-		s.refreshSharesLater()
-	}
+	// After a connection test too: a share created just before it may
+	// still be waiting for a listing to select it.
+	s.refreshSharesLater()
 }
 
 // StopHost stops host run run, the one the window showed when Stop was
@@ -1131,6 +1130,7 @@ func (s *PotatoService) handleJoinEvent(id int64, plan joinplan.Plan, ev any) {
 				// The last report is about a link that's gone; the
 				// next says how the new one does.
 				j.Quality, j.QualityWarn, j.Path, j.LatencyMs = "", false, "", 0
+				j.TestResult, j.TestWarn, j.TestMetrics = "", false, nil
 			}
 		}
 	case *stream.Quality:

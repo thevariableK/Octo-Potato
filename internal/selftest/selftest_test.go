@@ -5,9 +5,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -37,6 +39,9 @@ func TestStartServerAndRunProbe(t *testing.T) {
 	res := RunProbe(ctx, tcpAddr, udpAddr)
 	if !res.OK() {
 		t.Fatalf("RunProbe not OK: %+v (%s)", res, res.Summary())
+	}
+	if srv.TCPPort() != srv.UDPPort() || srv.TCPPort() < portBase || srv.TCPPort() >= portBase+portCount {
+		t.Errorf("ports TCP %d, UDP %d: want one number from the preferred range", srv.TCPPort(), srv.UDPPort())
 	}
 	if !res.TCPOK || res.UDPSent != totalBurst || res.UDPReceived != totalBurst || !res.UDPBigOK {
 		t.Fatalf("unexpected probe result: %+v", res)
@@ -132,6 +137,97 @@ func TestUDPIgnoresStrayAndOversizePackets(t *testing.T) {
 	buf := make([]byte, 2048)
 	if n, err := c.Read(buf); err == nil {
 		t.Fatalf("server echoed invalid packet (%d bytes)", n)
+	}
+}
+
+// The server answering comes from an invite, so a redirect is not followed:
+// it could name anything the friend's PC can reach.
+func TestProbeDoesNotFollowRedirects(t *testing.T) {
+	var hits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		io.WriteString(w, pingBody)
+	}))
+	defer target.Close()
+	host := httptest.NewServer(http.RedirectHandler(target.URL+"/reboot", http.StatusFound))
+	defer host.Close()
+
+	ok, _, msg := probeTCP(t.Context(), netip.MustParseAddrPort(host.Listener.Addr().String()))
+	if ok || hits.Load() != 0 {
+		t.Fatalf("ok %v, redirect target got %d requests", ok, hits.Load())
+	}
+	if !strings.Contains(msg, "302") {
+		t.Errorf("error %q doesn't say what came back", msg)
+	}
+}
+
+// Results name no addresses: not in errors either.
+func TestProbeErrorsNameNoAddress(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	ok, _, msg := probeTCP(t.Context(), netip.MustParseAddrPort(ln.Addr().String()))
+	if ok || msg == "" || strings.Contains(msg, "127.0.0.1") || strings.Contains(msg, "http") {
+		t.Fatalf("ok %v, error %q", ok, msg)
+	}
+}
+
+// A test stopped partway is not a pass, even if what it sent came back.
+func TestPartialBurstIsNotOK(t *testing.T) {
+	r := Result{TCPOK: true, UDPSent: totalBurst - 4, UDPReceived: totalBurst - 4, UDPBigOK: true}
+	if r.OK() {
+		t.Error("a partial burst counts as a pass")
+	}
+	// An answer must match what was sent, not just its length.
+	echo, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, src, err := echo.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				return
+			}
+			buf[n-1] ^= 0xff
+			echo.WriteToUDPAddrPort(buf[:n], src)
+		}
+	}()
+	sent, received, _, _, _, _ := probeUDP(t.Context(), netip.MustParseAddrPort(echo.LocalAddr().String()))
+	if sent != totalBurst || received != 0 {
+		t.Errorf("sent %d, accepted %d corrupted answers", sent, received)
+	}
+}
+
+// One datagram too big for the server's buffer doesn't end it.
+func TestUDPServerSurvivesHugePacket(t *testing.T) {
+	srv, err := StartServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	addr := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), srv.UDPPort())
+	c, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Write(make([]byte, 4096))
+	c.Close()
+	if _, received, _, _, _, msg := probeUDP(t.Context(), addr); received != totalBurst {
+		t.Errorf("%d of %d came back after it (%s)", received, totalBurst, msg)
 	}
 }
 
