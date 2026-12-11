@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -116,6 +117,9 @@ func startCDPBrowser(t *testing.T) *cdpBrowser {
 	t.Helper()
 	exe := findBrowser()
 	if exe == "" {
+		if os.Getenv("POTATO_TEST_BROWSER") != "" {
+			t.Fatal("POTATO_TEST_BROWSER doesn't name a file")
+		}
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
 			t.Fatal("no Chromium/Edge browser found on CI runner")
 		}
@@ -135,17 +139,32 @@ func startCDPBrowser(t *testing.T) *cdpBrowser {
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-background-networking",
+		"--disable-component-update",
+		// The pages are served from 127.0.0.1; nothing else resolves, so
+		// the browser's own services aren't contacted either.
+		"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
 		"--disable-extensions",
 		"--disable-sync",
 		"--disable-default-apps",
 		"--mute-audio",
 	}
 	if runtime.GOOS == "linux" {
-		args = append(args, "--no-sandbox", "--disable-dev-shm-usage")
+		args = append(args, "--disable-dev-shm-usage")
+		// CI's runners don't allow the sandbox. It loads only our own page.
+		if os.Getenv("GITHUB_ACTIONS") == "true" || os.Geteuid() == 0 {
+			args = append(args, "--no-sandbox")
+		}
 	}
 	args = append(args, "about:blank")
 
 	cmd := exec.Command(exe, args...)
+	// Windows can set __COMPAT_LAYER for programs started from some others,
+	// and Edge then starts itself again without it and exits, leaving a
+	// browser this test neither talks to nor stops.
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return strings.EqualFold(name, "__COMPAT_LAYER")
+	})
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		_ = os.RemoveAll(userDataDir)
@@ -155,6 +174,10 @@ func startCDPBrowser(t *testing.T) *cdpBrowser {
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(userDataDir)
 		t.Fatalf("starting browser %s: %v", filepath.Base(exe), err)
+	}
+	// On Windows, it ends with the test even if the test is killed.
+	if err := tieToCompanion(cmd); err != nil {
+		t.Logf("the browser may outlive a killed test: %v", err)
 	}
 
 	b := &cdpBrowser{
@@ -521,8 +544,9 @@ func (b *cdpBrowser) close() {
 		}
 	}
 	if b.userDataDir != "" {
-		// Windows Edge child processes can briefly hold files open after exit.
-		for range 10 {
+		// The browser's child processes can hold files open for a while
+		// after it exits.
+		for range 50 {
 			if err := os.RemoveAll(b.userDataDir); err == nil {
 				break
 			}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -235,6 +236,11 @@ const uiAuditExpr = `(() => {
     return r.width > 0 && r.height > 0;
   };
   const px = (v) => parseFloat(v) || 0;
+  // Colors mid-transition aren't anyone's choice: take the final ones.
+  document.body.getBoundingClientRect();
+  for (const a of document.getAnimations()) {
+    try { a.finish(); } catch { a.cancel(); }
+  }
 
   // Color parsing + alpha compositing for WCAG AA contrast checks.
   const parseColor = (str) => {
@@ -272,16 +278,29 @@ const uiAuditExpr = `(() => {
     return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
   };
   const bodyBg = parseColor(getComputedStyle(document.body).backgroundColor) || { r: 9, g: 7, b: 10, a: 1 };
-  const effectiveBg = (el) => {
+  // The colors an element's text may have behind it: one, or one for each
+  // end of the gradients under it.
+  const effectiveBgs = (el) => {
     const chain = [];
     for (let cur = el; cur; cur = cur.parentElement) chain.push(cur);
-    let acc = bodyBg;
+    let accs = [bodyBg];
     for (let i = chain.length - 1; i >= 0; i--) {
       const cs = getComputedStyle(chain[i]);
       const bg = parseColor(cs.backgroundColor);
-      if (bg && bg.a > 0) acc = over(bg, acc);
+      if (bg && bg.a > 0) accs = accs.map((acc) => over(bg, acc));
+      if (!cs.backgroundImage.includes('gradient')) continue;
+      const stops = (cs.backgroundImage.match(/rgba?\([^)]+\)|color\([^)]+\)/g) || []).map(parseColor).filter(Boolean);
+      if (stops.length === 0) continue;
+      const next = new Map();
+      for (const acc of accs) {
+        for (const stop of stops) {
+          const c = over(stop, acc);
+          next.set([c.r, c.g, c.b].map(Math.round).join(), c);
+        }
+      }
+      accs = [...next.values()];
     }
-    return acc;
+    return accs;
   };
 
   // 1. Horizontal overflow checks.
@@ -435,25 +454,26 @@ const uiAuditExpr = `(() => {
   }
 
   // 7. WCAG AA contrast (>= 4.5:1) on key visible text controls & micro-labels.
-  for (const sel of ['.panel-label', '.detail span', '.copy', '.warning-bar', '.warning-text', '.friend-status.blocked', '.invite-preview .note', 'button.primary']) {
-    for (const el of document.querySelectorAll(sel)) {
-      if (!isVisible(el) || !el.textContent.trim()) continue;
-      if (el.tagName === 'BUTTON' && el.disabled) continue;
+  // It can't see the backdrop drawn behind translucent panels.
+  const seen = new Set();
+  const ownText = (el) => Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim());
+  for (const el of document.querySelectorAll('body *')) {
+    if (['SCRIPT', 'STYLE', 'OPTION'].includes(el.tagName) || el.disabled) continue;
+    if (!isVisible(el) || !(ownText(el) || (['INPUT', 'TEXTAREA'].includes(el.tagName) && el.value))) continue;
+    {
+      const sel = el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + Array.from(el.classList).map((c) => '.' + c).join('');
       const cs = getComputedStyle(el);
       const fg = parseColor(cs.color);
-      if (!fg) continue;
-      let bgList = [];
-      if (el.tagName === 'BUTTON' && cs.backgroundImage && cs.backgroundImage.includes('gradient')) {
-        const stops = cs.backgroundImage.match(/rgba?\([^)]+\)|color\([^)]+\)/g) || [];
-        bgList = stops.map(parseColor).filter(Boolean);
+      if (!fg) {
+        report.contrast.push(sel + ' color ' + cs.color + ' could not be read');
+        continue;
       }
-      if (bgList.length === 0) {
-        bgList = [effectiveBg(el)];
-      }
-      for (const bg of bgList) {
+      for (let cur = el; cur; cur = cur.parentElement) fg.a *= parseFloat(getComputedStyle(cur).opacity);
+      for (const bg of effectiveBgs(el)) {
         const compFg = fg.a < 1 ? over(fg, bg) : fg;
         const r = ratio(compFg, bg);
-        if (r < 4.5) {
+        if (r < 4.5 && !seen.has(sel)) {
+          seen.add(sel);
           report.contrast.push(sel + ' contrast ' + r.toFixed(2) + ':1 (< 4.5) color=' + cs.color);
         }
       }
@@ -477,6 +497,39 @@ func assertNoReportIssues(t *testing.T, label string, r uiAuditReport) {
 		if len(list) > 0 {
 			t.Errorf("%s [%s]: %s", label, name, strings.Join(list, "; "))
 		}
+	}
+}
+
+// mustShow fails unless the page took the theme and shows every selector:
+// the audit only looks at what is there.
+func mustShow(t *testing.T, b *cdpBrowser, label, theme string, selectors ...string) {
+	t.Helper()
+	list, err := json.Marshal(selectors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Theme   string   `json:"theme"`
+		Missing []string `json:"missing"`
+		Log     string   `json:"log"`
+	}
+	b.eval(t, fmt.Sprintf(`(() => ({
+		theme: document.body.dataset.theme,
+		missing: %s.filter((sel) => !Array.from(document.querySelectorAll(sel)).some((el) => {
+			const r = el.getBoundingClientRect();
+			return getComputedStyle(el).visibility !== 'hidden' && r.width > 0 && r.height > 0;
+		})),
+		log: document.getElementById('logLines').textContent,
+	}))()`, list), &got)
+	if got.Theme != theme {
+		t.Errorf("%s: theme %q, want %q", label, got.Theme, theme)
+	}
+	if len(got.Missing) > 0 {
+		t.Errorf("%s: not shown: %s", label, strings.Join(got.Missing, ", "))
+	}
+	// app.js catches what its first render throws, and logs it.
+	if !strings.Contains(got.Log, "backend state loaded") {
+		t.Errorf("%s: the page didn't load its state: %s", label, got.Log)
 	}
 }
 
@@ -504,6 +557,8 @@ func TestCompanionUIBrowser(t *testing.T) {
 						const rm = Array.from(document.querySelectorAll('#shareList button')).find((b) => b.textContent === 'Remove…');
 						if (rm) rm.click();
 					})()`, nil)
+					mustShow(t, b, name+"/host-idle", theme, "#hostScreen .hero-panel", "#hostInvite", "#hostScreen .detail.wide",
+						"#shareList .share-row", "#newShareForm", "#customPorts", ".share-action input")
 					var rep uiAuditReport
 					b.eval(t, uiAuditExpr, &rep)
 					assertNoReportIssues(t, name+"/host-idle", rep)
@@ -518,6 +573,9 @@ func TestCompanionUIBrowser(t *testing.T) {
 						if (ren) ren.click();
 						document.querySelector('.log-panel').open = true;
 					})()`, nil)
+					mustShow(t, b, name+"/host-rich", theme, "#warningBar", "#refusalPanel", "#audienceFriends", "#keepAccess",
+						"#shareList .share-row", "#resumeAdoption", "#pendingFriends .friend-row", "#friendsList .friend-row",
+						".friend-name-input", ".friend-status.blocked", "#saveReport", "#hostScreen .detail.wide")
 					rep = uiAuditReport{}
 					b.eval(t, uiAuditExpr, &rep)
 					assertNoReportIssues(t, name+"/host-rich", rep)
@@ -533,6 +591,8 @@ func TestCompanionUIBrowser(t *testing.T) {
 					if !previewReady {
 						t.Errorf("%s/join-rich: invite preview did not appear", name)
 					}
+					mustShow(t, b, name+"/join-rich", theme, "#joinRefusalPanel", "#retryJoin", "#launchRow", "#launchError",
+						"#joinQualityRow", "#launcherPanel", "#accessHelp", "#saveReport", "#joinScreen .detail.wide")
 					rep = uiAuditReport{}
 					b.eval(t, uiAuditExpr, &rep)
 					assertNoReportIssues(t, name+"/join-rich", rep)
@@ -567,6 +627,10 @@ func TestCompanionUIBrowser(t *testing.T) {
 				box.value = inv;
 				box.dispatchEvent(new Event('input'));
 				await new Promise((r) => setTimeout(r, 250));
+				// Backspacing took back the request for the text in between.
+				if (window.__test.calls.some((c) => c.method === 'PreviewInvite' && c.args[0] === inv + 'x')) {
+					throw new Error('the text in between was previewed');
+				}
 				return document.getElementById('startJoin').disabled || document.getElementById('invitePreview').hidden;
 			})()`, &joinDisabled)
 			if joinDisabled {
