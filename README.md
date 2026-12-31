@@ -1,6 +1,8 @@
 # Octo-Potato
 TailCat backed multiplayer gaming
 
+![Octo-Potato overview](docs/octo-potato-promo.webp)
+
 Host a small game server and let friends join with a single invite link: no port
 forwarding, no accounts, no VPN drivers or admin rights. Traffic goes over a
 [tailcat](https://github.com/tailscale/tailcat) tunnel (userspace WireGuard with
